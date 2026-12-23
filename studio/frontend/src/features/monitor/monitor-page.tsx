@@ -7,7 +7,6 @@ import {
   temperatureLevel,
 } from "@/components/monitor-details";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
-import { SegmentedPill } from "@/components/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
@@ -39,7 +38,6 @@ import {
   type CSSProperties,
   type ReactElement,
   useEffect,
-  useId,
   useMemo,
   useState,
 } from "react";
@@ -89,7 +87,11 @@ import {
   latest,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
-import { LiveQueue } from "./live-queue";
+import { useSessionKey } from "@/features/auth/account-session";
+import { useLiveQueue } from "./live-queue";
+import { useQueueWidgets } from "./queue";
+import { Segmented, StatTile } from "./monitor-controls";
+export { Segmented } from "./monitor-controls";
 import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
@@ -145,44 +147,6 @@ function headerStatus(
     default:
       return { label: "Live", tone: "live" };
   }
-}
-
-export function Segmented<T extends string | number>({
-  legend,
-  value,
-  options,
-  onChange,
-}: {
-  legend: string;
-  value: T;
-  options: readonly { value: T; label: string }[];
-  onChange: (value: T) => void;
-}): ReactElement {
-  const group = useId();
-  return (
-    <fieldset className="flex min-w-0">
-      <legend className="sr-only">{legend}</legend>
-      <div className="hub-tab-toggle inline-flex h-8 items-center rounded-full">
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "relative inline-flex h-8 items-center rounded-full px-3 text-ui-12 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              value === option.value
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {value === option.value && <SegmentedPill group={group} />}
-            <span className="cap-centered">{option.label}</span>
-          </button>
-        ))}
-      </div>
-    </fieldset>
-  );
 }
 
 function PhaseReadout({
@@ -276,50 +240,6 @@ function PhaseReadout({
       {phase.kind === "loading" && <LiveDot tone="warn" />}
       {text}
     </span>
-  );
-}
-
-function StatTile({
-  label,
-  value,
-  unit,
-  hint,
-  accent,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  hint?: string;
-  accent?: string;
-}): ReactElement {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 bg-card px-5 py-3.5 @max-5xl/monitor:px-3 @max-5xl/monitor:py-2">
-      <span className="flex items-center gap-1.5 truncate text-ui-12 text-muted-foreground @max-5xl/monitor:text-ui-11">
-        {accent && (
-          <span
-            className="size-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-        )}
-        {label}
-      </span>
-      <span className="flex items-baseline gap-1">
-        <span
-          className={cn(
-            "truncate font-heading text-ui-21 @max-5xl/monitor:text-ui-16 font-semibold leading-tight tracking-[-0.02em] tabular-nums",
-            value === "–" ? "text-muted-foreground/60" : "text-foreground",
-          )}
-        >
-          {value}
-        </span>
-        {unit && value !== "–" && (
-          <span className="text-ui-12 text-muted-foreground">{unit}</span>
-        )}
-      </span>
-      <span className="min-h-[1lh] truncate text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">
-        {hint}
-      </span>
-    </div>
   );
 }
 
@@ -1633,9 +1553,18 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
 }
 
 export function MonitorPage(): ReactElement {
+  return <SessionMonitor key={useSessionKey()} />;
+}
+
+function SessionMonitor(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
-  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused || view === "queue");
+  const queueView = view === "queue";
+  const monitor = useMonitorCards(view, paused || queueView);
+  const { windowMs, windowOptions, setWindowMs } = monitor;
+  const queue = useLiveQueue(queueView, paused);
+  const queueWidgets = useQueueWidgets(queue, windowMs);
+  const { widgets, status, stale, summary } = queueView ? queueWidgets : monitor;
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -1659,20 +1588,16 @@ export function MonitorPage(): ReactElement {
             <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
               Monitor
             </h1>
-            {view !== "queue" && (
-              <span
-                className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
-                aria-live="polite"
-              >
-                <LiveDot tone={status.tone} />
-                {status.label}
-              </span>
-            )}
+            <span
+              className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
+              aria-live="polite"
+            >
+              <LiveDot tone={status.tone} />
+              {status.label}
+            </span>
           </div>
           <p className="text-sm text-muted-foreground">
-            {view === "queue"
-              ? "Running and waiting jobs on this machine."
-              : "Live hardware and model activity on this machine."}
+            Live hardware and model activity on this machine.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1680,71 +1605,58 @@ export function MonitorPage(): ReactElement {
             legend="View"
             value={view}
             options={VIEW_OPTIONS}
-            onChange={(next) => {
-              setEditing(false);
-              setView(next);
-            }}
+            onChange={(next) => { setEditing(false); setView(next); }}
           />
-          {view !== "queue" && (
-            <>
-              <Segmented
-                legend="Time window"
-                value={windowMs}
-                options={windowOptions}
-                onChange={setWindowMs}
-              />
-              <LiveMonitorToggle />
-              <div className="flex items-center gap-0.5">
-                <CopySummaryButton build={summary} />
-                <IconButton
-                  label={paused ? "Resume" : "Pause"}
-                  icon={paused ? PlayIcon : PauseIcon}
-                  sizePx={paused ? 16.5 : 18}
-                  pressed={paused}
-                  onClick={() => setPaused((value) => !value)}
-                />
-                <IconButton
-                  label={editing ? "Done customizing" : "Customize layout"}
-                  icon={Edit03Icon}
-                  pressed={editing}
-                  onClick={() => setEditing((value) => !value)}
-                />
-                <IconButton
-                  label="System settings"
-                  icon={Settings01Icon}
-                  sizePx={19}
-                  onClick={() =>
-                    useSettingsDialogStore.getState().openDialog("resources")
-                  }
-                />
-              </div>
-            </>
-          )}
+          <Segmented
+            legend="Time window"
+            value={windowMs}
+            options={windowOptions}
+            onChange={setWindowMs}
+          />
+          <LiveMonitorToggle />
+          <div className="flex items-center gap-0.5">
+            <CopySummaryButton build={summary} />
+            <IconButton
+              label={paused ? "Resume" : "Pause"}
+              icon={paused ? PlayIcon : PauseIcon}
+              sizePx={paused ? 16.5 : 18}
+              pressed={paused}
+              onClick={() => setPaused((value) => !value)}
+            />
+            <IconButton
+              label={editing ? "Done customizing" : "Customize layout"}
+              icon={Edit03Icon}
+              pressed={editing}
+              onClick={() => setEditing((value) => !value)}
+            />
+            <IconButton
+              label="System settings"
+              icon={Settings01Icon}
+              sizePx={19}
+              onClick={() =>
+                useSettingsDialogStore.getState().openDialog("resources")
+              }
+            />
+          </div>
         </div>
       </header>
 
-      {view === "queue" ? (
-        <LiveQueue />
-      ) : (
-        <>
-          {editing && (
-            <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
-          )}
-
-          <div
-            className={cn(
-              MONITOR_ROOT,
-              "flex flex-col gap-5 transition-opacity",
-              stale && "opacity-60",
-            )}
-          >
-            <MonitorGrid widgets={widgets} editing={editing} />
-            {!editing && (
-              <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
-            )}
-          </div>
-        </>
+      {editing && (
+        <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
       )}
+
+      <div
+        className={cn(
+          MONITOR_ROOT,
+          "flex flex-col gap-5 transition-opacity",
+          stale && "opacity-60",
+        )}
+      >
+        <MonitorGrid widgets={widgets} editing={editing} />
+        {!editing && (
+          <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
+        )}
+      </div>
     </main>
   );
 }

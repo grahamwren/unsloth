@@ -6,11 +6,22 @@ export type Schedule = {
     kind: "gpu" | "cpu" | "npu";
     name: string;
     detail?: string;
+    residents?: {
+      id: string;
+      name: string;
+      memory_gib?: number;
+      slots?: number;
+      busy_slots?: number;
+    }[];
   }[];
   jobs: {
     id: string;
     kind: string;
     label?: string;
+    model_id?: string;
+    model_label?: string;
+    reason?: string;
+    blocked_by?: string[];
     state: "running" | "waiting";
     age_s: number | null;
     running_s: number | null;
@@ -49,6 +60,8 @@ export function queueView(
         j.kind,
         title(j.kind),
         j.label,
+        j.model_label,
+        j.reason,
         j.id,
         targets(j),
         ...j.resource_ids.map((id) => types.get(id)),
@@ -67,4 +80,37 @@ export function queueView(
         : [...running, ...waiting];
 
   return { selected, targets, matching, running, waiting, rows };
+}
+
+type Job = Schedule["jobs"][number];
+export function explainJob(job: Job, jobs: Job[]) {
+  if (job.state === "waiting") {
+    const blockers = jobs
+      .filter((j) => j.state === "running" && job.blocked_by?.includes(j.id))
+      .map((j) => `#${j.id.slice(-8)}`);
+    return [
+      job.reason || "Waiting reason unavailable",
+      blockers.length ? `Blocked by ${blockers.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const parallel = jobs.filter(
+    (j) =>
+      j.id !== job.id &&
+      j.state === "running" &&
+      j.resource_ids.some((id) => job.resource_ids.includes(id)),
+  );
+  const shared =
+    job.model_id && parallel.some((j) => j.model_id === job.model_id);
+  const separate =
+    job.model_id &&
+    parallel.some((j) => j.model_id && j.model_id !== job.model_id);
+  return [
+    job.reason,
+    shared ? "Shares loaded weights" : null,
+    separate ? "Running alongside another model" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }

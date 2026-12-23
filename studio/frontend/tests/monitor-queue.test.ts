@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   duration,
+  explainJob,
   queueView,
   type Schedule,
 } from "../src/features/monitor/queue-view.ts";
@@ -84,4 +85,77 @@ test("unreported times never imply zero wait", () => {
     "1m 5s",
     "1h 5m",
   ]);
+});
+
+import {
+  recentJobs,
+  trainingHistory,
+} from "../src/features/monitor/job-history-data.ts";
+
+test("only simultaneous jobs on a common resource explain parallelism", () => {
+  const chat = { ...snapshot.jobs[1], resource_ids: ["g"], model_id: "q" };
+  const peer = { ...chat, id: "peer" };
+  const image = { ...peer, model_id: "z", id: "image" };
+  assert.equal(
+    explainJob(chat, [
+      chat,
+      { ...peer, resource_ids: ["n"] },
+      snapshot.jobs[0],
+    ]),
+    "",
+  );
+  assert.equal(explainJob(chat, [chat, peer]), "Shares loaded weights");
+  assert.equal(
+    explainJob(chat, [chat, image]),
+    "Running alongside another model",
+  );
+  assert.equal(explainJob({ ...chat, model_id: undefined }, [image]), "");
+});
+
+test("blockers must be visible and still running", () => {
+  const waiting = {
+    ...snapshot.jobs[0],
+    reason: "Slots full",
+    blocked_by: ["hidden", "waiting-1", "mixed-2"],
+  };
+  assert.equal(
+    explainJob(waiting, snapshot.jobs),
+    "Slots full · Blocked by #mixed-2",
+  );
+  assert.equal(
+    explainJob(snapshot.jobs[0], snapshot.jobs),
+    "Waiting reason unavailable",
+  );
+});
+
+test("past attempts use the same time units and preserve failures", () => {
+  const runs = trainingHistory(
+    [
+      { id: "1", status: "running" },
+      {
+        id: "2",
+        status: "error",
+        ended_at: "2026-01-01T00:00:00Z",
+        error_message: "Failed",
+      },
+    ] as Parameters<typeof trainingHistory>[0],
+    [
+      {
+        job_id: "a",
+        status: "completed",
+        ended_at: 1767225605,
+        started_at: 1767225600,
+      },
+      { job_id: "b", status: "running" },
+    ] as Parameters<typeof trainingHistory>[1],
+  );
+  assert.deepEqual(
+    recentJobs(runs, false).map((j) => j.id),
+    ["image-a", "train-2"],
+  );
+  assert.equal(runs[1].duration_s, 5);
+  assert.deepEqual(
+    recentJobs(runs, true).map((j) => j.reason),
+    ["Failed"],
+  );
 });

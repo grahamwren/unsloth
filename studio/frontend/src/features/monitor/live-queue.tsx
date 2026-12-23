@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { authFetch } from "@/features/auth";
-import { useSessionKey } from "@/features/auth/account-session";
 import { useEffect, useState } from "react";
-import { Queue } from "./queue";
 import type { Schedule } from "./queue-view";
-import { MONITOR_ROOT } from "./monitor-parts";
+import {
+  retainWindowMs,
+  useMonitorWindowStore,
+  pageRefreshMs,
+} from "./window-store";
 
-export function LiveQueue() {
-  const session = useSessionKey();
+export type QueuePoint = { t: number; running: number; waiting: number };
+export function useLiveQueue(enabled: boolean, paused: boolean) {
+  const [points, setPoints] = useState<QueuePoint[]>([]);
   const [attempt, retry] = useState(0);
-  return (
-    <QueueSession
-      key={`${session}-${attempt}`}
-      onRetry={() => retry((n) => n + 1)}
-    />
-  );
-}
-
-function QueueSession({ onRetry }: { onRetry: () => void }) {
+  const refresh = pageRefreshMs(useMonitorWindowStore((s) => s.refreshMs));
+  const keep = retainWindowMs(useMonitorWindowStore((s) => s.customMinutes));
   const [data, setData] = useState<Schedule>();
   const [failed, setFailed] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry starts a fresh request even when the parameters are unchanged.
   useEffect(() => {
+    if (!enabled || paused) return;
     const controller = new AbortController();
     let timer: number | undefined;
     let busy = false;
@@ -28,7 +26,7 @@ function QueueSession({ onRetry }: { onRetry: () => void }) {
       window.clearTimeout(timer);
       if (document.hidden || busy || controller.signal.aborted) return;
       busy = true;
-      let delay = 2000;
+      let delay = refresh;
       try {
         const response = await authFetch("/api/inference/schedule", {
           signal: AbortSignal.any([
@@ -42,6 +40,14 @@ function QueueSession({ onRetry }: { onRetry: () => void }) {
         if (!Array.isArray(snapshot.jobs) || !Array.isArray(snapshot.resources))
           throw new Error("Invalid queue");
         if (controller.signal.aborted) return;
+        const t = Date.now();
+        const running = snapshot.jobs.filter(
+          (j) => j.state === "running",
+        ).length;
+        setPoints((old) => [
+          ...old.filter((p) => p.t >= t - keep),
+          { t, running, waiting: snapshot.jobs.length - running },
+        ]);
         setData(snapshot);
         setFailed(false);
       } catch {
@@ -62,20 +68,6 @@ function QueueSession({ onRetry }: { onRetry: () => void }) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, []);
-  if (failed)
-    return (
-      <p role="alert">
-        Couldn’t refresh the queue.{" "}
-        <button type="button" className="underline" onClick={onRetry}>
-          Retry
-        </button>
-      </p>
-    );
-  if (!data) return <output>Loading queue…</output>;
-  return (
-    <div className={MONITOR_ROOT}>
-      <Queue data={data} />
-    </div>
-  );
+  }, [enabled, paused, refresh, keep, attempt]);
+  return { data, points, failed, paused, retry: () => retry((n) => n + 1) };
 }
