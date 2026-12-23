@@ -662,3 +662,24 @@ async def test_chat_cannot_take_video_between_accepted_clips(arbiter, monkeypatc
             assert arbiter.holds(arbiter.VIDEO)
     await asyncio.wait_for(task, 2)
     assert arbiter.holds(arbiter.CHAT)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_priced_idle_image_suffices_beside_busy_chat(arbiter, monkeypatch, foreign):
+    from core.inference import gpu_residency as res
+
+    arb = arbiter
+    monkeypatch.setattr(arb, "physical_gpu_ids", lambda ids: frozenset(ids) if ids else None)
+    arb.acquire_for(arb.CHAT, gpu_ids = [0], policy = "fit")
+    arb._residents[arb.DIFFUSION] = frozenset([0])
+    monkeypatch.setattr(res, "foreign_on", lambda n, a: int(foreign and n == arb.CHAT))
+    monkeypatch.setattr(res, "chat_load_in_flight", lambda: False)
+    monkeypatch.setattr(res, "chat_growth_unpriced", lambda: False)
+    monkeypatch.setattr(res, "_media_busy", lambda n: (False, False))
+    monkeypatch.setattr(res, "_media_records", lambda: {arb.DIFFUSION: {0: 8192}})
+    monkeypatch.setattr(res, "can_load_alongside", lambda *args: (
+        not arb.holds(arb.DIFFUSION), {"reason": "short", "short_mib": {0: 1024}}
+    ))
+    with arb.generation(arb.CHAT):
+        arb.acquire_for(arb.VIDEO, policy = "fit", need_mib = {0: 2048})
+    assert set(arb.residents()) == {arb.CHAT, arb.VIDEO}

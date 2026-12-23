@@ -1324,7 +1324,7 @@ def _free_steps(
     short_mib: int = 0,
     acting: Optional[str] = None,
     media_only: bool = False,
-    reserved: bool = False,
+    candidates: Optional[list[str]] = None,
 ) -> list[str]:
     """Caller holds the lock; frees cheapest residents on gpu_ids only, until it fits (one step if
     unpriced); active chat last; media_only spares chat; keep-in-memory does not protect."""
@@ -1337,6 +1337,8 @@ def _free_steps(
         return bool(freed)
 
     def overlapping() -> list[str]:
+        if candidates is not None:
+            return [n for n in candidates if arb.holds(n)]
         return [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
 
     # 1. Residents still loading can't be sized.
@@ -1349,7 +1351,7 @@ def _free_steps(
             else name in MEDIA_OWNERS and _media_busy(name)[0]
         )
         if loading:
-            _evict_resident(name, acting, evicted, freed, reserved = reserved)
+            _evict_resident(name, acting, evicted, freed, reserved = candidates is not None)
     if freed and done():
         return freed
     # 2. Idle H3 video servers sit outside every owner's teardown; one beside a video model on other GPUs stays.
@@ -1382,7 +1384,7 @@ def _free_steps(
     # 4. The idle image or video model on these GPUs.
     for name in overlapping():
         if name in MEDIA_OWNERS and not any(_media_busy(name)) and not foreign_on(name, acting):
-            _evict_resident(name, acting, evicted, freed, reserved = reserved)
+            _evict_resident(name, acting, evicted, freed, reserved = candidates is not None)
             if done():
                 return freed
     if media_only:
@@ -1406,7 +1408,7 @@ def _free_steps(
                 return freed
     # 6. The active chat model.
     if owner != arb.CHAT and arb.CHAT in overlapping():
-        _evict_resident(arb.CHAT, acting, evicted, freed, reserved = reserved)
+        _evict_resident(arb.CHAT, acting, evicted, freed, reserved = candidates is not None)
     return freed
 
 
@@ -1640,9 +1642,23 @@ def coreside_locked(
         raise need_free_refusal(info, [slot for n in kept for slot in arb.resident_slots(n)])
     if not allow_evict:
         raise arb.GpuOwnerBusyError(kept[-1])
-    # With a measured shortfall the last step can still need every
-    # overlapping resident. Reserve before shedding even the first one.
-    candidates = [n for n in kept if not (spare_chat and n == arb.CHAT)]
+    # Reserve only the idle media prefix if its recorded prices cover
+    # every shortfall with headroom. Never fence unrelated chat for it.
+    eligible = [n for n in kept if not (spare_chat and n == arb.CHAT)]
+    candidates = eligible
+    if info.get("reason") == "short" and info.get("short_mib"):
+        short = dict(info["short_mib"])
+        prices = _media_records()
+        idle = []
+        for name in candidates:
+            if name not in prices or any(_media_busy(name)) or foreign_on(name, acting):
+                continue
+            idle.append(name)
+            for gpu in short:
+                short[gpu] -= prices[name].get(gpu, 0)
+            if all(amount <= -FIT_MARGIN_MIB for amount in short.values()):
+                candidates = idle
+                break
     for name in candidates:
         busy = foreign_on(name, acting)
         if busy:
@@ -1656,10 +1672,15 @@ def coreside_locked(
             need_mib = need_mib,
             acting = acting,
             media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
-            reserved = True,
+            candidates = candidates,
         )
         if not can_load_alongside(owner, need_mib)[0]:
             # Still short: unload the rest on these GPUs and let the planner offload.
+            if candidates != eligible:
+                # The live reading freed less than predicted. Plan again
+                # before touching any unreserved resident.
+                from core.inference.gpu_scheduler import Busy
+                raise Busy("GPU memory changed during eviction.")
             remaining = arb._view()
             if spare_chat and arb.CHAT in kept and arb.CHAT in remaining:
                 raise arb.GpuOwnerBusyError(arb.CHAT)
