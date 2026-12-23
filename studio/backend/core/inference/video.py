@@ -8455,6 +8455,7 @@ class _EncodeTail:
     epoch: int
     # False once its last cancel check passed: a later Stop can no longer discard it, so it is not answered true.
     stoppable: bool = True
+    started_at: Optional[float] = None
 
 
 def _log_failed_generation(request_shape: Optional[dict[str, Any]], exc: BaseException) -> None:
@@ -18411,6 +18412,7 @@ class VideoBackend:
                         lambda: [rider.cancel for rider in job_forming.riders],
                         hard = lambda: self._teardown_waiters > 0,
                     )
+                self._schedule_started_at = time.time()
                 self._generate_job_active = True
                 self._generate_job_token = job_token
                 self._slot_epoch += 1
@@ -18862,6 +18864,7 @@ class VideoBackend:
                 cancel = cancel_event,
                 total = total,
                 epoch = self._slot_epoch,
+                started_at = getattr(self, "_schedule_started_at", None),
             )
             self._generate_job_token = None
             self._generate_job_active = False
@@ -22419,6 +22422,26 @@ def retire_load_for_account(account_id: str) -> bool:
     """Tear down an in-flight video load ``account_id`` started, without constructing the backend."""
     from hub.services.models.account_access import retire_media_load
     return retire_media_load("video", account_id, _backend)
+
+
+def scheduled_clips():
+    """Copy identities under the same lock as admission, without constructing a backend."""
+    backend = _backend
+    if backend is None:
+        return []
+    clips = []
+    with backend._lock:
+        if backend._generate_job_active:
+            start = backend._schedule_started_at
+            clips.append((backend._generate_job_account, backend._gen_video_id, start, False))
+            clips.extend(
+                (rider.account_id, rider.video_id, start, False)
+                for rider in backend._job_riders_locked() if rider.outcome is None
+            )
+        tail = backend._encode_tail
+        if tail is not None and tail.started_at is not None:
+            clips.append((tail.account, tail.video_id, tail.started_at, True))
+    return clips
 
 
 def generation_accounts_in_flight() -> frozenset:

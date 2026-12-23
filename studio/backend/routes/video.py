@@ -24,6 +24,7 @@ import os
 import hmac as _hmac
 import re as _re
 import secrets as _secrets
+import sys
 import threading
 import time as _time
 import uuid
@@ -3101,6 +3102,28 @@ def _queued_video_job(entry: _QueuedVideo, view: Optional[dict] = None) -> Video
 
 def _entry_account_id(entry: _QueuedVideo) -> str:
     return entry.account.account_id
+
+
+def video_schedule(account):
+    from core.inference.schedule import job
+
+    backend = sys.modules.get("core.inference.video")
+    queued = list(_VIDEO_QUEUE)
+    clips = backend.scheduled_clips() if backend is not None else []
+    now = _time.time()
+    rows = {
+        (entry.account.account_id, entry.id): job(
+            "video", entry.id, "video", now, entry.created_at
+        )
+        for entry in queued if account is None or entry.account.account_id == account
+    }
+    for owner, key, start, encoding in clips:
+        if account is None or owner == account:
+            # A clip can still be leaving the queue as the engine reports it running.
+            rows[owner, key] = job(
+                "video", key or start, "video", now, start, start, ["cpu"] if encoding else []
+            )
+    return list(rows.values())
 
 
 def _ordered_queue() -> list[_QueuedVideo]:

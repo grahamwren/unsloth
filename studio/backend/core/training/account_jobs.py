@@ -9,6 +9,7 @@ import importlib
 import os
 import sys
 import threading
+import time
 import weakref
 from functools import wraps
 from pathlib import Path
@@ -255,6 +256,38 @@ def init_job_owner(
     service._account_clear = clear
     with _services_lock:
         _services.add(service)
+
+
+def note_training_worker(service, kind, proc, *, replacing = None):
+    previous = getattr(service, "_schedule_worker", None)
+    if previous is not None and previous[-1] is replacing:
+        # Retrying a stalled download is still the same account's job.
+        service._schedule_worker = (*previous[:-1], proc)
+        return
+    # Capture ownership at spawn. Later requests can change the service's result owner.
+    service._schedule_worker = (current_account().account_id, kind, time.monotonic(), proc)
+
+
+def training_schedule(account):
+    from core.inference.schedule import job
+
+    with _services_lock:
+        services = list(_services)
+    jobs = []
+    for service in services:
+        worker = getattr(service, "_schedule_worker", None)
+        if worker is None:
+            continue
+        owner, kind, start, proc = worker
+        if account is not None and account != owner:
+            continue
+        try:
+            if proc is service._proc and proc.is_alive():
+                jobs.append(job(kind, start, kind, time.monotonic(), start, start))
+        except (ValueError, OSError, AssertionError):
+            # The worker may have closed between the identity and liveness checks.
+            continue
+    return jobs
 
 
 def job_is_foreign(service) -> bool:

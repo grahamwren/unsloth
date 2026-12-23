@@ -9,6 +9,7 @@ from core.inference.inference_gate import pauses_background_embedding
 from core.training.account_jobs import (
     account_is_retired,
     init_job_owner,
+    note_training_worker,
     job_busy,
     job_control,
     job_pump,
@@ -783,6 +784,7 @@ class DiffusionTrainingService:
             try:
                 with native_path_secret_removed_for_child_start():
                     self._proc.start()
+                    note_training_worker(self, "image-training", self._proc)
                     self._starting_cancel = None
             except BaseException:
                 training_downloads.settle(self._download_key)

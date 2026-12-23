@@ -72,6 +72,16 @@ class ImageGenerationQueue:
     def jobs(self, account_id: str) -> list[ImageJob]:
         return [job for job in self._jobs if job.account_id == account_id]
 
+    def schedule(self, account_id):
+        from core.inference.schedule import job
+
+        now = time.time()
+        return [
+            job("image", item.id, "diffusion", now, item.created_at, item.started_at)
+            for item in self._jobs
+            if item.status in (QUEUED, RUNNING) and (account_id is None or item.account_id == account_id)
+        ]
+
     def get(self, account_id: str, job_id: str) -> Optional[ImageJob]:
         return next((job for job in self.jobs(account_id) if job.id == job_id), None)
 

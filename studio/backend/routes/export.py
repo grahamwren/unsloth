@@ -73,7 +73,13 @@ async def _run_export_operation(operation, **kwargs):
     from utils.hardware import get_device
 
     if await asyncio.to_thread(get_device) == "cpu":
-        return await asyncio.to_thread(operation, **kwargs)
+        from core.inference.schedule import running
+
+        def run_cpu():
+            with running("export", ("cpu",)):
+                return operation(**kwargs)
+
+        return await asyncio.to_thread(run_cpu)
 
     def run():
         account_access.require_live_account()

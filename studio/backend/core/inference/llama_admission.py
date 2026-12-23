@@ -475,7 +475,7 @@ class LlamaAdmissionLease:
 
 
 class LlamaAdmissionReservation:
-    __slots__ = ("_queue", "_lease", "_waiter", "snapshot")
+    __slots__ = ("_queue", "_lease", "_waiter", "snapshot", "admitted_at")
 
     def __init__(
         self,
@@ -489,6 +489,7 @@ class LlamaAdmissionReservation:
         self._lease = lease
         self._waiter = waiter
         self.snapshot = snapshot
+        self.admitted_at = time.monotonic() if lease is not None else None
 
     @property
     def is_cancelled(self) -> bool:
@@ -504,6 +505,7 @@ class LlamaAdmissionReservation:
             self._waiter = None
             return None
         self._lease = self._waiter.future.result()
+        self.admitted_at = time.monotonic()
         self._waiter = None
         return self._lease
 

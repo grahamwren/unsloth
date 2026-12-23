@@ -5914,6 +5914,8 @@ class _TrackedCancel:
                 model = model,
                 kind = kind,
                 external = external,
+                # Only the local FastFlowLM proxy bypasses the GPU generation lease.
+                resource_ids = ("npu",) if not gpu and not external else (),
             )
             if track_run
             else None
@@ -5962,6 +5964,9 @@ class _TrackedCancel:
                     await asyncio.sleep(0.05)
                 if not holds(CHAT):
                     raise HTTPException(409, "Chat model unloaded during GPU handoff.")
+            if self._active is not None and isinstance(reservation, LlamaAdmissionReservation):
+                self._active.reservation = reservation
+                self._active.llama = get_llama_cpp_backend()
             return self.__enter__()
         except BaseException as exc:
             if reservation is not None:
@@ -21108,6 +21113,23 @@ async def gpu_queue(current_subject: str = Depends(get_current_subject)):
     from core.inference.gpu_scheduler import scheduler
 
     return {"jobs": scheduler.snapshot(current_account_id())}
+
+
+@studio_router.get("/schedule")
+async def inference_schedule(
+    fastapi_request: Request,
+    response: Response,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Only an installation owner's UI session may see anonymous work across accounts."""
+    from core.inference.schedule import snapshot
+
+    response.headers["Cache-Control"] = "private, no-store"
+    instance = _owner_session(fastapi_request) and not via_api_key_context()
+    account = None if instance else current_account_id()
+    # The image queue is event-loop confined. Run the hardware probes off-loop.
+    images = _image_queue.schedule(account) if _image_queue is not None else []
+    return await asyncio.to_thread(snapshot, account, images)
 
 
 @studio_router.get("/active-generations")
@@ -60383,10 +60405,13 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     stops = _direct_stops
     finished = False
     try:
-        if request.xy is not None:
-            response = await _generate_xy_grid(request)
-        else:
-            response = await _generate_diffusion_image_core(request, coalesce = True)
+        from core.inference.schedule import running
+
+        with running("diffusion"):
+            if request.xy is not None:
+                response = await _generate_xy_grid(request)
+            else:
+                response = await _generate_diffusion_image_core(request, coalesce = True)
         finished = True
         return response
     finally:

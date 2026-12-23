@@ -33,6 +33,9 @@ class ActiveGeneration:
         "external",
         "_handle",
         "_borrowed",
+        "resource_ids",
+        "reservation",
+        "llama",
     )
 
     def __init__(
@@ -45,9 +48,13 @@ class ActiveGeneration:
         kind: str = "chat",
         account_id: Optional[str] = None,
         external: bool = False,
+        resource_ids: tuple[str, ...] = (),
     ):
         self.account_id = account_id or current_account_id()
         self.external = external
+        self.resource_ids = resource_ids
+        self.reservation = None
+        self.llama = None
         self.thread_id = thread_id or None
         self.run_id = run_id or None
         self.cancel_event = cancel_event
@@ -73,11 +80,20 @@ class ActiveGeneration:
                         entry["model"] = self.model
                     if self.kind:
                         entry["kind"] = self.kind
+                    # Supervisor refreshes carry no placement or admission information.
+                    if self.resource_ids or self.reservation is not None:
+                        entry["resource_ids"] = self.resource_ids
+                        entry["reservation"] = self.reservation
+                        entry["llama"] = self.llama
                     self._borrowed = True
                     return self
             self._handle = uuid.uuid4().hex
             _ACTIVE[self._handle] = {
                 "handle": self._handle,
+                "resource_ids": self.resource_ids,
+                "reservation": self.reservation,
+                "llama": self.llama,
+                "submitted": time.monotonic(),
                 "thread_id": self.thread_id,
                 "run_id": self.run_id,
                 "model": self.model,
@@ -117,6 +133,27 @@ def _matching(
         and (only is None or e["event"] in only)
         and (include_external or not e["external"])
     ]
+
+
+def schedule(account_id):
+    from core.inference.schedule import job, llama_resources
+
+    with _LOCK:
+        rows = [
+            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"])
+            for e in _matching(account_id, (), include_external = False)
+        ]
+    now = time.monotonic()
+    jobs = []
+    for key, kind, submitted, resources, reservation, llama in rows:
+        # Reading the timestamp must never consume a grant from the serving loop.
+        start = getattr(reservation, "admitted_at", submitted)
+        if start is not None:
+            start = max(start, submitted)
+        if llama is not None:
+            resources = llama_resources(llama)
+        jobs.append(job("generation", key, kind, now, submitted, start, resources))
+    return jobs
 
 
 def snapshot(

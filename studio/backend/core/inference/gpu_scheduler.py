@@ -9,9 +9,10 @@ import asyncio
 import inspect
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 
@@ -54,6 +55,9 @@ class _Job:
     retry_at: float = 0
     waiting_for_chat: bool = False
 
+    schedule_id: str = field(default_factory = lambda: uuid.uuid4().hex)
+    claimed_at: float | None = None
+
     def overlaps(self, other):
         # Export uses an independent worker. Only training tears it down,
         # so conversions and uploads never block an inference transition.
@@ -91,6 +95,7 @@ class Scheduler:
         ordinal, so fence all local GPU transitions, leaving export independent.
         """
         job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
+        job.claimed_at = job.submitted
         with self._lock:
             writers = [j for j in self._jobs if j.kind != "embedding" and job.overlaps(j)]
             if self._swap or any(j.running for j in writers):
@@ -152,6 +157,20 @@ class Scheduler:
                 for job in self._jobs if job.account == account
             ]
 
+    def schedule(self, account):
+        from core.inference.schedule import job
+
+        with self._lock:
+            now = self._clock()
+            rows = [
+                (j.schedule_id, j.kind, j.submitted, j.claimed_at if j.running else None, j.devices)
+                for j in self._jobs if account is None or j.account == account
+            ]
+        return [
+            job("lease", key, kind, now, submitted, started, (f"gpu:{i}" for i in sorted(devices or ())))
+            for key, kind, submitted, started, devices in rows
+        ]
+
     def _claim(self, job, embedding_limit = None):
         with self._lock:
             now = self._clock()
@@ -183,6 +202,7 @@ class Scheduler:
             first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
             if first is not job:
                 return False
+            job.claimed_at = now
             job.running = True
             job.started = False
             return True
