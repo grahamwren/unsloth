@@ -174,8 +174,11 @@ function gpuPlacementRow(
   const { gpuId, weightsBytes, cacheBytes, layerCount, outputLayer } = estimate;
   const subtotal = weightsBytes + (cacheBytes ?? 0);
   const gib = 1024 ** 3;
-  // An APU's reported VRAM may be a reserved window onto host memory.
-  const dedicated = device && !device.unifiedMemory && !device.sharedMemory;
+  // A measured zero overlap makes the APU's full reading dedicated VRAM.
+  const dedicated = device && (
+    (!device.unifiedMemory && !device.sharedMemory) ||
+    (device.unifiedMemory && device.sharedMemoryHostBackedGb === 0)
+  );
   const total = dedicated && device.memoryTotalGb > 0 ? device.memoryTotalGb * gib : null;
   const free = dedicated && (device.memoryFreeKnown ?? device.memoryFreeGb > 0)
     ? device.memoryFreeGb * gib

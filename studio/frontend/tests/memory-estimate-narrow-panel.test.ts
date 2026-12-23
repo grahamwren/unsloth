@@ -145,6 +145,27 @@ test("per-GPU subtotals follow load order and warn when one card overflows", () 
   assert.match(placement({ gpuDevices: devices.map((gpu) => ({ ...gpu, memoryTotalGb: 1 })) }), /GPU 1 exceeds capacity/);
 });
 
+test("an APU with a measured VRAM-only heap shows its own occupancy and pressure", () => {
+  const device = {
+    index: 0, name: "AMD Radeon 8060S", indexKind: "physical" as const,
+    memoryTotalGb: 96, memoryFreeGb: 50.57, memoryFreeKnown: true,
+    unifiedMemory: true, sharedMemory: false, sharedMemoryHostBackedGb: 0,
+    pinnable: true, diffusionPinnable: true,
+  };
+  const html = render({
+    estimate: { ...props.estimate!, perGpu: [
+      { gpuId: 0, layerCount: 48, outputLayer: true, weightsBytes: 51 * GIB, cacheBytes: GIB },
+    ] },
+    gpuDevices: [device],
+    gpuCapacityGb: 96,
+    freeGpuCapacityGb: 50.57,
+    expanded: true,
+  }).replaceAll(NBSP, " ");
+  assert.match(html, /GPU 0 exceeds free VRAM/);
+  assert.match(html, /50.57 GiB free/);
+  assert.doesNotMatch(html, /CPU offloading adds no memory/);
+});
+
 test("automatic multi-GPU placement explains when the split is decided", () => {
   assert.match(render({ expanded: true, placementMode: "auto" }), /Per-GPU placement is determined at load time/);
   assert.match(render({ expanded: true, placementMode: "manual" }), /Per-GPU placement is unavailable/);

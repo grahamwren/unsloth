@@ -4292,9 +4292,9 @@ export function ModelConfigPage({
       hostDedicatedGpuTotalGb: inferenceGpu.dedicatedMemoryTotalGb,
       hostSharesSystemRam: inferenceGpu.sharedMemory,
       systemRamTotalGb: inferenceGpu.systemRamTotalGb,
-      // General signal: ROCm APUs share one pool like Apple, so appleSilicon would double count.
+      // The unified flag alone does not tell us how much of a ROCm heap overlaps RAM.
       unifiedMemory: hasUnifiedMemory,
-      // A ROCm APU's memory_total_gb is a BIOS window onto RAM, not the pool size.
+      // Apple reports the whole pool. ROCm can expose reserved VRAM alongside host-backed GTT.
       unifiedPoolReportedAsGpuMemory: isAppleUnifiedMemory,
     });
 

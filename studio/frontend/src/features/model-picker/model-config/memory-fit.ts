@@ -291,8 +291,17 @@ export function resolveMemoryFit(
     Number.isFinite(totalBytes) && Number.isFinite(gpuBytes)
       ? Math.max(0, totalBytes - gpuBytes)
       : 0;
+  // A partially shared GPU draws on available RAM above its reserved VRAM.
+  // The combined capacity already counts that overlap once. Charge it to
+  // live host pressure too, without treating it as a CPU placement.
+  // Match the inventory's two-decimal precision (e.g. 23.2 - 16).
+  const independentGb = Math.round((capacity.totalCapacityGb - capacity.systemRamCapacityGb) * 100) / 100;
+  const sharedGpuBytes =
+    independentGb > 0 && independentGb < capacity.gpuCapacityGb
+      ? Math.max(0, Math.min(gpuBytes, capacity.gpuCapacityGb * 1024 ** 3) - independentGb * 1024 ** 3)
+      : 0;
   const usableHostFit = classifyAvailableMemory(
-    singleMemoryPool ? totalBytes : hostShareBytes,
+    singleMemoryPool ? totalBytes : hostShareBytes + sharedGpuBytes,
     capacity.usableSystemRamGb,
     capacity.usableSystemRamKnown,
     singleMemoryPool ? reclaimableTotal : reclaimableTotal - reclaimableGpu,

@@ -12,8 +12,7 @@ export interface MemoryTotalDevice {
   shared_memory?: boolean;
   /** Host-backed portion of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
-  /** `hardware.py` sets `shared_memory` only on Windows, so a Linux ROCm APU arrives as
-   * `unified_memory: true, shared_memory: false`. */
+  /** An integrated device can report unified_memory without a host-backed heap. */
   unified_memory?: boolean;
 }
 
@@ -201,7 +200,7 @@ export interface MemoryCapacityDevice {
   memoryTotalGb: number;
   sharedMemory: boolean;
   sharedMemoryHostBackedGb?: number | null;
-  /** Linux ROCm APUs report only this flag; see `sharesHostMemory`, which folds both. */
+  /** ROCm APUs may report this without sharedMemory. */
   unifiedMemory?: boolean;
 }
 
@@ -210,6 +209,18 @@ export function sharesHostMemory(device: {
   unifiedMemory?: boolean;
 }): boolean {
   return device.sharedMemory === true || device.unifiedMemory === true;
+}
+
+function hasReservedVram(device: FreeVramDevice): boolean {
+  const shared = device.sharedMemoryHostBackedGb;
+  return (
+    device.unifiedMemory === true &&
+    shared != null &&
+    Number.isFinite(shared) &&
+    shared >= 0 &&
+    Number.isFinite(device.memoryTotalGb) &&
+    shared < (device.memoryTotalGb ?? 0)
+  );
 }
 
 function budgetedGpuMemoryGb(
@@ -280,7 +291,7 @@ export interface MemoryCapacityInput {
   unifiedMemory: boolean;
   /**
    * True on Apple, where memory_total_gb IS the unified memory. False on a ROCm APU, whose GPU figure
-   * is a BIOS-carved window onto RAM (see llama_cpp.py::_available_system_memory_mib). Defaults true.
+   * may include both firmware-reserved VRAM and host-backed allocations. Defaults true.
    */
   unifiedPoolReportedAsGpuMemory?: boolean;
   /** Fraction of each GPU a load may claim; applied to the GPU figure only, not RAM. */
@@ -356,7 +367,13 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   const sharesSystemRam = pinGoverns
     ? pinnedTotals.shared > 0 && pinnedTotals.dedicated === 0
     : input.hostSharesSystemRam;
-  const singleMemoryPool = input.unifiedMemory || sharesSystemRam;
+  // Linux MemTotal excludes firmware-reserved VRAM. Only a measured split proves
+  // independent capacity: a HIP total by itself may be entirely host-backed GTT.
+  const hasReservation =
+    input.unifiedPoolReportedAsGpuMemory === false &&
+    canBudgetByDevice &&
+    capacityDevices.some(hasReservedVram);
+  const singleMemoryPool = (input.unifiedMemory || sharesSystemRam) && !hasReservation;
   return {
     gpuCapacityGb,
     totalCapacityGb: singleMemoryPool
@@ -427,7 +444,7 @@ export interface FreeVramDevice {
   memoryTotalGb?: number;
   sharedMemory?: boolean;
   sharedMemoryHostBackedGb?: number | null;
-  /** A Linux ROCm APU reports only this, and its window is already inside host RAM. */
+  /** A ROCm APU can report this without sharedMemory. */
   unifiedMemory?: boolean;
 }
 
@@ -460,8 +477,8 @@ export interface FreeCapacityGb {
 }
 
 /**
- * On a non-Apple unified pool, free memory is the HOST's: the per-device window would fail a load
- * that fits the machine. Reports `known: false` when the host reading is missing.
+ * A host-backed window uses host availability. With independent VRAM the GPU
+ * reading limits GPU placement and the caller separately checks system RAM.
  */
 export function resolveFreeGpuCapacityGb({
   devices,
@@ -475,17 +492,17 @@ export function resolveFreeGpuCapacityGb({
   loadedGpuIds,
   loadedGpuIndexKind,
 }: FreeCapacityInput): FreeCapacityGb {
-  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory) {
+  const pinned =
+    pinnedGpuIds && pinnedGpuIds.length > 0
+      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
+      : devices;
+  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory && !pinned.some(hasReservedVram)) {
     return {
       gb: systemRamAvailableKnown ? usableSystemRamGb : 0,
       known: systemRamAvailableKnown === true,
       reserveDeficitGb: systemRamReserveDeficitGb,
     };
   }
-  const pinned =
-    pinnedGpuIds && pinnedGpuIds.length > 0
-      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
-      : devices;
   // Per device by the loader's absolute-reserve rule, aggregated counting the shared pool once.
   const residentDevices = loadedGpuIds?.length
     ? pinned.filter(

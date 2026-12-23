@@ -785,3 +785,16 @@ test("a nearly empty card whose shortest context still exceeds free memory keeps
   assert.equal(result.gpuPressured, true);
   assert.equal(result.advisory?.text, "Little VRAM is free right now. Free memory first.");
 });
+
+test("GPU use past an APU reservation competes with CPU layers for the same available RAM", () => {
+  // 32 reserved + 32 shared in the GPU view. 96 GiB host, 20 GiB usable.
+  const capacity = {
+    gpuCapacityGb: 64,
+    totalCapacityGb: 128,
+    systemRamCapacityGb: 96,
+    freeGpuCapacityGb: 60,
+    usableSystemRamGb: 20,
+  };
+  assert.equal(fit({ gpuBytes: 46 * GB, totalBytes: 55 * GB }, capacity).hostPressured, true);
+  assert.equal(fit({ gpuBytes: 36 * GB, totalBytes: 45 * GB }, capacity).advisory, null);
+});

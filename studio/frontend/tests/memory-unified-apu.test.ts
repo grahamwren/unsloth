@@ -13,6 +13,9 @@ import {
   resolveMemoryCapacityGb,
 } from "../src/hooks/gpu-vram.ts";
 
+import { resolveMemoryFit } from "../src/features/model-picker/model-config/memory-fit.ts";
+import { enText } from "./helpers/en-text.ts";
+
 const PANEL = new URL(
   "../src/features/model-picker/components/model-config-page.tsx",
   import.meta.url,
@@ -448,4 +451,86 @@ test("the panel hands the free-capacity rule its own inputs", () => {
     "the host view must reach the rule, or the unified branch has nothing to " +
       "answer with",
   );
+});
+
+test("a measured ROCm reservation sits beside Linux RAM for both Auto and a device pin", () => {
+  for (const [reserved, shared, host] of [
+    [96, 0, 32],
+    [64, 0, 64],
+    [32, 32, 96],
+  ]) {
+    const devices = [{
+      memoryTotalGb: reserved + shared,
+      sharedMemory: shared > 0,
+      unifiedMemory: true,
+      sharedMemoryHostBackedGb: shared,
+    }];
+    for (const pinnedDevices of [[], devices]) {
+      const capacity = resolveMemoryCapacityGb({
+        ...APU_HOST,
+        hostDevices: devices,
+        pinnedDevices,
+        hostGpuTotalGb: reserved + shared,
+        hostDedicatedGpuTotalGb: reserved,
+        hostSharesSystemRam: false,
+        unifiedMemory: true,
+        unifiedPoolReportedAsGpuMemory: false,
+        systemRamTotalGb: host,
+        gpuBudgetFraction: 1,
+      });
+      assert.equal(capacity.totalCapacityGb, host + reserved);
+      assert.equal(capacity.singleMemoryPool, false);
+      assert.equal(capacity.gpuCapacityGb, reserved + shared);
+    }
+  }
+});
+
+test("the 8060S load panel checks GPU and CPU placement against their own free bytes", () => {
+  // Linux 7.4, 96 GiB reserved. GTT (16,704,925,696 bytes) maps host RAM.
+  const device = {
+    ...APU_POOL.devices[0],
+    memoryTotalGb: 96,
+    memoryFreeGb: 96 - 48_780_070_912 / 1024 ** 3,
+    sharedMemoryHostBackedGb: 0,
+  };
+  const usableSystemRamGb = 18_319_112 / 1024 ** 2 - 2;
+  const systemRamCapacityGb = 32_626_808 / 1024 ** 2;
+  const capacity = resolveMemoryCapacityGb({
+    ...APU_HOST,
+    hostDevices: [device],
+    hostGpuTotalGb: 96,
+    hostDedicatedGpuTotalGb: 96,
+    hostSharesSystemRam: false,
+    systemRamTotalGb: systemRamCapacityGb,
+    gpuBudgetFraction: 0.97,
+    unifiedMemory: true,
+    unifiedPoolReportedAsGpuMemory: false,
+  });
+  const free = resolveFreeGpuCapacityGb({ ...APU_POOL, devices: [device], usableSystemRamGb });
+  assert.equal(free.gb, 47.69);
+  const estimate = (gpu: number, cpu: number) => resolveMemoryFit({
+    totalBytes: (gpu + cpu) * 1024 ** 3,
+    gpuBytes: gpu * 1024 ** 3,
+    kvEstimable: true,
+    drafterKvUnsized: false,
+    adaptersUnsized: false,
+    moeOffloadUnmodelled: false,
+  }, {
+    ...capacity,
+    freeGpuCapacityGb: free.gb,
+    freeGpuCapacityKnown: free.known,
+    systemRamCapacityGb,
+    usableSystemRamGb,
+    usableSystemRamKnown: true,
+  }, enText);
+  assert.equal(estimate(38, 2).advisory, null);
+  assert.equal(estimate(52, 2).gpuPressured, true);
+  assert.equal(estimate(35, 19).hostPressured, true);
+  assert.equal(estimate(0, 40).cpuOnly, true);
+  assert.equal(estimate(0, 40).totalFit, "exceeds");
+  assert.match(estimate(98, 2).advisory?.text ?? "", /fewer GPU layers/);
+  assert.match(estimate(98, 30).advisory?.text ?? "", /combined GPU and system memory/);
+  assert.equal(resolveFreeGpuCapacityGb({
+    ...APU_POOL, devices: [{ ...device, memoryFreeKnown: false, memoryFreeGb: 0 }],
+  }).known, false);
 });
