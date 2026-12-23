@@ -2571,24 +2571,27 @@ def decide(
     images: list[str] | None = None,
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
+    from core.inference.schedule import decision
+
     if not _admission.acquire(blocking = False):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
-        if _is_flm(checkpoint):
-            if not _npu_transition.acquire(timeout = RUN_WAIT_S):
-                raise Unavailable(529, "overloaded", "The NPU is busy.", retry_after = 1)
-            try:
-                select(
-                    checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
-                )
-                from .fastflowlm import has_media_reference
+        with decision(_is_flm(checkpoint)):
+            if _is_flm(checkpoint):
+                if not _npu_transition.acquire(timeout = RUN_WAIT_S):
+                    raise Unavailable(529, "overloaded", "The NPU is busy.", retry_after = 1)
+                try:
+                    select(
+                        checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
+                    )
+                    from .fastflowlm import has_media_reference
 
-                if has_media_reference(state) or has_media_reference(questions):
-                    raise Unavailable(422, "invalid_request_error", "Send media in images or audio.")
-                return _decide(checkpoint, state, questions, images, audio)
-            finally:
-                _npu_transition.release()
-        return _route(checkpoint, state, questions, images or None, audio or None)
+                    if has_media_reference(state) or has_media_reference(questions):
+                        raise Unavailable(422, "invalid_request_error", "Send media in images or audio.")
+                    return _decide(checkpoint, state, questions, images, audio)
+                finally:
+                    _npu_transition.release()
+            return _route(checkpoint, state, questions, images or None, audio or None)
     finally:
         _admission.release()
 
@@ -2665,6 +2668,7 @@ def _decide(
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
     global _last_used, _device_name
+    from core.inference.schedule import decision_executing
     from core.inference.load_policy import LoadPolicy, current_load_policy
 
     # The private decision process never unloads chat. NEVER must also bypass the loader
@@ -2685,6 +2689,7 @@ def _decide(
             raise Unavailable(
                 503, "model_loading", f"{checkpoint.name} is reloading", retry_after = 5
             )
+        decision_executing(True)
         if _is_native(checkpoint) or _is_flm(checkpoint):
             result = _decide_native(checkpoint, agent, state, questions, images, audio)
             _last_used = time.monotonic()
@@ -2715,6 +2720,7 @@ def _decide(
             raise Unavailable(503, "model_unavailable", str(exc), retry_after = 5) from None
     finally:
         _run_lock.release()
+        decision_executing(False)
     return {
         "model": checkpoint.name,
         "answers": {name: _wire_answer(result["answers"][name]) for name in questions},

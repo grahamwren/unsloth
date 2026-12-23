@@ -406,6 +406,10 @@ def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
     first = runtime._agent
     started, release = threading.Event(), threading.Event()
     original = first.decide
+    from core.inference.schedule import _direct_jobs
+
+    def decisions():
+        return [row for row in _direct_jobs(None) if row["kind"] == "decision"]
 
     def blocked(*args):
         started.set()
@@ -417,10 +421,19 @@ def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
         one = pool.submit(decide)
         assert started.wait(5)
         two = pool.submit(decide, OMNI)
-        assert not two.done() and first.process.poll() is None
-        release.set()
+        try:
+            deadline = time.monotonic() + 2
+            while len(decisions()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            jobs = decisions()
+            assert [row["state"] for row in jobs] == ["running", "waiting"]
+            assert all(row["resource_ids"] == ["npu"] for row in jobs)
+            assert not two.done() and first.process.poll() is None
+        finally:
+            release.set()
         assert one.result()["model"] == D1.name
         assert two.result()["model"] == OMNI.name
+    assert decisions() == []
     assert first.process.poll() is not None
     monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
     assert decide(OMNI)["model"] == OMNI.name

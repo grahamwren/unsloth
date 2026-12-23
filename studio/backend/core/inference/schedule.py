@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from loggers import get_logger
 from utils.account_context import current_account_id
@@ -106,16 +107,40 @@ _lock = threading.Lock()
 
 
 @contextmanager
-def running(kind, resources = ()):
+def running(kind, resources = (), *, waiting = False):
     """Work without a scheduler lease, held until the actual worker exits."""
     key = os.urandom(16).hex()
     with _lock:
-        _direct[key] = (current_account_id(), kind, time.monotonic(), resources)
+        now = time.monotonic()
+        _direct[key] = (current_account_id(), kind, now, None if waiting else now, resources)
     try:
-        yield
+        yield key
     finally:
         with _lock:
             del _direct[key]
+
+
+_decision = ContextVar("schedule_decision", default = None)
+
+
+@contextmanager
+def decision(npu):
+    """One identity while the local request waits for a transition, loads and executes."""
+    with running("decision", ("npu",) if npu else (), waiting = True) as key:
+        token = _decision.set(key)
+        try:
+            yield
+        finally:
+            _decision.reset(token)
+
+
+def decision_executing(active):
+    key = _decision.get()
+    if key is None:
+        return
+    with _lock:
+        owner, kind, submitted, _, resources = _direct[key]
+        _direct[key] = (owner, kind, submitted, time.monotonic() if active else None, resources)
 
 
 def _direct_jobs(account):
@@ -123,8 +148,8 @@ def _direct_jobs(account):
         rows = list(_direct.items())
     now = time.monotonic()
     return [
-        job("direct", key, kind, now, start, start, resources)
-        for key, (owner, kind, start, resources) in rows if account is None or owner == account
+        job("direct", key, kind, now, submitted, start, resources)
+        for key, (owner, kind, submitted, start, resources) in rows if account is None or owner == account
     ]
 
 
