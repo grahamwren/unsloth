@@ -1410,6 +1410,28 @@ def active_backend_is_llama(model_name: str | None = None) -> bool:
         return False
 
 
+def uses_gpu_for_request(model_name: str) -> bool:
+    """Read-only admission hint. Lazy claims still protect a backend change after this probe."""
+    if config.is_connection_model(model_name):
+        return False
+    preference = config.embed_device_preference()
+    if preference == "cpu":
+        return False
+    key = _backend_choice(_raw_backend(), model_name, _forced_backends.get(model_name))
+    if key in _LLAMA_ALIASES:
+        from .embed_llama_server import LlamaServerBackend
+
+        backend = _backend
+        if isinstance(backend, LlamaServerBackend):
+            if backend._current(model_name):
+                return backend._on_gpu
+            return backend._use_gpu()
+        return preference == "gpu" or LlamaServerBackend._gpu_available()
+    if _name == model_name and _model is not None:
+        return str(getattr(_model, "device", "cpu")).split(":")[0] != "cpu"
+    return preference == "gpu"
+
+
 def batches_across_documents(model_name: str | None = None) -> bool:
     """Whether concurrent documents should share encode calls (#16715). Not for sentence-transformers on
     CPU: it pads each batch to its longest text, and on CPU that padding costs more than the calls saved."""

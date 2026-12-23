@@ -10,7 +10,7 @@ _local = threading.local()
 
 
 @contextmanager
-def embedding_operation():
+def embedding_operation(*, admitted = False):
     # A worker may outlive its cancelled asyncio caller. Do not inherit this
     # claim in a copied context or release it until the outer operation exits.
     if getattr(_local, "stack", None) is not None:
@@ -18,7 +18,7 @@ def embedding_operation():
         return
     with ExitStack() as stack:
         _local.stack = stack
-        _local.claimed = False
+        _local.claimed = admitted
         try:
             yield
         finally:
@@ -32,3 +32,23 @@ def claim_gpu():
     if not _local.claimed:
         _local.stack.enter_context(scheduler.embedding())
         _local.claimed = True
+
+
+async def schedule_embedding(work, *, timeout, check, limit):
+    """Queue before acquiring backend locks. Only admission may be retried."""
+    from fastapi import HTTPException
+    from core.inference.gpu_scheduler import Busy, scheduler
+    from hub.services.models.account_access import require_live_account
+
+    def admitted():
+        require_live_account()
+        with embedding_operation(admitted = True):
+            try:
+                return work()
+            except Busy as exc:
+                # A backend failure after tokenization may follow completed batches.
+                raise HTTPException(503, "Embedding interrupted.") from exc
+
+    return await scheduler.run(
+        "embedding", admitted, timeout = timeout, check = check, embedding_limit = limit
+    )

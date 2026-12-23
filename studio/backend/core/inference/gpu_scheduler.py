@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
 import time
 from contextlib import contextmanager
@@ -76,7 +77,7 @@ class Scheduler:
         """
         job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
         with self._lock:
-            if self._swap or any(job.overlaps(other) for other in self._jobs):
+            if self._swap or any(other.kind != "embedding" and job.overlaps(other) for other in self._jobs):
                 raise HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "1"})
             if not self._has_capacity(job.account):
                 raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
@@ -127,7 +128,7 @@ class Scheduler:
                 for job in self._jobs if job.account == account
             ]
 
-    def _claim(self, job):
+    def _claim(self, job, embedding_limit = None):
         with self._lock:
             now = self._clock()
             # Stable minimum gives FIFO within a class. Promote after 30s, even under steady chat traffic.
@@ -141,6 +142,13 @@ class Scheduler:
             ]
             if job not in contenders:
                 return False
+            if job.kind == "embedding":
+                # The backend serializes incompatible operations. Let other embeddings
+                # share the lease, but keep waiting writers in the FIFO competition.
+                active = [j for j in contenders if j.kind == "embedding" and j.running]
+                if embedding_limit is not None and len(active) >= embedding_limit:
+                    return False
+                contenders = [j for j in contenders if j not in active]
             if any(other.running for other in contenders):
                 return False
             first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
@@ -159,6 +167,7 @@ class Scheduler:
         account = None,
         background = False,
         timeout = 1800,
+        embedding_limit = None,
         check = None,
         cleanup = None,
     ):
@@ -167,7 +176,7 @@ class Scheduler:
         devices = None if devices is None else frozenset(devices)
         job = _Job(kind, account, devices, background, self._clock())
 
-        job.swap = _swap.get()
+        job.swap = None if kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
         gate = current_load_gate()
 
@@ -215,13 +224,15 @@ class Scheduler:
                 raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
             while True:
                 if check is not None:
-                    check()
+                    result = check()
+                    if inspect.isawaitable(result):
+                        await result
                 remaining = job.submitted + timeout - self._clock()
                 if remaining <= 0:
                     raise expired()
                 if gate is not None and job.swap is None:
                     gate.release()
-                if self._claim(job):
+                if self._claim(job, embedding_limit):
                     try:
                         future = loop.run_in_executor(None, copy_context().run, attempt)
                     except BaseException:

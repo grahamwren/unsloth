@@ -2112,6 +2112,113 @@ def test_configured_gpu_embedder_reports_retryable_contention(studio_embedder):
     )
     studio_embedder.setattr(rag_embeddings, "_get", lambda name: SimpleNamespace(device = "cuda"))
     studio_embedder.setattr(rag_embeddings, "encode", rag_embeddings._SentenceTransformersBackend().encode)
+    studio_embedder.setattr(rag_config, "EMBED_DEVICE", "gpu")
+    studio_embedder.setattr(inference_route, "_STUDIO_EMBED_WAIT_S", 0.1)
     with scheduler.chat_swap():
         error = _http_error({"input": ["a", "b"], "model": MODEL})
     assert error.status_code == 503 and error.headers["Retry-After"]
+
+
+@pytest.fixture
+def gpu_embedder(studio_embedder):
+    from core.inference import gpu_scheduler
+
+    queue = gpu_scheduler.Scheduler()
+    studio_embedder.setattr(gpu_scheduler, "scheduler", queue)
+    studio_embedder.setattr(rag_config, "EMBED_DEVICE", "gpu")
+    studio_embedder.setattr(
+        inference_route, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
+    return queue
+
+
+async def _wait_for_embedding(queue, state):
+    from utils.account_context import current_account_id
+
+    async def wait():
+        while {"kind": "embedding", "state": state} not in queue.snapshot(current_account_id()):
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(wait(), 2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["release", "cancel", "disconnect"])
+async def test_gpu_embedding_waits_before_any_backend_work(gpu_embedder, monkeypatch, action):
+    from utils.account_context import current_account_id
+    from core.rag.embedding_admission import claim_gpu, embedding_operation
+
+    request = _Request({"input": "a", "model": MODEL})
+    calls = []
+
+    def limit(name):
+        with embedding_operation():
+            claim_gpu()
+            calls.append(gpu_embedder.snapshot(current_account_id()))
+
+    monkeypatch.setattr(rag_embeddings, "max_tokens", limit)
+    with gpu_embedder.chat_swap():
+        task = asyncio.create_task(inference_route.openai_embeddings(request, "tester"))
+        await _wait_for_embedding(gpu_embedder, "waiting")
+        assert not calls
+        if action == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif action == "disconnect":
+            request.is_disconnected = lambda: asyncio.sleep(0, result = True)
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(task, 1)
+            assert error.value.status_code == 499
+    if action == "release":
+        assert (await asyncio.wait_for(task, 2)).status_code == 200
+        assert calls == [[{"kind": "embedding", "state": "running"}]]
+    else:
+        assert not calls
+    assert not gpu_embedder.snapshot(current_account_id())
+
+
+@pytest.mark.anyio
+async def test_cancelled_live_embedding_keeps_lease_and_allows_compatible_work(gpu_embedder, monkeypatch):
+    from utils.account_context import current_account_id
+
+    entered, release = threading.Event(), threading.Event()
+
+    def encode(texts, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return _vectors(texts)
+
+    monkeypatch.setattr(rag_embeddings, "encode", encode)
+    request = _Request({"input": "a", "model": MODEL})
+    task = asyncio.create_task(inference_route.openai_embeddings(request, "tester"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with gpu_embedder.embedding():
+            assert len(gpu_embedder.snapshot(current_account_id())) == 2
+        writer = asyncio.create_task(gpu_embedder.run("video", lambda: True))
+        await asyncio.sleep(0.1)
+        assert not writer.done()
+    finally:
+        release.set()
+    assert await asyncio.wait_for(writer, 2)
+    assert not gpu_embedder.snapshot(current_account_id())
+
+
+@pytest.mark.anyio
+async def test_embedding_queue_backpressure_precedes_model_work(gpu_embedder, monkeypatch):
+    monkeypatch.setattr(gpu_embedder, "_per_account", 1)
+    monkeypatch.setattr(rag_embeddings, "max_tokens", lambda *_: pytest.fail("backend reached"))
+    with gpu_embedder.chat_swap():
+        first = asyncio.create_task(inference_route.openai_embeddings(_Request({"input": "x"}), "t"))
+        try:
+            await _wait_for_embedding(gpu_embedder, "waiting")
+            with pytest.raises(HTTPException) as error:
+                await inference_route.openai_embeddings(_Request({"input": "y"}), "t")
+            assert error.value.status_code == 429 and error.value.headers["Retry-After"]
+        finally:
+            first.cancel()
+            await asyncio.gather(first, return_exceptions = True)

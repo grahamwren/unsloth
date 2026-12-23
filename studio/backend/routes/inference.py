@@ -47091,6 +47091,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
 
 
 _STUDIO_EMBED_CONCURRENCY = 4
+_STUDIO_EMBED_WAIT_S = 30
 _STUDIO_EMBED_MAX_INPUTS = 2048
 _QWEN3_EMBEDDING_GGUF_REPO = "qwen/qwen3-embedding-0.6b-gguf"
 _QWEN3_EMBEDDING_MIN_WIDTH = 32
@@ -47413,6 +47414,44 @@ async def _studio_embedder_request_body(request: Request) -> Optional[tuple[dict
     return (body, model) if model else None
 
 
+async def _run_non_gpu_embedding(request, _embed):
+    # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
+    semaphore = _studio_embed_semaphore()
+    acquire = asyncio.ensure_future(semaphore.acquire())
+    try:
+        while not acquire.done():
+            await asyncio.wait({acquire}, timeout = 0.25)
+            if not acquire.done() and await _embeddings_client_gone(request):
+                raise _NonStreamingRequestCancelled("Request cancelled.")
+    except (asyncio.CancelledError, _NonStreamingRequestCancelled) as exc:
+        if not acquire.done():
+            acquire.cancel()
+        elif not acquire.cancelled() and acquire.exception() is None:
+            semaphore.release()
+        if isinstance(exc, _NonStreamingRequestCancelled):
+            raise _openai_admission_http_exception(exc, status_code = 499)
+        raise
+    try:
+        gone = await _embeddings_client_gone(request)
+    except asyncio.CancelledError:
+        semaphore.release()
+        raise
+    if gone:
+        semaphore.release()
+        raise _openai_admission_http_exception(
+            _NonStreamingRequestCancelled("Request cancelled."), status_code = 499
+        )
+    worker = asyncio.ensure_future(asyncio.to_thread(_embed))
+
+    def _release_embed_permit(finished) -> None:
+        if not finished.cancelled():
+            finished.exception()  # retrieved so a cancelled request logs no "never retrieved"
+        semaphore.release()
+
+    worker.add_done_callback(_release_embed_permit)
+    return await asyncio.shield(worker)
+
+
 async def _studio_embeddings(
     request: Request,
     body: dict,
@@ -47486,50 +47525,38 @@ async def _studio_embeddings(
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
         )
-    # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
-    semaphore = _studio_embed_semaphore()
-    acquire = asyncio.ensure_future(semaphore.acquire())
-    try:
-        while not acquire.done():
-            await asyncio.wait({acquire}, timeout = 0.25)
-            if not acquire.done() and await _embeddings_client_gone(request):
-                raise _NonStreamingRequestCancelled("Request cancelled.")
-    except (asyncio.CancelledError, _NonStreamingRequestCancelled) as exc:
-        if not acquire.done():
-            acquire.cancel()
-        elif not acquire.cancelled() and acquire.exception() is None:
-            semaphore.release()
-        api_monitor.finish(monitor_id, "cancelled")
-        if isinstance(exc, _NonStreamingRequestCancelled):
-            raise _openai_admission_http_exception(exc, status_code = 499)
-        raise
-    try:
-        gone = await _embeddings_client_gone(request)
-    except asyncio.CancelledError:
-        semaphore.release()
-        api_monitor.finish(monitor_id, "cancelled")
-        raise
-    if gone:
-        semaphore.release()
-        api_monitor.finish(monitor_id, "cancelled")
-        raise _openai_admission_http_exception(
-            _NonStreamingRequestCancelled("Request cancelled."), status_code = 499
-        )
-    worker = asyncio.ensure_future(asyncio.to_thread(_embed))
+    async def before_deadline(operation):
+        try:
+            return await asyncio.wait_for(operation, timeout = deadline - time.monotonic())
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(503, "Embedding admission timed out.", headers = {"Retry-After": "5"}) from exc
 
-    def _release_embed_permit(finished) -> None:
-        if not finished.cancelled():
-            finished.exception()  # retrieved so a cancelled request logs no "never retrieved"
-        semaphore.release()
+    async def check_connected():
+        if await before_deadline(_embeddings_client_gone(request)):
+            raise _openai_admission_http_exception(
+                _NonStreamingRequestCancelled("Request cancelled."), status_code = 499
+            )
 
-    worker.add_done_callback(_release_embed_permit)
     try:
-        vectors, identity, prompt_tokens, limit = await asyncio.shield(worker)
+        from core.rag.embedding_admission import schedule_embedding
+
+        deadline = time.monotonic() + _STUDIO_EMBED_WAIT_S
+        if await before_deadline(asyncio.to_thread(rag_embeddings.uses_gpu_for_request, model_name)):
+            result = await schedule_embedding(
+                _embed, timeout = deadline - time.monotonic(), check = check_connected,
+                limit = _STUDIO_EMBED_CONCURRENCY,
+            )
+        else:
+            result = await _run_non_gpu_embedding(request, _embed)
+        vectors, identity, prompt_tokens, limit = result
     except asyncio.CancelledError:
         api_monitor.finish(monitor_id, "cancelled")
         raise
     except HTTPException as exc:
-        api_monitor.fail(monitor_id, str(exc.detail))
+        if exc.status_code == 499:
+            api_monitor.finish(monitor_id, "cancelled")
+        else:
+            api_monitor.fail(monitor_id, str(exc.detail))
         raise
     # Surface actionable errors instead of _friendly_error's generic message. 409: not ready yet.
     except (
