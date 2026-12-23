@@ -58,12 +58,12 @@ export function JobHistory({
             signal,
           ),
           history<TrainingRunSummary>(
-            "/api/train/runs?limit=20&offset=0",
+            `/api/train/runs?limit=20&offset=0&failed_only=${failed}`,
             "runs",
             signal,
           ),
           history<DiffusionTrainingRunSummary>(
-            "/api/train/diffusion/runs?limit=20",
+            `/api/train/diffusion/runs?limit=20&failed_only=${failed}`,
             "runs",
             signal,
           ),
@@ -102,6 +102,11 @@ export function JobHistory({
           legend="Previous jobs"
           value={filter}
           onChange={(next) => {
+            if (next === filter) return;
+            if (!paused) {
+              setPast(undefined);
+              setMissing([]);
+            }
             setFilter(next);
             try {
               window.localStorage.setItem(historyKey, next);

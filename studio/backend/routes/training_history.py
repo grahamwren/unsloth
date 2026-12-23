@@ -263,12 +263,15 @@ def _purge_staged_output_dir(run_id: str, original: Path, staged: Path) -> bool:
 async def list_training_runs(
     limit: int = Query(50, ge = 1, le = 200),
     offset: int = Query(0, ge = 0),
+    failed_only: bool = False,
     current_subject: str = Depends(get_current_subject),
     no_credential: bool = Depends(authenticated_without_credential),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """List training runs, newest first."""
-    result = await asyncio.to_thread(functools.partial(list_runs, limit = limit, offset = offset))
+    result = await asyncio.to_thread(
+        functools.partial(list_runs, limit = limit, offset = offset, failed_only = failed_only)
+    )
     sharing_on = await asyncio.to_thread(get_preview_sharing_enabled) and not no_credential
     runs = await asyncio.to_thread(
         _summaries_from_rows,

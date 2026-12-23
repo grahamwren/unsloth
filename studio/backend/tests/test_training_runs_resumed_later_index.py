@@ -137,3 +137,13 @@ def test_index_is_created_once_on_a_database_made_without_it(db):
             conn.close()
         assert names == [_INDEX]
     assert studio_db.list_runs()["runs"][0]["id"] == "run-0"
+
+
+def test_training_failures_before_limit(db):
+    _run(0, "error", "/o/a", "2026-01-01T00:00:00")
+    _run(1, "completed", "/o/a", "2026-01-02T00:00:00")
+    result = studio_db.list_runs(limit = 1, failed_only = True)
+    assert result["total"] == 1
+    assert result["runs"][0]["id"] == "run-0"
+    assert result["runs"][0]["resumed_later"]
+    assert studio_db.list_runs(limit = 1)["runs"][0]["id"] == "run-1"

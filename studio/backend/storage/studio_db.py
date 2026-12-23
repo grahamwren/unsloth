@@ -2256,10 +2256,12 @@ def mark_run_cancel_requested(id: str) -> bool:
         conn.close()
 
 
-def list_runs(limit: int = 50, offset: int = 0) -> dict:
+def list_runs(limit: int = 50, offset: int = 0, *, failed_only: bool = False) -> dict:
     conn = get_connection()
     try:
-        total = conn.execute("SELECT COUNT(*) FROM training_runs").fetchone()[0]
+        total = conn.execute(
+            "SELECT COUNT(*) FROM training_runs WHERE ? = 0 OR status = 'error'", (failed_only,)
+        ).fetchone()[0]
         rows = conn.execute(
             """
             SELECT r.id, r.status, r.model_name, r.dataset_name, r.started_at,
@@ -2281,10 +2283,11 @@ def list_runs(limit: int = 50, offset: int = 0) -> dict:
                        THEN 1 ELSE 0
                    END AS resumed_later
             FROM training_runs r
+            WHERE ? = 0 OR r.status = 'error'
             ORDER BY started_at DESC
             LIMIT ? OFFSET ?
             """,
-            (limit, offset),
+            (failed_only, limit, offset),
         ).fetchall()
         runs = []
         for row in rows:

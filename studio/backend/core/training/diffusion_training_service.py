@@ -275,7 +275,7 @@ def _refresh_resume_state(rec: dict) -> dict:
     return rec
 
 
-def list_diffusion_runs(limit: int = 20) -> list[dict]:
+def list_diffusion_runs(limit: int = 20, *, failed_only: bool = False) -> list[dict]:
     """Summaries of persisted diffusion runs, newest first. The heavy per-run payload
     (metric logs, config) stays in the file; fetch it via ``get_diffusion_run``."""
     try:
@@ -286,7 +286,9 @@ def list_diffusion_runs(limit: int = 20) -> list[dict]:
     except Exception:  # noqa: BLE001 -- unreadable dir -> no history
         return []
     out: list[dict] = []
-    for p in files[: max(0, int(limit))]:
+    for p in files:
+        if len(out) >= limit:
+            break
         try:
             rec = json.loads(p.read_text(encoding = "utf-8"))
         except Exception:  # noqa: BLE001 -- a corrupt record never breaks the listing
@@ -296,11 +298,15 @@ def list_diffusion_runs(limit: int = 20) -> list[dict]:
             continue
         if not (isinstance(rec.get("job_id"), str) and isinstance(rec.get("status"), str)):
             continue
+        if failed_only and rec["status"] not in ("error", "failed"):
+            continue
         # Resume state read from disk first; per record, since one nonnumeric total_steps broke the endpoint.
         try:
             _refresh_resume_state(rec)
             _restate_live_job(rec)
         except Exception:  # noqa: BLE001 -- a record we cannot refresh is still a record
+            continue
+        if failed_only and rec["status"] == "running":
             continue
         rec.pop("metric_history", None)
         rec.pop("config", None)

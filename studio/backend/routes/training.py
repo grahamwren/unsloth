@@ -5106,14 +5106,14 @@ async def diffusion_training_status(current_subject: str = Depends(get_current_s
 
 @router.get("/diffusion/runs", response_model = DiffusionTrainingRunsResponse)
 async def list_diffusion_training_runs(
-    limit: int = 20, current_subject: str = Depends(get_current_subject)
+    limit: int = 20, failed_only: bool = False, current_subject: str = Depends(get_current_subject)
 ):
     """Previous diffusion training runs (terminal), newest first, from the persisted
     per-run records. Summaries only; fetch one run for its config + metric logs."""
     from core.training.diffusion_training_service import list_diffusion_runs
 
     # Offloaded: can_resume re-validates checkpoint bundles on disk; must not block the event loop.
-    records = await asyncio.to_thread(list_diffusion_runs, limit = limit)
+    records = await asyncio.to_thread(list_diffusion_runs, limit = limit, failed_only = failed_only)
     summaries: list[DiffusionTrainingRunSummary] = []
     for r in records:
         # Catch per record so one wrong-typed file never breaks the panel.

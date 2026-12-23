@@ -2889,3 +2889,17 @@ def test_measured_loading_clears_when_leaving_load_phase(terminal):
     assert svc.status()["model_load_stage"] is None
     svc._apply_event(event)
     assert svc.status()["model_load_progress"] is None
+
+
+def test_diffusion_failures_before_limit(client, _isolated_runs_dir):
+    import json
+    import os
+
+    for i, status in enumerate(("error", "completed"), 1):
+        path = _isolated_runs_dir / f"{i}.json"
+        path.write_text(json.dumps({"job_id": str(i) * 32, "status": status, "adapter": "test"}))
+        os.utime(path, (i, i))
+    url = "/api/train/diffusion/runs?limit=1"
+    assert client.get(url).json()["runs"][0]["status"] == "completed"
+    failures = client.get(url + "&failed_only=true").json()["runs"]
+    assert [run["status"] for run in failures] == ["error"]
