@@ -5,6 +5,7 @@
 Inference API routes for model loading and text generation.
 """
 
+from core.inference import job_history
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import copy
 import math
@@ -21115,6 +21116,18 @@ async def gpu_queue(current_subject: str = Depends(get_current_subject)):
     return {"jobs": scheduler.snapshot(current_account_id())}
 
 
+@studio_router.get("/schedule/history")
+async def inference_schedule_history(
+    response: Response,
+    failed_only: bool = False,
+    limit: int = Query(50, ge = 1, le = 100),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Terminal jobs are private to the authenticated account, including for owners."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"jobs": await job_history.recent(failed_only, limit)}
+
+
 @studio_router.get("/schedule")
 async def inference_schedule(
     fastapi_request: Request,
@@ -21617,12 +21630,14 @@ async def load_model(
         request._advertised_id = request._advertised_id or named
 
     async def _load(request):
-        # Inside the padded call: a cold index makes the saved-settings lookup scan every model folder.
-        if request.use_saved_settings:
-            request = await _with_saved_settings(request)
-        return await load_model_gated(
-            request, fastapi_request, current_subject, user_initiated = True
-        )
+        # The response may commit before a slow load fails. Track the task itself.
+        with job_history.track("model-load", request.model_path):
+            # Inside the padded call: a cold index makes the saved-settings lookup scan every model folder.
+            if request.use_saved_settings:
+                request = await _with_saved_settings(request)
+            return await load_model_gated(
+                request, fastapi_request, current_subject, user_initiated = True
+            )
 
     return await _tunnel_safe_json(_load(request), label = "Model load")
 
@@ -30875,6 +30890,11 @@ async def stt_load(
     current_subject: str = Depends(get_current_subject),
 ):
     """Load the selected STT model after the user starts local dictation."""
+    with job_history.track("stt-load", payload.model):
+        return await _load_stt(payload, request)
+
+
+async def _load_stt(payload: SttLoadRequest, request: Request):
     if account_access.managed_account():
         await asyncio.to_thread(
             account_access.require_model_access, _stt_repo_reference(payload.model, payload.engine)
@@ -59069,7 +59089,11 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
+        with (
+            job_history.track("image-load", request.model_path),
+            preparing_load("image", request.load_token),
+            hub_replay.load_request("image", request),
+        ):
             loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.

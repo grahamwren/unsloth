@@ -116,8 +116,11 @@ def running(kind, resources = (), *, waiting = False):
     with _lock:
         now = time.monotonic()
         _direct[key] = (current_account_id(), kind, now, None if waiting else now, resources)
+    from core.inference import job_history
+
     try:
-        yield key
+        with job_history.track(kind):
+            yield key
     finally:
         with _lock:
             del _direct[key]

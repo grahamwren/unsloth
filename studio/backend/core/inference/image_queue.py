@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from core.inference import job_history
 from core.inference.generation_ticket import GenerationTicket
 from loggers import get_logger
 
@@ -148,6 +149,10 @@ class ImageGenerationQueue:
         for job in self.jobs(account_id):
             if job.status == RUNNING:
                 continue
+            if job.status == QUEUED:
+                job.status = CANCELLED
+                job.finished_at = time.time()
+                job_history.image_finished(job)
             self._jobs.remove(job)
             removed += 1
         return removed
@@ -167,6 +172,7 @@ class ImageGenerationQueue:
         job.status = status
         job.error = error
         job.finished_at = time.time()
+        job_history.image_finished(job)
         # Finished jobs move behind everything still pending, newest last, and the oldest fall off.
         self._jobs.remove(job)
         self._jobs.append(job)

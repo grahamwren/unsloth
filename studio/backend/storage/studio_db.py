@@ -430,6 +430,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS schedule_history (
+            id TEXT NOT NULL PRIMARY KEY,
+            kind TEXT NOT NULL,
+            state TEXT NOT NULL,
+            label TEXT,
+            reason TEXT,
+            ended_at REAL NOT NULL,
+            duration_s REAL
+        )
+        """
+    )
+    conn.execute(
+        """
         CREATE TABLE IF NOT EXISTS training_runs (
             id TEXT NOT NULL PRIMARY KEY,
             status TEXT NOT NULL DEFAULT 'running',

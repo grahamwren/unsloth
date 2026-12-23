@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 
+from core.inference import job_history
 from utils.account_context import current_account_id
 
 
@@ -112,7 +113,8 @@ class Scheduler:
                 raise EmbeddingBusy(429)
             self._jobs.append(job)
         try:
-            yield
+            with job_history.track(job.kind):
+                yield
         finally:
             with self._lock:
                 self._jobs.remove(job)
@@ -207,6 +209,7 @@ class Scheduler:
             job.started = False
             return True
 
+    @job_history.scheduled
     async def run(
         self,
         kind,
