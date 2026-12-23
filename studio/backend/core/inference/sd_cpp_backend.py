@@ -5450,7 +5450,9 @@ class SdCppDiffusionBackend:
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot(
+            "diffusion", render_backend = self
+        ):
             with self._lock:
                 state = self._state
                 if state is None:

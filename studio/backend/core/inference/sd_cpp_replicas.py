@@ -833,6 +833,17 @@ class ReplicaPool:
     def holds_server(self) -> bool:
         return any(lane.server is not None for lane in self.lanes)
 
+    def ready_states(self) -> tuple[Any, ...]:
+        """Observe published servers without acquiring a render slot or starting a lane."""
+        with self._cond:
+            if self.closed:
+                return ()
+            return tuple(
+                lane.backend._state for lane in self.lanes
+                if lane.status == "ready" and lane.server is not None and lane.server.is_alive()
+                and getattr(lane.backend, "_state", None) is not None
+            )
+
     def lane_backends(self) -> list[Any]:
         return [lane.backend for lane in self.lanes if lane.backend is not None]
 

@@ -165,14 +165,15 @@ def _holders_locked(modality: str) -> list[str]:
 
 
 @contextmanager
-def media_generation_slot(modality: str):
+def media_generation_slot(modality: str, *, render_backend = None):
     """Entered only with the slot held, so a queued request is not the running one."""
     from core.inference.gpu_arbiter import generation
 
     from contextlib import nullcontext
     from core.inference.schedule import render_slot
 
-    with generation(modality), _track_slot(modality), render_slot() if modality == "diffusion" else nullcontext():
+    render = render_slot(render_backend) if modality == "diffusion" else nullcontext()
+    with generation(modality), _track_slot(modality), render:
         yield
 
 

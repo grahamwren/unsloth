@@ -121,7 +121,7 @@ def inventory(include_npu, minute):
 
 
 _direct = {}
-_rendering = set()
+_rendering = {}
 _decision_waits = {}
 _lock = threading.Lock()
 
@@ -172,20 +172,28 @@ def decision_executing(active):
         _set_executing((key,), active)
 
 
-def _set_executing(keys, active):
+def _set_executing(keys, active, *, part = None, backend = None):
     if not keys:
         return
     with _lock:
         started = time.monotonic() if active else None
         for key in keys:
+            if part is not None:
+                if active:
+                    parts = _rendering.setdefault(key, {})
+                    parts[part] = backend
+                    if len(parts) > 1:
+                        continue
+                else:
+                    parts = _rendering[key]
+                    del parts[part]
+                    if parts:
+                        continue
+                    del _rendering[key]
             # A batch rider can disconnect while the leader keeps rendering.
             if key in _direct:
                 owner, kind, submitted, _, resources = _direct[key]
                 _direct[key] = (owner, kind, submitted, started, resources)
-            elif active:
-                _rendering.add(key)
-            else:
-                _rendering.discard(key)
 
 
 image_keys = ContextVar("schedule_images", default = ())
@@ -212,20 +220,26 @@ def image_request():
 
 
 @contextmanager
-def render_slot():
+def render_slot(backend = None):
     """Each coalesced member keeps its own ID and account throughout the render."""
-    keys = image_keys.get()
-    _set_executing(keys, True)
+    keys = tuple(dict.fromkeys(image_keys.get()))
+    part = object()
+    _set_executing(keys, True, part = part, backend = backend)
     try:
         yield
     finally:
-        _set_executing(keys, False)
+        _set_executing(keys, False, part = part)
 
 
-def _direct_jobs(account):
+def _direct_jobs(account, renders = None):
     with _lock:
         rows = list(_direct.items())
         waits = _decision_waits.copy()
+        if renders is not None:
+            for key, parts in _rendering.items():
+                public = _opaque("direct", key) if key in _direct else key
+                # A server can be replaced mid-render, including a move to CPU.
+                renders[public] = tuple(getattr(b, "_state", None) for b in parts.values())
     now = time.monotonic()
     result = []
     for key, (owner, kind, submitted, start, resources) in rows:
@@ -362,11 +376,11 @@ def _chat_residents(servers):
     return result
 
 
-def _media_state(kind):
+def _media_states(kind):
     # Engine getters can create a backend. Observe only published singletons.
     if kind == "video":
         engine = getattr(sys.modules.get("core.inference.video"), "_backend", None)
-        return getattr(engine, "_state", None)
+        return getattr(engine, "_state", None), ()
     states = []
     for module_name, attr in (
         ("core.inference.diffusion", "_diffusion_backend"),
@@ -377,20 +391,41 @@ def _media_state(kind):
         engine = getattr(module, attr, None)
         state = getattr(engine, "_state", None)
         if state is not None:
-            states.append(state)
+            states.append((state, getattr(engine, "_replicas", None)))
     # During an engine switch the arbiter's placement cannot identify both.
-    return states[0] if len(states) == 1 else None
+    if len(states) != 1:
+        return None, ()
+    primary, pool = states[0]
+    return primary, pool.ready_states() if pool is not None and pool.state is primary else ()
 
 
 def _media_devices(state, devices, resources, ordinals):
     if getattr(state, "device", None) == "cpu":
         return ["cpu"]
+    # The worker pin names only the primary. Use committed placement, never
+    # the requested GPU pool, a rejected plan, or a human-readable summary.
+    pipe = getattr(state, "pipe", None)
+    split = getattr(state, "multi_gpu", None) or getattr(pipe, "multi_gpu", None)
+    cards = []
+    if isinstance(split, dict):
+        for name in ("primary", "secondary"):
+            match = re.fullmatch(r"cuda:(\d+)", str(split.get(name)))
+            if match:
+                cards.append(int(match[1]))
+    elif pipe is not None:
+        module = sys.modules.get("core.inference.diffusion_multigpu")
+        if module is not None:
+            cards.extend(module.resident_ordinals(pipe))
     physical = getattr(state, "physical_gpu_id", None)
-    if physical is not None:
-        return [f"gpu:{physical}"]
-    ordinal = getattr(state, "placed_ordinal", None)
+    if physical is None:
+        physical = getattr(state, "split_physical_gpu_id", None)
+    ordinal = getattr(state, "placed_ordinal", None) if physical is None else None
+    ids = [f"gpu:{physical}"] if physical is not None else []
     if ordinal in ordinals:
-        return [ordinals[ordinal]]
+        ids.append(ordinals[ordinal])
+    ids.extend(ordinals[i] for i in cards if i in ordinals)
+    if ids:
+        return list(dict.fromkeys(ids))
     if "gpu:apple" in resources and (
         devices == {0} or getattr(state, "device", None) in ("mps", "mlx")
         or type(state).__module__ == "core.inference.mlx_diffusion_backend"
@@ -455,6 +490,63 @@ def _parallel_reasons(jobs):
             row["reason"] = "Different models fit on this device and are running together."
 
 
+def _place_media(kind, active, renders, preparing, devices, resources, ordinals, owner):
+    primary, replicas = None, ()
+    if owner:
+        try:
+            primary, replicas = _media_states(kind)
+        except Exception as exc:
+            logger.debug("Media residency unavailable: %s", exc)
+
+    # State objects identify distinct copies even when they load the same repo.
+    # Keep their addresses local. Only _resident's opaque load ID leaves the snapshot.
+    published = {id(state): state for state in (primary, *replicas)}
+    observed = published.copy()
+    assignments = {}
+    busy = set()
+    for row in active:
+        parts = renders.get(row["id"], (None,))
+        states = [primary if part is None else part for part in parts]
+        lanes = {id(state): state for state in states}
+        assignments[row["id"]] = tuple(lanes)
+        observed.update(lanes)
+        if row["id"] not in preparing:
+            busy.update(lanes)
+
+    locations = {}
+    residents = {}
+    for lane, state in observed.items():
+        try:
+            # The arbiter may cover the entire pool. It cannot place an unpinned
+            # primary on a specific card once separate lanes are serving.
+            fallback = devices if state is primary and not replicas else None
+            ids = _media_devices(state, fallback, resources, ordinals)
+            locations[lane] = ids
+            if owner and lane in published:
+                residents[lane] = _media_resident(kind, state, ids, resources, lane in busy)
+        except Exception as exc:
+            logger.debug("Media residency unavailable: %s", exc)
+
+    for row in active:
+        lanes = assignments[row["id"]]
+        row["resource_ids"] = list(dict.fromkeys(
+            key for lane in lanes for key in locations.get(lane, ())
+        ))
+        if row["id"] in preparing:
+            continue
+        if len(lanes) > 1:
+            row["reason"] = "Rendering parts in parallel on separate model replicas."
+            continue
+        lane = next(iter(lanes))
+        if resident := residents.get(lane):
+            row.update(model_id = resident["id"], model_label = resident["name"])
+            if len(busy.intersection(published)) > 1:
+                row["reason"] = "Rendering in parallel on separate model replicas."
+
+
+    return list(dict.fromkeys(key for lane in published for key in locations.get(lane, ())))
+
+
 def snapshot(account, image_queue):
     from core.inference.gpu_arbiter import residents
     from core.inference.llama_cpp import _serving_backends_snapshot
@@ -480,7 +572,8 @@ def snapshot(account, image_queue):
     for _, resident, footprint in gguf.values():
         _publish(by_id, resident, footprint)
     jobs.extend(chats)
-    direct = _direct_jobs(account)
+    renders = {}
+    direct = _direct_jobs(account, renders)
     if owner:
         try:
             _npu_residents(by_id, chats, direct)
@@ -493,31 +586,17 @@ def snapshot(account, image_queue):
         elif clip["resource_ids"] == ["cpu"]:
             clip["reason"] = "Encoding video on the CPU."
     media = direct + clips + [dict(row) for row in image_queue]
-    with _lock:
-        preparing = {row["id"] for row in image_queue if row["id"] not in _rendering}
+    preparing = {row["id"] for row in image_queue if row["id"] not in renders}
     for kind in ("video", "diffusion"):
         active = [
             row for row in media
             if row["kind"] == kind and row["state"] == "running" and not row["resource_ids"]
         ]
-        ids = _media_devices(None, placement.get(kind), by_id, ordinals)
-        resident = None
-        if owner:
-            try:
-                state = _media_state(kind)
-                ids = _media_devices(state, placement.get(kind), by_id, ordinals)
-                rendering = any(r["id"] not in preparing for r in active)
-                resident = _media_resident(kind, state, ids, by_id, rendering)
-            except Exception as exc:
-                logger.debug("Media residency unavailable: %s", exc)
-        # Waiting requests contend for the current placement but do not hold weights yet.
+        targets = _place_media(kind, active, renders, preparing, placement.get(kind), by_id, ordinals, owner)
+        # A waiter can use any ready lane. It does not hold that lane's weights yet.
         for row in media:
             if row["kind"] == kind and row["state"] == "waiting" and not row["resource_ids"]:
-                row["resource_ids"] = ids
-        for row in active:
-            row["resource_ids"] = ids
-            if resident and row["id"] not in preparing:
-                row.update(model_id = resident["id"], model_label = resident["name"])
+                row["resource_ids"] = targets
     jobs.extend(media)
     jobs.extend(training_schedule(account))
     for row in jobs:

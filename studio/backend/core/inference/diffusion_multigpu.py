@@ -3606,6 +3606,22 @@ def is_split(pipe: Any) -> bool:
     return is_layer_split(pipe)
 
 
+def resident_ordinals(pipe: Any) -> tuple[int, ...]:
+    """Cards with placed components or blocks, excluding proposals and declined splits."""
+    from .diffusion_layer_split_plan import applied_layer_split
+
+    split = applied_layer_split(pipe)
+    cards = list(split.cards) if split is not None else []
+    try:
+        placed = _PLACEMENTS.get(pipe) or {}
+    except TypeError:
+        return tuple(cards)
+    for device in placed.get("placement", {}).values():
+        if device.startswith("cuda:") and device[5:].isdigit():
+            cards.append(int(device[5:]))
+    return tuple(dict.fromkeys(cards))
+
+
 def placement_status(pipe: Any) -> Optional[dict[str, Any]]:
     if pipe is None:
         return None

@@ -670,3 +670,40 @@ def test_a_second_failing_replica_is_retired_even_past_the_one_retry(monkeypatch
         pool.run({})
     # One retry only, but both failing servers leave the line.
     assert retired == [1, 2] and pool._failovers == 1 and released == lanes
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_monitor_tracks_the_server_that_acquired_each_render(monkeypatch, tmp_path, pinned):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference import gpu_arbiter, schedule
+
+    if pinned:
+        monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
+    backend, rig = _auto_load(monkeypatch, tmp_path, sizes = SPILLS_ENCODER if pinned else FITS_ONE_CARD)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": {0, 1}})
+    monkeypatch.setattr(bk, "_sd_cpp_backend", backend)
+    monkeypatch.setattr(schedule, "inventory", lambda *_: [
+        {"id": f"gpu:{i}", "_ordinal": i} for i in (0, 1)
+    ])
+
+    def render(prompt):
+        with schedule.image_request():
+            backend.generate(prompt = prompt, width = 256, height = 256, steps = 4, seed = 1)
+
+    with ThreadPoolExecutor(max_workers = 2) as workers:
+        try:
+            first = workers.submit(render, "first")
+            rig.wait(lambda: len(rig.entered) == 1)
+            second = workers.submit(render, "second")
+            rig.wait(lambda: len(rig.entered) == 2)
+            a, b = schedule.snapshot(None, [])["jobs"]
+            # The automatic primary has neither a mask nor a committed --backend pin.
+            assert a["resource_ids"] == (["gpu:0"] if pinned else [])
+            assert b["resource_ids"] == ["gpu:1"]
+            assert a["model_id"] != b["model_id"]
+            assert "separate" in a["reason"] and "separate" in b["reason"]
+        finally:
+            rig.gate.release(2)
+        first.result()
+        second.result()
