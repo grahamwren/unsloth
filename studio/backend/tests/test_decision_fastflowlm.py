@@ -296,6 +296,20 @@ def test_route_and_media(studio, checkpoint):
     assert process.poll() is not None
 
 
+def test_npu_switch_preserves_a_running_gpu_chat(studio, monkeypatch):
+    from core.inference import gpu_arbiter as arb
+    from core.inference.gpu_scheduler import Busy
+
+    monkeypatch.setattr(arb, "_owner", arb.CHAT)
+    monkeypatch.setattr(arb, "_residents", {arb.CHAT: frozenset({0})})
+    with arb.generation(arb.CHAT):
+        assert decide()["model"] == D1.name
+        assert decide(OMNI)["model"] == OMNI.name
+        assert arb.current_owner() == arb.CHAT
+        with pytest.raises(Busy), arb.drain({arb.CHAT}):
+            pytest.fail("Decision inference released the running chat")
+
+
 def test_shared_omni_switches_without_replacing_the_configured_default(studio):
     from routes.inference import openai_list_models
 
