@@ -23,6 +23,7 @@ export type Schedule = {
     model_label?: string;
     reason?: string;
     blocked_by?: string[];
+    gpu_scope?: "any";
     state: "running" | "waiting";
     age_s: number | null;
     running_s: number | null;
@@ -53,7 +54,12 @@ export function queueView(
   const types = new Map(resources.map((r) => [r.id, r.kind]));
   const names = new Map(resources.map((r) => [r.id, r.name]));
   const targets = (j: Schedule["jobs"][number]) =>
-    j.resource_ids.map((id) => names.get(id) ?? id).join(", ") || "Unspecified";
+    j.gpu_scope === "any"
+      ? j.state === "waiting"
+        ? "Any GPU"
+        : "GPU-wide reservation"
+      : j.resource_ids.map((id) => names.get(id) ?? id).join(", ") ||
+        "Unspecified";
   const matching = jobs.filter(
     (j) =>
       (!selected || j.resource_ids.includes(selected.id)) &&
@@ -65,6 +71,7 @@ export function queueView(
         j.reason,
         j.id,
         targets(j),
+        ...j.resource_ids.map((id) => names.get(id)),
         ...j.resource_ids.map((id) => types.get(id)),
       ]
         .join(" ")

@@ -121,7 +121,7 @@ export function useQueueWidgets(
             value={String(
               new Set(
                 jobs
-                  .filter((j) => j.state === "running")
+                  .filter((j) => j.state === "running" && !j.gpu_scope)
                   .flatMap((j) => j.resource_ids),
               ).size,
             )}
@@ -152,6 +152,9 @@ export function useQueueWidgets(
               const assigned = jobs.filter((j) =>
                 j.resource_ids.includes(r.id),
               );
+              const reservations = assigned.filter(
+                (j) => j.state === "running" && j.gpu_scope === "any",
+              ).length;
               const active = assigned.filter(
                 (j) => j.state === "running",
               ).length;
@@ -188,7 +191,7 @@ export function useQueueWidgets(
                   <span className="flex flex-wrap gap-x-5 text-ui-12 text-muted-foreground">
                     <span>
                       <b className="font-heading text-ui-21 font-semibold text-foreground">
-                        {active}
+                        {active - reservations}
                       </b>{" "}
                       running
                     </span>
@@ -199,6 +202,12 @@ export function useQueueWidgets(
                       waiting
                     </span>
                   </span>
+                  {reservations > 0 && (
+                    <span className="text-ui-12">
+                      {reservations} GPU-wide{" "}
+                      {reservations === 1 ? "reservation" : "reservations"}
+                    </span>
+                  )}
                   {r.residents && r.residents.length > 1 && (
                     <span className="text-ui-12">
                       {r.residents.length} models loaded together
@@ -422,7 +431,13 @@ function Queue({
                     <dd>{duration(j.age_s)}</dd>
                   </div>
                   <div>
-                    <dt>{active ? "Running on" : "Requested resources"}</dt>
+                    <dt>
+                      {j.gpu_scope
+                        ? "Reservation scope"
+                        : active
+                          ? "Running on"
+                          : "Requested resources"}
+                    </dt>
                     <dd>{targets(j)}</dd>
                   </div>
                 </dl>

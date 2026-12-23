@@ -203,3 +203,22 @@ def test_split_weights_are_priced_per_physical_card(monkeypatch):
         assert small["id"] == large["id"] == full["jobs"][0]["model_id"]
         assert (small["memory_gib"], large["memory_gib"]) == (1, 8.5)
         assert "secret" not in repr(full)
+
+
+def test_gpu_wide_leases_and_waiting_video_are_selectable_by_resource(framework, monkeypatch):
+    from routes import video
+
+    framework.extend([dict(id = "gpu:5", name = "Second", kind = "gpu"),
+                      dict(id = "npu", name = "NPU", kind = "npu")])
+    queue = gpu_scheduler.Scheduler()
+    monkeypatch.setattr(gpu_scheduler, "scheduler", queue)
+    queue._jobs.extend(gpu_scheduler._Job(kind, "alice", None, False, 1)
+                       for kind in ("training", "video", "export"))
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"video": {5}})
+    monkeypatch.setattr(video, "video_schedule", lambda account: [schedule.job("clip", 1, "video", 2, 1)])
+    for account in (None, "alice"):
+        training, load, export, clip = schedule.snapshot(account, [])["jobs"]
+        assert training["resource_ids"] == load["resource_ids"] == ["gpu:3", "gpu:5"]
+        assert training["gpu_scope"] == load["gpu_scope"] == "any"
+        assert not export["resource_ids"] and "gpu_scope" not in export
+        assert clip["resource_ids"] == ["gpu:5"] and "model_id" not in clip

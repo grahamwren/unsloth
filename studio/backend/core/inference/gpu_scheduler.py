@@ -170,8 +170,11 @@ class Scheduler:
                        j.claimed_at if j.running else None, (f"gpu:{i}" for i in sorted(j.devices or ())))
                 for j in self._jobs if account is None or j.account == account
             }
-            if account is None:
-                for item, row in rows.items():
+            for item, row in rows.items():
+                # None overlaps every card, but does not identify an execution device.
+                if item.devices is None and item.kind != "export":
+                    row["gpu_scope"] = "any"
+                if account is None:
                     if item.running:
                         row["reason"] = "Resource lease granted."
                         continue

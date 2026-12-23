@@ -137,7 +137,8 @@ def test_media_and_workers(inventory, monkeypatch):
                 ("diffusion", "waiting"), ("diffusion", "running"), ("training", "running"),
             ]
             assert jobs[0]["resource_ids"] == ["cpu"]
-            assert jobs[2]["resource_ids"] == [] and jobs[3]["resource_ids"] == ["gpu:3"]
+            assert jobs[2]["resource_ids"] == jobs[3]["resource_ids"] == ["gpu:3"]
+            assert "model_id" not in jobs[2]
             assert [j["kind"] for j in user.get(PATH).json()["jobs"]] == ["video", "diffusion"]
         proc.is_alive = lambda: False
         assert len(owner.get(PATH).json()["jobs"]) == 3

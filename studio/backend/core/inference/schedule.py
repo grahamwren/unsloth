@@ -421,6 +421,9 @@ def snapshot(account, image_queue):
     resources = [{k: v for k, v in r.items() if k != "_ordinal"} for r in cached]
     by_id = {r["id"]: r for r in resources}
     jobs = scheduler.schedule(account)
+    for row in jobs:
+        if row.get("gpu_scope") == "any":
+            row["resource_ids"] = [r["id"] for r in resources if r.get("kind") == "gpu"]
     chats = active_generations.schedule(account, _chat_residents(by_id) if owner else None)
     jobs.extend(chats)
     direct = _direct_jobs(account)
@@ -454,6 +457,10 @@ def snapshot(account, image_queue):
                 resident = _media_resident(kind, state, ids, by_id, rendering)
             except Exception as exc:
                 logger.debug("Media residency unavailable: %s", exc)
+        # Waiting requests contend for the current placement but do not hold weights yet.
+        for row in media:
+            if row["kind"] == kind and row["state"] == "waiting" and not row["resource_ids"]:
+                row["resource_ids"] = ids
         for row in active:
             row["resource_ids"] = ids
             if resident and row["id"] not in preparing:

@@ -178,3 +178,20 @@ test("scheduler evidence takes precedence over inferred sharing", () => {
     "Another queued job has priority. · Blocked by #first",
   );
 });
+
+test("a GPU-wide request is selectable without claiming execution on every device", () => {
+  const request = {
+    ...snapshot.jobs[0],
+    gpu_scope: "any" as const,
+    resource_ids: ["g", "second"],
+  };
+  const data = { ...snapshot, jobs: [request] };
+  const view = queueView(data, "g", "waiting", "radeon");
+  assert.deepEqual(view.rows, [request]);
+  assert.equal(view.targets(request), "Any GPU");
+  assert.equal(
+    view.targets({ ...request, state: "running" }),
+    "GPU-wide reservation",
+  );
+  assert.deepEqual(queueView(data, "n", "all", "").rows, []);
+});
