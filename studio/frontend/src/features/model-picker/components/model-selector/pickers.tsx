@@ -139,8 +139,9 @@ import {
   classifyVariantFitOnCard,
   ggufVariantLookupTableBytes,
   ggufVariantLoadGb,
-  gpuForGgufLoad,
+  gpuForModelLoad,
   sharedLoadEstimate,
+  sharedGgufLimitGb,
   requiredGgufMemoryGb,
 } from "@/lib/gguf-fit";
 import { formatGiB } from "@/lib/memory/format";
@@ -148,7 +149,7 @@ import { extractParamLabel } from "@/lib/model-size";
 import { toast } from "@/lib/toast";
 import { cn, formatCompact } from "@/lib/utils";
 import type { VramFitStatus } from "@/lib/vram";
-import { checkVramFit, estimateLoadingVram } from "@/lib/vram";
+import { checkVramFit, estimateCheckpointGb, estimateLoadingVram } from "@/lib/vram";
 import {
   Cancel01Icon,
   DashboardCircleIcon,
@@ -916,11 +917,13 @@ function checkpointFit(
 /** VRAM verdict: an info mark that names itself on hover, rather than a shouted pill. */
 function VramBadge({
   status,
+  displayBudgetGb,
   estimateGb,
   /** Model rows hold the mark in the layout and paint it on hover; variant rows always show it. */
   revealOnHover = false,
 }: {
   status?: PickerFitStatus | null;
+  displayBudgetGb?: number | null;
   estimateGb?: number;
   revealOnHover?: boolean;
 }) {
@@ -954,8 +957,8 @@ function VramBadge({
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
-        {estimateGb != null && unifiedLoadBudgetGb != null && (
-          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))}</span>
+        {estimateGb != null && displayBudgetGb != null && (
+          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, displayBudgetGb))}</span>
         )}
         {t(verdict.hintKey)}
       </TooltipContent>
@@ -1261,6 +1264,7 @@ export function ModelRow({
   companionTable = false,
   vramStatus,
   vramEst,
+  sharedBudgetGb,
   vramBudget,
   gpuGb,
   tooltipText,
@@ -1289,6 +1293,7 @@ export function ModelRow({
   companionTable?: boolean;
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
+  sharedBudgetGb?: number | null;
   vramBudget?: CuratedBudget;
   gpuGb?: number;
   tooltipText?: ReactNode;
@@ -1317,7 +1322,6 @@ export function ModelRow({
   className?: string;
 }) {
   const t = useT();
-  const sharedBudgetGb = useContext(UnifiedLoadBudget);
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
@@ -3350,6 +3354,7 @@ function GgufVariantExpander({
                 status={
                   diffusionLoad ? mediaGgufPickerStatus(fit) : fit
                 }
+                displayBudgetGb={sharedGgufLimitGb({ gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb })}
                 estimateGb={unifiedLoadBudgetGb != null ? ggufVariantLoadGb(v) : undefined}
               />
               {residentGb ? (
@@ -3969,14 +3974,14 @@ export function HubModelPicker({
   };
   cpuLoad?: boolean;
 }) {
-  const gpu = useGpuInfo();
+  const liveGpu = useGpuInfo();
   const liveInferenceGpu = useInferenceGpuInfo();
-  const audioCardGb = audioCppCardGb(gpu, cpuLoad);
+  const audioCardGb = audioCppCardGb(liveGpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   // FP8 / NVFP4 checkpoints every GPU here runs natively: chat lists them past the GGUF-only rule and
   // whatever their size. Task pages keep their own formats.
-  const quantFormatsKey = gpu.checkpointQuantFormats.join(",");
+  const quantFormatsKey = liveGpu.checkpointQuantFormats.join(",");
   const runsCheckpointQuant = useCallback(
     (r: { id: string; quantMethod?: string; isGguf?: boolean }) =>
       !task &&
@@ -4031,8 +4036,12 @@ export function HubModelPicker({
     !keepModelsLoaded &&
     typeof residentCheckpoint === "string" &&
     residentCheckpoint !== "";
+  const gpu = useMemo(
+    () => gpuForModelLoad(liveGpu, isChatPicker && loadFreesResident),
+    [liveGpu, isChatPicker, loadFreesResident],
+  );
   const inferenceGpu = useMemo(
-    () => gpuForGgufLoad(liveInferenceGpu, loadFreesResident),
+    () => gpuForModelLoad(liveInferenceGpu, loadFreesResident),
     [liveInferenceGpu, loadFreesResident],
   );
   // Loaded GGUF quant of the active model; marks the matching pinned row.
@@ -5162,9 +5171,9 @@ export function HubModelPicker({
         });
         continue;
       }
-      const est = r.totalParams
-        ? estimateLoadingVram(r.totalParams, "qlora")
-        : 0;
+      const est = !task && gpu.unifiedLoadBudgetGb != null
+        ? estimateCheckpointGb(r) ?? 0
+        : r.totalParams ? estimateLoadingVram(r.totalParams, "qlora") : 0;
       map.set(r.id, { meta, status: checkpointFit(est, gpu, !task), est });
     }
     return map;
@@ -5451,6 +5460,11 @@ export function HubModelPicker({
   // Same scoping as the capacity, so the per-card reserve is not charged host-wide.
   const expanderScopedGpu = loadScopedGpu(expanderBudgetGpu, Boolean(task));
   const expanderGpuCount = expanderScopedGpu.deviceCount;
+  const chatGgufLimit = task ? null : sharedGgufLimitGb({
+    gpuGb: expanderGpuGb, gpuCount: expanderGpuCount, budgetFraction,
+    unifiedLoadBudgetGb: inferenceGpu.unifiedLoadBudgetGb,
+  });
+  const checkpointBudget = task ? null : gpu.unifiedLoadBudgetGb;
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
 
   const localTerms = useMemo(
@@ -6800,8 +6814,10 @@ export function HubModelPicker({
     >();
     for (const r of results) {
       const detail = r.totalParams ? formatCompact(r.totalParams) : null;
-      if (r.totalParams) {
-        const est = estimateLoadingVram(r.totalParams, "qlora");
+      const est = !task && gpu.unifiedLoadBudgetGb != null
+        ? estimateCheckpointGb(r)
+        : r.totalParams ? estimateLoadingVram(r.totalParams, "qlora") : undefined;
+      if (est != null) {
         map.set(r.id, { est, status: checkpointFit(est, gpu, !task), detail });
       } else {
         map.set(r.id, { est: 0, status: null, detail });
@@ -8866,6 +8882,7 @@ export function HubModelPicker({
                                   }
                                 }}
                                 vramStatus={info?.status ?? null}
+                                sharedBudgetGb={isG ? chatGgufLimit : checkpointBudget}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
@@ -8992,6 +9009,7 @@ export function HubModelPicker({
                                   ? null
                                   : (vram?.status ?? null)
                               }
+                              sharedBudgetGb={checkpointBudget}
                               vramEst={
                                 isKnownGgufRepo(id) ? undefined : vram?.est
                               }
@@ -9142,6 +9160,7 @@ export function HubModelPicker({
                                 vramStatus={
                                   isSearchGguf ? null : (vram?.status ?? null)
                                 }
+                                sharedBudgetGb={checkpointBudget}
                                 vramEst={isSearchGguf ? undefined : vram?.est}
                                 gpuGb={
                                   isSearchGguf

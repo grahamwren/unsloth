@@ -311,7 +311,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "both Hub fit gates",
   );
   assert.ok(
-    HUB_PAGE.includes("mediaRow || !result.isGguf ? gpu : ggufGpu,"),
+    HUB_PAGE.includes("mediaRow ? liveGpu : result.isGguf ? ggufGpu : gpu,"),
   );
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(

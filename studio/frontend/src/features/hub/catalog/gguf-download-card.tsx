@@ -42,6 +42,7 @@ import {
   ggufVariantLookupTableBytes,
   ggufVariantLoadGb,
   sharedLoadEstimate,
+  sharedGgufLimitGb,
 } from "@/lib/gguf-fit";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -186,6 +187,7 @@ export function QuantBadge({
   fit,
   lookupTableBytes = 0,
   showFit = true,
+  sharedMemory,
   unifiedLoadBudgetGb,
   estimateGb,
   variant = "trigger",
@@ -195,6 +197,7 @@ export function QuantBadge({
   fit: GgufFitClass;
   lookupTableBytes?: number;
   showFit?: boolean;
+  sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   estimateGb?: number;
   variant?: "trigger" | "menu";
@@ -202,12 +205,12 @@ export function QuantBadge({
 }) {
   const t = useT();
   const meta = FIT_BADGE[fit];
-  const sharedWarning = unifiedLoadBudgetGb != null &&
+  const sharedWarning = (sharedMemory || unifiedLoadBudgetGb != null) &&
     (fit === "marginal" || fit === "partial" || fit === "oom");
   const hint = !sharedWarning ? meta.tooltip : fit === "oom"
     ? t("modelConfigPage.memoryEstimate.advisory.sharedExceeds")
     : t("picker.unifiedTightFitHint");
-  const comparison = sharedWarning && estimateGb != null
+  const comparison = sharedWarning && unifiedLoadBudgetGb != null && estimateGb != null
     ? t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))
     : null;
   const [tooltipArmed, setTooltipArmed] = useState(false);
@@ -600,6 +603,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked,
   liveActive,
   showFitInfo,
+  sharedMemory,
   unifiedLoadBudgetGb,
   onSelect,
   onDelete,
@@ -610,6 +614,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked: boolean;
   liveActive: boolean;
   showFitInfo: boolean;
+  sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   onSelect: (quant: string) => void;
   onDelete: (quant: string) => void;
@@ -657,6 +662,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
           fit={item.fit}
           lookupTableBytes={item.lookupTableBytes}
           showFit={showFitInfo}
+          sharedMemory={sharedMemory}
           unifiedLoadBudgetGb={unifiedLoadBudgetGb}
           estimateGb={item.estimateGb}
           variant="menu"
@@ -724,6 +730,7 @@ export function GgufDownloadCard({
   gpuCount,
   audioCppCardGb,
   systemRamGb,
+  sharedMemory,
   unifiedLoadBudgetGb,
   cachePath,
   preferLocalCache = false,
@@ -747,6 +754,7 @@ export function GgufDownloadCard({
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
   preferLocalCache?: boolean;
@@ -808,8 +816,12 @@ export function GgufDownloadCard({
   >(() => new Set<string>());
 
   // Use the live VRAM budget so the badge agrees with the memory bar and the loader.
-  const budgetFraction = useVramBudgetFraction() ?? undefined;
+  const savedFraction = useVramBudgetFraction();
+  const budgetFraction = showMemoryBar ? savedFraction ?? undefined : undefined;
 
+  const displayBudgetGb = sharedGgufLimitGb({
+    gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb,
+  });
   const rawSortedVariants = useMemo(() => {
     if (!variants) return null;
     return sortDownloadableGgufVariants(variants, {
@@ -1271,7 +1283,8 @@ export function GgufDownloadCard({
                     fit={selectedFit ?? "oom"}
                     lookupTableBytes={ggufVariantLookupTableBytes(selected)}
                     showFit={showFitInfo}
-                    unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                    sharedMemory={sharedMemory}
+                    unifiedLoadBudgetGb={displayBudgetGb}
                   />
                 ) : (
                   <span className="text-ui-12p5 text-muted-foreground">
@@ -1358,7 +1371,8 @@ export function GgufDownloadCard({
                     }
                     liveActive={liveActive}
                     showFitInfo={showFitInfo}
-                    unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                    sharedMemory={sharedMemory}
+                    unifiedLoadBudgetGb={displayBudgetGb}
                     onSelect={handleSelectVariant}
                     onDelete={handleDeleteVariant}
                   />

@@ -46,7 +46,7 @@ import { useIsCompact } from "@/hooks/use-mobile";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
-import { audioCppCardGb, gpuForGgufLoad } from "@/lib/gguf-fit";
+import { audioCppCardGb, gpuForModelLoad, sharedGgufLimitGb } from "@/lib/gguf-fit";
 import { subscribeModelLifecycle } from "@/lib/model-lifecycle-events";
 import { cn } from "@/lib/utils";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -133,6 +133,7 @@ import {
   type HubModelRunSelection,
   hubAudioRunRefused,
   hubAudioTask,
+  hubModelRunsOnAudioPage,
 } from "./lib/model-run-selection";
 import { inventoryRowFormat } from "./catalog/inventory-sort";
 import { matchesInventoryCapabilities } from "./lib/model-type-filter";
@@ -431,13 +432,13 @@ function selectedRepoMatchesRuntime(
 export function ModelsPage() {
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
-  const gpu = useGpuInfo();
+  const liveGpu = useGpuInfo();
   // Use the saved VRAM budget so the fit filter matches the badges.
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const inferenceGpu = useInferenceGpuInfo();
   // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
   const [audioDevice] = usePersistedChoice(AUDIO_DEVICE_KEY, "auto");
-  const hubAudioCardGb = audioCppCardGb(gpu, audioDevice === "cpu");
+  const hubAudioCardGb = audioCppCardGb(liveGpu, audioDevice === "cpu");
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -460,8 +461,12 @@ export function ModelsPage() {
   const keepModelsLoaded = useChatRuntimeStore((s) => s.keepModelsLoaded);
   // A replacement load may reclaim a resident model on Metal. Use the same
   // snapshot for the filter, header and both variant cards.
+  const gpu = useMemo(
+    () => gpuForModelLoad(liveGpu, !keepModelsLoaded && Boolean(residentCheckpoint)),
+    [liveGpu, keepModelsLoaded, residentCheckpoint],
+  );
   const ggufGpu = useMemo(
-    () => gpuForGgufLoad(inferenceGpu, !keepModelsLoaded && Boolean(residentCheckpoint)),
+    () => gpuForModelLoad(inferenceGpu, !keepModelsLoaded && Boolean(residentCheckpoint)),
     [inferenceGpu, keepModelsLoaded, residentCheckpoint],
   );
   // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
@@ -470,7 +475,7 @@ export function ModelsPage() {
     (result: HfModelResult) => {
       const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
       const source = loadScopedGpu(
-        mediaRow || !result.isGguf ? gpu : ggufGpu,
+        mediaRow ? liveGpu : result.isGguf ? ggufGpu : gpu,
         mediaRow,
       );
       return hfModelFitsDevice(result, source, {
@@ -480,7 +485,7 @@ export function ModelsPage() {
         hostPooledMemory: gpu.loadDeviceSharesHostMemory,
       });
     },
-    [budgetFraction, gpu, ggufGpu],
+    [budgetFraction, gpu, ggufGpu, liveGpu],
   );
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const loadingModel = useChatRuntimeStore((s) => s.loadingModelPick);
@@ -1841,15 +1846,25 @@ export function ModelsPage() {
     );
   }, [loadingModel, selectedModel]);
 
-  const { vramInfo } = useHubModelVram(selectedModel, gpu);
+  const selectedTask = taskForMediaPick(selectedModel?.pipelineTag, selectedModel?.task);
+  const mediaSelection = selectedModel && (
+    studioPageForTask(selectedTask ?? undefined) !== undefined ||
+    hubModelRunsOnAudioPage(selectedModel, selectedTask)
+  );
+  const { vramInfo } = useHubModelVram(selectedModel, mediaSelection ? liveGpu : gpu);
 
   // GGUFs can have a GPU training lacks: Metal on a GGUF-only Mac, a separate Vulkan llama.cpp.
   const headerGpu = gpu.available ? gpu : inferenceGpu;
-  const gpuMemory = hubGpuMemory(
-    selectedModel?.isGguf && ggufGpu.unifiedLoadBudgetGb != null
-      ? ggufGpu
-      : headerGpu,
-  );
+  const ggufLimit = sharedGgufLimitGb({
+    gpuGb: ggufGpu.unifiedHostLimitGb ?? ggufGpu.memoryTotalGb,
+    gpuCount: ggufGpu.deviceCount,
+    unifiedLoadBudgetGb: ggufGpu.unifiedLoadBudgetGb,
+    budgetFraction,
+  });
+  const gpuMemory = mediaSelection ? hubGpuMemory(liveGpu)
+    : selectedModel?.isGguf && ggufLimit != null
+      ? hubGpuMemory(ggufGpu, ggufLimit, ggufGpu !== inferenceGpu)
+      : hubGpuMemory(headerGpu, undefined, gpu !== liveGpu);
   const ramLabel =
     gpu.systemRamTotalGb > 0
       ? `${Math.round(gpu.systemRamTotalGb)} GiB`
@@ -2019,6 +2034,7 @@ export function ModelsPage() {
         inferenceGpu.systemRamAvailableGb > 0
           ? inferenceGpu.systemRamAvailableGb
           : undefined,
+      sharedMemory: mediaSelection ? liveGpu.loadDeviceSharesHostMemory : ggufGpu.memorySharedGb > 0,
       unifiedLoadBudgetGb: ggufGpu.unifiedLoadBudgetGb ?? null,
     }),
     [
@@ -2033,6 +2049,9 @@ export function ModelsPage() {
       hubAudioCardGb,
       inferenceGpu.systemRamAvailableGb,
       ggufGpu.unifiedLoadBudgetGb,
+      ggufGpu.memorySharedGb,
+      mediaSelection,
+      liveGpu.loadDeviceSharesHostMemory,
     ],
   );
 

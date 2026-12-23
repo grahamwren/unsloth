@@ -420,3 +420,13 @@ test("Hub checkpoint estimates track shared memory pressure and stay silent befo
   assert.equal(useHubModelVram(model, strixHaloRocm()).vramInfo?.status, "fits");
   assert.equal(useHubModelVram(model, { ...gpu, available: false, budgetKnown: false }).vramInfo, null);
 });
+
+test("media scoped loads respect the host ceiling even with a large GTT window", async () => {
+  const { hfModelFitsDevice, loadScopedGpu } = await import("../src/features/model-picker/components/model-selector/recommended-fit.ts");
+  const gpu = loadScopedGpu(strixHaloRocm({ totalGb: 16, availableGb: 15.25 }), true);
+  assert.equal(gpu.memoryTotalGb, 16);
+  for (const size of [20, 40]) {
+    assert.equal(hfModelFitsDevice({ id: "media/test-GGUF", isGguf: true, estimatedSizeBytes: size * GiB }, gpu,
+      { mediaLoad: true, hostPooledMemory: true }), false);
+  }
+});

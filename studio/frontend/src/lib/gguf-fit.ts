@@ -12,7 +12,7 @@ export type GgufFitClass =
   | "oom";
 
 /** Only a replacement load can reclaim a resident model's measured memory. */
-export function gpuForGgufLoad<T extends {
+export function gpuForModelLoad<T extends {
   unifiedLoadBudgetGb?: number | null;
   unifiedLoadCeilingGb?: number | null;
 }>(gpu: T, loadFreesResident: boolean): T {
@@ -52,20 +52,7 @@ export function requiredGgufMemoryGb(
   return sizeGb * (1 + ACTIVATIONS_RATIO) + contextOverheadGb;
 }
 
-export function classifyGgufFit(
-  sizeBytes: number,
-  {
-    gpuGb,
-    systemRamGb,
-    budgetFraction,
-    gpuCount,
-    unifiedLoadBudgetGb,
-  }: GgufFitInput,
-): GgufFitClass {
-  const required = requiredGgufMemoryGb(sizeBytes);
-  if (!gpuGb || gpuGb <= 0) {
-    return required <= (systemRamGb ?? 0) ? "ram" : "oom";
-  }
+function ggufGpuBudgetGb(gpuGb: number, budgetFraction?: number, gpuCount?: number): number {
   // A 0 or non-finite fraction would score every quant as an overage.
   const fraction =
     typeof budgetFraction === "number" &&
@@ -86,7 +73,32 @@ export function classifyGgufFit(
       VRAM_RESERVE_FLOOR_GB,
       (1 - DEFAULT_VRAM_BUDGET_FRACTION) * (gpuGb / cards),
     );
-  const budget = gpuGb - Math.max((1 - fraction) * gpuGb, reserveFloorGb);
+  return gpuGb - Math.max((1 - fraction) * gpuGb, reserveFloorGb);
+}
+
+/** Full GPU placement must satisfy both the shared load budget and the saved GPU reserve. */
+export function sharedGgufLimitGb({
+  gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb,
+}: GgufFitInput): number | null {
+  if (unifiedLoadBudgetGb == null || !gpuGb) return null;
+  return Math.min(unifiedLoadBudgetGb, ggufGpuBudgetGb(gpuGb, budgetFraction, gpuCount));
+}
+
+export function classifyGgufFit(
+  sizeBytes: number,
+  {
+    gpuGb,
+    systemRamGb,
+    budgetFraction,
+    gpuCount,
+    unifiedLoadBudgetGb,
+  }: GgufFitInput,
+): GgufFitClass {
+  const required = requiredGgufMemoryGb(sizeBytes);
+  if (!gpuGb || gpuGb <= 0) {
+    return required <= (systemRamGb ?? 0) ? "ram" : "oom";
+  }
+  const budget = ggufGpuBudgetGb(gpuGb, budgetFraction, gpuCount);
   if (required <= budget) {
     // A warning, not a refusal: llama.cpp still loads it with a shorter context or slower.
     return typeof unifiedLoadBudgetGb === "number" &&
@@ -196,7 +208,7 @@ export function ggufVariantLoadGb(variant: GgufVariantSizes): number {
 export function sharedLoadEstimate(estimateGb: number, budgetGb: number) {
   return {
     estimate: `${estimateGb.toFixed(1)} GiB`,
-    budget: `${budgetGb} GiB`,
+    budget: `${Number(budgetGb.toFixed(2))} GiB`,
   };
 }
 

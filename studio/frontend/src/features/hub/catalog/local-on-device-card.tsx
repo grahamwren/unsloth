@@ -85,6 +85,7 @@ import {
   classifyGgufVariantFit,
   ggufVariantLookupTableBytes,
   ggufVariantLoadGb,
+  sharedGgufLimitGb,
 } from "@/lib/gguf-fit";
 
 interface LocalOnDeviceCardProps {
@@ -395,7 +396,11 @@ export function LocalOnDeviceCard({
     });
   }, [currentVariantState.variants, remoteVariantState.variants]);
   // Same live VRAM budget the memory bar reads, so the quant menu ranks consistently.
-  const budgetFraction = useVramBudgetFraction() ?? undefined;
+  const savedFraction = useVramBudgetFraction();
+  const budgetFraction = showMemoryBar ? savedFraction ?? undefined : undefined;
+  const displayBudgetGb = sharedGgufLimitGb({
+    gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb,
+  });
   const showFitInfo = showMemoryBar && (Boolean(gpuGb) || Boolean(systemRamGb));
   const fitOf = (variant: GgufVariantDetail) =>
     classifyGgufVariantFit(variant, {
@@ -583,7 +588,7 @@ export function LocalOnDeviceCard({
                         <QuantBadge
                           quant={ggufVariantDisplayLabel(selectedVariant)}
                           fit={fitOf(selectedVariant)}
-                          unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                          unifiedLoadBudgetGb={displayBudgetGb}
                           estimateGb={ggufVariantLoadGb(selectedVariant)}
                           lookupTableBytes={ggufVariantLookupTableBytes(
                             selectedVariant,
@@ -660,7 +665,7 @@ export function LocalOnDeviceCard({
                             <QuantBadge
                               quant={ggufVariantDisplayLabel(variant)}
                               fit={fitOf(variant)}
-                              unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                              unifiedLoadBudgetGb={displayBudgetGb}
                               estimateGb={ggufVariantLoadGb(variant)}
                               lookupTableBytes={ggufVariantLookupTableBytes(
                                 variant,

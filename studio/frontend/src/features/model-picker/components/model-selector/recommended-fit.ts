@@ -4,7 +4,7 @@
 import {
   audioCppRowFit,
   classifyGgufFit,
-  gpuForGgufLoad,
+  gpuForModelLoad,
 } from "../../../../lib/gguf-fit.ts";
 import {
   compactSearchHaystack,
@@ -13,6 +13,8 @@ import {
 } from "../../../../lib/search-match.ts";
 import {
   LOADING_OVERHEAD_GB,
+  estimateCheckpointGb,
+  paramsFromId,
   checkVramFit,
   estimateLoadingVram,
 } from "../../../../lib/vram.ts";
@@ -152,16 +154,7 @@ export function pickerSearchMatches(
   return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
-// First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be
-// separator-bounded so "16" is never read from "bf16".
-const PARAM_RE = /(?:^|[-_/. ])[eE]?(\d+(?:\.\d+)?)\s*[bB](?=$|[-_./ ])/;
-
-export function paramsFromId(id: string): number | undefined {
-  const match = PARAM_RE.exec(id);
-  if (!match) return undefined;
-  const billions = Number.parseFloat(match[1]);
-  return Number.isFinite(billions) && billions > 0 ? billions * 1e9 : undefined;
-}
+export { paramsFromId } from "../../../../lib/vram.ts";
 
 // ~Q2_K: the fit check asks whether a model can run at all.
 const MIN_QUANT_BYTES_PER_PARAM = 0.4;
@@ -297,6 +290,10 @@ export function hfModelFitsDevice(
   if (resident) return resident === "fits";
   const params = model.totalParams ?? paramsFromId(model.id);
   const isGguf = isGgufId(model.id, model.isGguf);
+  if (!isGguf && !opts.mediaLoad && gpu.unifiedLoadBudgetGb != null) {
+    const estimate = estimateCheckpointGb(model);
+    return estimate != null && estimate <= Math.min(gpu.unifiedLoadBudgetGb, gpu.memoryTotalGb);
+  }
   if (
     params &&
     model.curatedSizeBytes == null &&
@@ -305,9 +302,6 @@ export function hfModelFitsDevice(
     !opts.mediaLoad &&
     gpu.memoryTotalGb > 0
   ) {
-    if (gpu.unifiedLoadBudgetGb != null) {
-      return estimateLoadingVram(params, "qlora") <= Math.min(gpu.unifiedLoadBudgetGb, gpu.memoryTotalGb);
-    }
     if (!opts.hostPooledMemory)
       return fitsTransformersLoad({ ...model, totalParams: params }, gpu, opts.gpuCount);
   }
@@ -355,7 +349,10 @@ export function loadScopedGpu<
       ? gpu
       : { ...gpu, memoryTotalGb: gpu.unifiedHostLimitGb };
   }
-  const deviceGb = gpu.loadDeviceMemoryGb || gpu.maxDeviceMemoryGb;
+  const deviceGb = Math.min(
+    gpu.loadDeviceMemoryGb || gpu.maxDeviceMemoryGb || gpu.memoryTotalGb,
+    gpu.unifiedHostLimitGb ?? Infinity,
+  );
   if (deviceGb <= 0) return gpu;
   return {
     ...gpu,
@@ -644,7 +641,7 @@ export function chatGgufFit(
     systemRamGb: gpu.systemRamAvailableGb,
     budgetFraction,
     gpuCount: gpu.deviceCount,
-    unifiedLoadBudgetGb: gpuForGgufLoad(gpu, loadFreesResident).unifiedLoadBudgetGb,
+    unifiedLoadBudgetGb: gpuForModelLoad(gpu, loadFreesResident).unifiedLoadBudgetGb,
   });
   return fit === "fits" ? null : fit;
 }

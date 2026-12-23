@@ -20,6 +20,8 @@ export function hubGpuMemory(
     | "systemRamAvailableHostGb"
     | "systemRamAvailableKnown"
   >,
+  ggufLimitGb?: number,
+  replacesResident = false,
 ) {
   const dedicated = gpu.dedicatedMemoryTotalGb;
   const shared = gpu.memorySharedGb;
@@ -30,7 +32,7 @@ export function hubGpuMemory(
       details: "",
     };
   }
-  const budget = gpu.unifiedLoadBudgetGb;
+  const budget = ggufLimitGb ?? gpu.unifiedLoadBudgetGb;
   const details = [
     `The GPU reports a shared memory ceiling of ${memory(shared)}. This memory comes from system RAM.`,
     dedicated > 0 &&
@@ -39,8 +41,11 @@ export function hubGpuMemory(
         : `The GPU also has ${memory(dedicated)} of reserved memory.`),
     gpu.unifiedHostLimitGb != null &&
       `Studio is limited to ${memory(gpu.unifiedHostLimitGb)} of RAM. A container limit can be lower than physical RAM.`,
+    replacesResident && "The estimate includes memory released when Studio unloads the current model.",
     gpu.systemRamAvailableKnown &&
       `${memory(gpu.systemRamAvailableHostGb)} of RAM is currently available.`,
+    ggufLimitGb != null && gpu.unifiedLoadBudgetGb != null && ggufLimitGb < gpu.unifiedLoadBudgetGb &&
+      `The GPU budget setting and reserve leave ${memory(ggufLimitGb)} for GGUF weights and runtime overhead out of ${memory(gpu.unifiedLoadBudgetGb)} of usable shared memory.`,
     budget != null &&
       "The model budget leaves room for the system and changes with memory use.",
   ]

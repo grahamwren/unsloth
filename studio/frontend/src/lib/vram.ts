@@ -89,3 +89,30 @@ export function buildModelVramMap(
   }
   return map;
 }
+
+// First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be
+// separator-bounded so "16" is never read from "bf16".
+const PARAM_RE = /(?:^|[-_/. ])[eE]?(\d+(?:\.\d+)?)\s*[bB](?=$|[-_./ ])/;
+
+export function paramsFromId(id: string): number | undefined {
+  const match = PARAM_RE.exec(id);
+  if (!match) return undefined;
+  const billions = Number.parseFloat(match[1]);
+  return Number.isFinite(billions) && billions > 0 ? billions * 1e9 : undefined;
+}
+
+/** Chat checkpoints use the same 4-bit estimate in the filter and badges.
+ * Without a parameter count, use the known weight size plus loading overhead. */
+export function estimateCheckpointGb(model: {
+  id?: string;
+  totalParams?: number;
+  estimatedSizeBytes?: number;
+  curatedSizeBytes?: number;
+}): number | undefined {
+  const params = model.totalParams || paramsFromId(model.id ?? "");
+  if (params) return estimateLoadingVram(params, "qlora");
+  const bytes = model.estimatedSizeBytes ?? model.curatedSizeBytes;
+  return bytes && bytes > 0
+    ? Math.round((bytes / 1024 ** 3 + LOADING_OVERHEAD_GB) * 10) / 10
+    : undefined;
+}

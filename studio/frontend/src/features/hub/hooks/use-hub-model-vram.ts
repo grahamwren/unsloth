@@ -6,7 +6,7 @@ import type { GpuInfo } from "@/hooks/use-gpu-info";
 import {
   type VramFitStatus,
   checkVramFit,
-  estimateLoadingVram,
+  estimateCheckpointGb,
 } from "@/lib/vram";
 import type { SelectedModelView } from "../types";
 
@@ -21,10 +21,12 @@ export function useHubModelVram(
   gpu: GpuInfo,
 ): { vramInfo: ModelVramInfo | null } {
   const vramInfo = useMemo<ModelVramInfo | null>(() => {
-    if (!selectedModel || selectedModel.isGguf || !selectedModel.totalParams) {
+    if (!selectedModel || selectedModel.isGguf) {
       return null;
     }
-    const est = estimateLoadingVram(selectedModel.totalParams, "qlora");
+    if (gpu.unifiedLoadBudgetGb == null && !selectedModel.totalParams) return null;
+    const est = estimateCheckpointGb(selectedModel);
+    if (est == null) return null;
     if (!gpu.available && !gpu.budgetKnown) return null;
     const sharedBudgetGb =
       gpu.unifiedLoadBudgetGb == null

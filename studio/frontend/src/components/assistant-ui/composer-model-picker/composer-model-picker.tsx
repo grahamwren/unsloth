@@ -199,7 +199,8 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
-import { classifyVariantFitOnCard, ggufVariantLoadGb, gpuForGgufLoad, sharedLoadEstimate } from "@/lib/gguf-fit";
+import { classifyVariantFitOnCard, ggufVariantLoadGb, gpuForModelLoad, sharedGgufLimitGb, sharedLoadEstimate } from "@/lib/gguf-fit";
+import { estimateCheckpointGb } from "@/lib/vram";
 import { extractParamLabel } from "@/lib/model-size";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { RefreshGlyph } from "@/lib/refresh-icon";
@@ -2257,8 +2258,8 @@ export function ComposerModelPicker({
   }, [open, npuReady]);
   const online = useOnlineStatus();
   const hfToken = useHfTokenStore((s) => s.token);
-  const gpuInfo = useGpuInfo(open);
-  const quantFormats = gpuInfo.checkpointQuantFormats;
+  const liveGpu = useGpuInfo(open);
+  const quantFormats = liveGpu.checkpointQuantFormats;
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   // The field already waits SEARCH_DEBOUNCE_MS; together they keep the Hub's 300 ms.
@@ -2288,12 +2289,18 @@ export function ComposerModelPicker({
   const fitOnDeviceOnly = useChatRuntimeStore((s) => s.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore((s) => s.setFitOnDeviceOnly);
   const showMemoryBar = useChatRuntimeStore((s) => s.showMemoryBar);
-  const loadFreesResident =
-    !keepModelsLoaded &&
-    typeof checkpoint === "string" &&
-    checkpoint !== "" &&
-    !isExternalModelId(checkpoint);
-  const sharedBudgetGb = gpuForGgufLoad(inferenceGpu, loadFreesResident).unifiedLoadBudgetGb;
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
+  const loadFreesResident = !keepModelsLoaded && Boolean(residentCheckpoint);
+  const gpuInfo = useMemo(
+    () => gpuForModelLoad(liveGpu, loadFreesResident),
+    [liveGpu, loadFreesResident],
+  );
+  const sharedBudgetGb = sharedGgufLimitGb({
+    gpuGb: inferenceGpu.unifiedHostLimitGb ?? inferenceGpu.memoryTotalGb,
+    gpuCount: inferenceGpu.deviceCount,
+    budgetFraction,
+    unifiedLoadBudgetGb: gpuForModelLoad(inferenceGpu, loadFreesResident).unifiedLoadBudgetGb,
+  });
   const fitOf = useCallback(
     (sizeBytes: number | undefined) =>
       chatGgufFit(sizeBytes, inferenceGpu, {
@@ -3347,7 +3354,7 @@ export function ComposerModelPicker({
   );
   // Non-GGUF loads cannot offload: past the device is "exceeds".
   const hubCheckpointFit = useMemo(() => {
-    const map = new Map<string, PickerFitStatus>();
+    const map = new Map<string, { status: PickerFitStatus; estimateGb?: number }>();
     for (const r of hubResults) {
       if (r.isGguf) {
         continue;
@@ -3375,7 +3382,10 @@ export function ComposerModelPicker({
           )
         : hubCheckpointFits.get(id);
       if (fits === false) {
-        map.set(id, "exceeds");
+        map.set(id, {
+          status: "exceeds",
+          estimateGb: estimateCheckpointGb({ ...r, estimatedSizeBytes: bytes ?? r.estimatedSizeBytes }),
+        });
       }
     }
     return map;
@@ -5041,7 +5051,7 @@ export function ComposerModelPicker({
     const fit = offering
       ? hubFit.get(row.id.toLowerCase())
       : quiet && row.kind === "hub"
-        ? (hubCheckpointFit.get(row.id.toLowerCase()) ?? null)
+        ? (hubCheckpointFit.get(row.id.toLowerCase())?.status ?? null)
         : null;
     // No GPU: every load runs from RAM, so `ram` is no overage.
     const dimmed = isOverBudget(fit) && !(fit === "ram" && noGpu) && !isChosen;
@@ -5264,7 +5274,8 @@ export function ComposerModelPicker({
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
                   <FitBadge
-                    sharedBudgetGb={sharedBudgetGb}
+                    estimateGb={hubCheckpointFit.get(row.id.toLowerCase())?.estimateGb}
+                    sharedBudgetGb={row.hub?.isGguf ? sharedBudgetGb : gpuInfo.unifiedLoadBudgetGb}
                     status={fit}
                     revealOnHover={!isChosen}
                     compact={true}

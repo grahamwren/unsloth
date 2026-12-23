@@ -37,6 +37,7 @@ type Card = {
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
   variants: GgufVariantDetail[] = VARIANTS,
+  fraction: number | null = null,
 ): Card {
   const noop = () => undefined;
   const anyExport = new Proxy({}, { get: () => noop });
@@ -111,7 +112,7 @@ function loadCard(
       "./use-delete-confirm-action": {
         useDeleteConfirmAction: () => ({ deleting: false, runDelete: noop }),
       },
-      "@/hooks/use-vram-budget-fraction": { useVramBudgetFraction: () => null },
+      "@/hooks/use-vram-budget-fraction": { useVramBudgetFraction: () => fraction },
       "../hooks/use-online-status": { useOnlineStatus: () => true },
       "../stores/hf-token-store": { useHfTokenStore: () => null },
       "./use-required-assets-download": {
@@ -296,4 +297,20 @@ test("an oversized shared GGUF reports the runtime estimate and Studio budget wi
   assert.match(text, /12 GiB/);
   assert.match(text, /sharedExceeds/);
   assert.doesNotMatch(text, /still works/);
+});
+
+test("the shared warning compares against the binding fraction, and shared audio never promises offload", () => {
+  for (const audio of [false, true]) {
+    const tree = loadCard(undefined, [{ ...VARIANTS[1], size_bytes: (audio ? 20 : 9 / 1.15) * GiB }], 0.5).GgufDownloadCard({
+      repoId: "example/sample-GGUF", gpuGb: 16, sharedMemory: true,
+      unifiedLoadBudgetGb: audio ? null : 12, showMemoryBar: !audio,
+    });
+    const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+    const text = JSON.stringify((trigger?.type as (props: unknown) => unknown)(trigger?.props));
+    assert.doesNotMatch(text, /still works/);
+    if (!audio) {
+      assert.match(text, /10.0 GiB/);
+      assert.match(text, /8 GiB/);
+    } else assert.match(text, /sharedExceeds/);
+  }
 });

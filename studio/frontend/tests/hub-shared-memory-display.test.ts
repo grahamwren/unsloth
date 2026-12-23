@@ -55,3 +55,15 @@ test("the Hub GPU chip falls back to the GGUF inventory when training sees no GP
     /const headerGpu = gpu\.available \? gpu : inferenceGpu;/,
   );
 });
+
+test("only a GGUF selection shows its binding reserve alongside the shared budget", async () => {
+  const { sharedGgufLimitGb } = await import("../src/lib/gguf-fit.ts");
+  const budget = sharedGgufLimitGb({ gpuGb: 16, unifiedLoadBudgetGb: 12, budgetFraction: 0.5 });
+  assert.equal(budget, 8);
+  const gguf = hubGpuMemory(apu, budget);
+  assert.equal(gguf.value, "8 GiB");
+  assert.match(gguf.details, /12 GiB/);
+  assert.match(gguf.details, /reserve/);
+  assert.equal(hubGpuMemory(apu).value, "12 GiB");
+  assert.equal(sharedGgufLimitGb({ gpuGb: 32, unifiedLoadBudgetGb: 32, budgetFraction: 1 }), 31.5);
+});

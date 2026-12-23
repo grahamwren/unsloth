@@ -194,11 +194,11 @@ test("keep-loaded mode keeps the live budget: the resident may stay beside the n
     src,
     /const loadFreesResident =\s*!keepModelsLoaded &&\s*typeof residentCheckpoint === "string"/,
   );
-  assert.match(src, /gpuForGgufLoad\(liveInferenceGpu, loadFreesResident\)/);
-  const { gpuForGgufLoad } = await import("../src/lib/gguf-fit.ts");
+  assert.match(src, /gpuForModelLoad\(liveInferenceGpu, loadFreesResident\)/);
+  const { gpuForModelLoad } = await import("../src/lib/gguf-fit.ts");
   const gpu = { unifiedLoadBudgetGb: 5, unifiedLoadCeilingGb: 12 };
-  assert.equal(gpuForGgufLoad(gpu, false).unifiedLoadBudgetGb, 5);
-  assert.equal(gpuForGgufLoad(gpu, true).unifiedLoadBudgetGb, 12);
+  assert.equal(gpuForModelLoad(gpu, false).unifiedLoadBudgetGb, 5);
+  assert.equal(gpuForModelLoad(gpu, true).unifiedLoadBudgetGb, 12);
 });
 
 test("after unload the budget gains the resident's AGX memory, not every app's", () => {
@@ -333,4 +333,24 @@ test("a model switch on the Metal inventory credits nothing it cannot attribute 
 
   const mlx = macInfo({ metal_working_set_gb: 16, vram_free_gb: 4, vram_used_gb: 6 }, 4);
   assert.equal(mlx.unifiedLoadCeilingGb, 8.5);
+});
+
+test("a replacement checkpoint can reclaim a resident's memory, unlike keep-loaded mode", async () => {
+  const { gpuForModelLoad } = await import("../src/lib/gguf-fit.ts");
+  const { hfModelFitsDevice } = await import("../src/features/model-picker/components/model-selector/recommended-fit.ts");
+  const live = macInfo({ memory_total_gb: 36, metal_working_set_gb: 27, vram_free_gb: 10, vram_used_gb: 12 });
+  const row = { id: "sample/12B", totalParams: 12e9 };
+  const replacement = gpuForModelLoad(live, true);
+  assert.equal(live.unifiedLoadBudgetGb, 8.5);
+  assert.equal(replacement.unifiedLoadBudgetGb, 18.5);
+  assert.equal(hfModelFitsDevice(row, replacement), true);
+  assert.equal(hfModelFitsDevice(row, gpuForModelLoad(live, false)), false);
+});
+
+test("shared checkpoints use the 4-bit estimate or known size even for MLX and unnamed sizes", async () => {
+  const { hfModelFitsDevice } = await import("../src/features/model-picker/components/model-selector/recommended-fit.ts");
+  const gpu = macInfo({ metal_working_set_gb: 27, vram_free_gb: 22 });
+  assert.equal(hfModelFitsDevice({ id: "mlx-community/Q-30B-4bit" }, gpu), false);
+  assert.equal(hfModelFitsDevice({ id: "example/unknown", estimatedSizeBytes: 20 * GiB }, gpu), false);
+  assert.equal(hfModelFitsDevice({ id: "example/unknown", estimatedSizeBytes: 13 * GiB }, gpu, { budgetFraction: 0.5 }), true);
 });

@@ -202,10 +202,10 @@ test("the picker judges audio.cpp variants on the card its load lands on", () =>
   const pickers = readSrc(
     "features/model-picker/components/model-selector/pickers.tsx",
   );
-  assert.match(pickers, /const audioCardGb = audioCppCardGb\(gpu, cpuLoad\);/);
+  assert.match(pickers, /const audioCardGb = audioCppCardGb\(liveGpu, cpuLoad\);/);
   assert.match(
     readSrc("features/hub/hub-page.tsx"),
-    /audioCppCardGb\(gpu, audioDevice === "cpu"\)/,
+    /audioCppCardGb\(liveGpu, audioDevice === "cpu"\)/,
   );
   assert.match(pickers, /const audioCardGb = useContext\(AudioCppCard\);/);
   assert.match(

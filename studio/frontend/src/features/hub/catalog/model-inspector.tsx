@@ -472,7 +472,9 @@ function ModelStatusChips({
             sideOffset={6}
             className="tooltip-compact max-w-xs"
           >
-            Estimated 4-bit memory load is around {vramInfo.est} GB.
+            {vramInfo.sharedBudgetGb == null
+              ? `Estimated 4-bit memory load is around ${vramInfo.est} GB.`
+              : `Estimated memory load is around ${vramInfo.est} GiB.`}
             {vramInfo.sharedBudgetGb != null && ` Studio budget is ${vramInfo.sharedBudgetGb} GiB.`}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               {vramDetail}
@@ -493,6 +495,7 @@ export type ModelInspectorRuntime = {
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
 };
 
@@ -537,6 +540,7 @@ export const ModelInspector = memo(function ModelInspector({
     gpuCount,
     audioCppCardGb,
     systemRamGb,
+    sharedMemory,
     unifiedLoadBudgetGb,
   } = runtime;
   const {
@@ -892,6 +896,7 @@ export const ModelInspector = memo(function ModelInspector({
               gpuCount={gpuCount}
               audioCppCardGb={audioCppCardGb}
               systemRamGb={systemRamGb}
+              sharedMemory={sharedMemory}
               unifiedLoadBudgetGb={
                 runsOnMediaRuntime ? null : unifiedLoadBudgetGb
               }
