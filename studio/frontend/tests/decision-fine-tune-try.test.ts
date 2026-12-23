@@ -62,3 +62,18 @@ test("Try stays closed when the backend refuses the model", async () => {
   await assert.rejects(tryFineTuneInDecisionApi("gone"));
   assert.equal(useSettingsDialogStore.getState().decisionTryRequested, null);
 });
+
+test("Hub configuration carries an exact variant without changing settings or opening Try", () => {
+  const sent = backendStoring("d1:2b");
+  const request = { model: "d1-omni-2b", backend: "llama.cpp" } as const;
+  useSettingsDialogStore.getState().openDialog("api-keys", {
+    scrollTarget: "api-keys-decision-api",
+    decisionVariant: request,
+  });
+  const state = useSettingsDialogStore.getState();
+  assert.deepEqual(state.decisionVariant, request);
+  assert.equal(state.decisionTryRequested, null);
+  assert.deepEqual(sent, []);
+  state.closeDialog();
+  assert.equal(useSettingsDialogStore.getState().decisionVariant, null);
+});

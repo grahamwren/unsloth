@@ -162,6 +162,7 @@ export function DecisionApiSection({
   const [error, setError] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
+  const variant = useSettingsDialogStore((s) => s.decisionVariant);
   const decisionTryRequested = useSettingsDialogStore(
     (s) => s.decisionTryRequested,
   );
@@ -606,6 +607,31 @@ export function DecisionApiSection({
 
       <div>
         {errorLine}
+        {variant && (
+          <SettingsRow
+            label={modelLabel(variant.model)}
+            description={`From Model Hub · ${decisionRuntimeLabel(variant.backend)}`}
+          >
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={
+                busy || settings.modelLocked ||
+                !settings.models.some((m) => m.name === variant.model && m.available) ||
+                (settings.model === variant.model && backend === variant.backend)
+              }
+              onClick={() => void apply({
+                ...variant,
+                expectedModel: settings.model,
+                expectedEnabled: settings.enabled,
+              }, false)}
+            >
+              {settings.model === variant.model && backend === variant.backend
+                ? "Selected"
+                : "Set as default"}
+            </Button>
+          </SettingsRow>
+        )}
         {settings.loadedBackend === "fastflowlm" &&
         settings.loadedModel &&
         action !== "unload" ? (

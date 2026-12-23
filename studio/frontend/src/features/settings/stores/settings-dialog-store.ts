@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import type { SystemOneBackend } from "../api/systemone";
 
 /** One list so the type and the persisted-tab check cannot drift. */
 export const SETTINGS_TABS = [
@@ -97,6 +98,7 @@ export interface TrainingApiRequest {
 export type ArchivedShelf = "chats" | "images" | "videos" | "audio";
 
 interface OpenDialogOptions {
+  decisionVariant?: { model: string; backend: Exclude<SystemOneBackend, "auto"> };
   memoryScope?: { projectId: string | null };
   scrollTarget?: SettingsScrollTarget;
   focusFallback?: HTMLElement | null;
@@ -121,6 +123,7 @@ interface SettingsDialogState {
   connectionRequested: string | null;
   // The Audio API card applies it, then clears it. Same lifetime as archivedRequested.
   audioApiRequested: AudioApiRequest | null;
+  decisionVariant: NonNullable<OpenDialogOptions["decisionVariant"]> | null;
   decisionTryRequested: string | null;
   mediaApiRequested: MediaApiRequest | null;
   trainingApiRequested: TrainingApiRequest | null;
@@ -256,6 +259,7 @@ function requestsFor(state: SettingsDialogState, tab: SettingsTab) {
       tab === "debugging" ? state.logSourcePathRequested : null,
     connectionRequested:
       tab === "connections" ? state.connectionRequested : null,
+    decisionVariant: tab === "api-keys" ? state.decisionVariant : null,
     audioApiRequested: tab === "api-keys" ? state.audioApiRequested : null,
     memoryScopeRequested:
       tab === "personalization" ? state.memoryScopeRequested : null,
@@ -288,6 +292,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   logRequestSeq: 0,
   connectionRequested: null,
   audioApiRequested: null,
+  decisionVariant: null,
   decisionTryRequested: null,
   mediaApiRequested: null,
   trainingApiRequested: null,
@@ -310,6 +315,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
         logSourcePathRequested: pending.logSourcePathRequested,
         connectionRequested: pending.connectionRequested,
         audioApiRequested: pending.audioApiRequested,
+        decisionVariant: options?.decisionVariant ?? null,
         ...focusForOpen(state, options?.focusFallback, options?.opener),
       };
     }),
@@ -446,6 +452,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       logSourcePathRequested: null,
       connectionRequested: null,
       audioApiRequested: null,
+      decisionVariant: null,
       decisionTryRequested: null,
       mediaApiRequested: null,
       trainingApiRequested: null,
