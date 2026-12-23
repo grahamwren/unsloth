@@ -3265,6 +3265,18 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
+def _coordinate_after_gpu_admission(keeping_chat, can_keep):
+    from core.inference import gpu_arbiter
+    from routes.training_vram import coordinate_models_for_training, free_prompt_upsampler_for_training
+
+    if keeping_chat and gpu_arbiter.holds(gpu_arbiter.CHAT):
+        # Concurrent decodes were admitted on this basis. A later memory
+        # reading cannot authorize tearing them down.
+        return free_prompt_upsampler_for_training(reason = "training start")
+    # Chat may have left while we waited. Still coordinate speech models.
+    return coordinate_models_for_training(can_keep)
+
+
 @router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES)
 async def start_training(
     request: TrainingStartRequest,
@@ -3490,14 +3502,7 @@ async def start_training(
                 logger.warning("Could not unload the Decision API model for training: %s", e)
 
             try:
-                from routes.training_vram import coordinate_models_for_training, free_prompt_upsampler_for_training
-
-                if keeping_chat and gpu_arbiter.holds(gpu_arbiter.CHAT):
-                    # The scheduler admitted concurrent decodes on this basis.
-                    # A later memory reading cannot authorize tearing them down.
-                    free_prompt_upsampler_for_training(reason = "training start")
-                    return
-                freed = coordinate_models_for_training(_can_keep_resident_models)
+                freed = _coordinate_after_gpu_admission(keeping_chat, _can_keep_resident_models)
                 if freed:
                     logger.info("Freed models for training: %s", freed)
             except Exception as e:

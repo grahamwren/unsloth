@@ -888,3 +888,33 @@ async def test_off_torch_render_fences_engine_only(arbiter, monkeypatch):
         assert not unloaded.is_set()
     router._activate(router.ENGINE_DIFFUSERS, None)
     assert unloaded.is_set()
+
+
+@pytest.mark.anyio
+async def test_training_rechecks_speech_when_compatible_chat_leaves_queue(arbiter, monkeypatch):
+    from routes import training, training_vram
+
+    arbiter.acquire_for(arbiter.CHAT)
+    priced = threading.Event()
+    coordinated = []
+    monkeypatch.setattr(
+        training_vram, "coordinate_models_for_training", lambda keep: coordinated.append("stt")
+    )
+    monkeypatch.setattr(
+        training_vram, "free_prompt_upsampler_for_training", lambda **kw: pytest.fail("stale decision")
+    )
+
+    def keep_chat():
+        priced.set()
+        return True
+
+    def start():
+        training._coordinate_after_gpu_admission(priced.is_set(), lambda: (False, {}))
+
+    # Hold another victim until the first pricing decision becomes stale.
+    with arbiter.drain([arbiter.VIDEO]):
+        task = asyncio.create_task(arbiter.schedule_training("training", start, keep_chat = keep_chat))
+        await until(priced.is_set)
+        arbiter.release(arbiter.CHAT)
+    await asyncio.wait_for(task, 2)
+    assert coordinated == ["stt"]
