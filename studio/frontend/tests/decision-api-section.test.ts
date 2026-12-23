@@ -178,7 +178,7 @@ test("the client talks to the settings routes and maps the schema", () => {
   }
 });
 
-test("reports a resident model as loaded only when it is the selected one", () => {
+test("the selected model row only reports its own loading and loaded status", () => {
   assert.match(SECTION, /settings\.loadedModel === settings\.model/);
   assert.match(SECTION, /settings\.loadingModel === settings\.model/);
 });
@@ -200,4 +200,15 @@ test("The Connections link works off the dialog too, where the API page shows th
     /onClick=\{\(\) =>\s*useSettingsDialogStore\.getState\(\)\.openDialog\("connections"\)\s*\}/,
   );
   assert.doesNotMatch(SECTION, /setActiveTab\("connections"\)/);
+});
+
+test("a resident FastFlowLM model has its own unload action when the default row does not", () => {
+  const row = SECTION.slice(
+    SECTION.indexOf('settings.loadedBackend === "fastflowlm"'),
+    SECTION.indexOf("{pulls.map"),
+  );
+  assert.match(row, /settings\.loadedModel &&\s*action !== "unload"/);
+  assert.match(row, /label=\{modelLabel\(settings\.loadedModel\)\}/);
+  assert.match(row, /\{unloadButton\}/);
+  assert.match(SECTION, /const unloadButton = \(\s*<Button[\s\S]*?void unload\(\)/);
 });

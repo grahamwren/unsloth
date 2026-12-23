@@ -528,6 +528,22 @@ def test_managed_pull_replay_cancel_and_storage_guards(studio, monkeypatch):
     assert not studio.backend._decision_users
 
 
+def test_owner_can_see_and_unload_a_nondefault_npu_model(studio):
+    decide(OMNI)
+    path = "/api/settings/systemone"
+    settings = studio.client.get(path).json()
+    assert settings["model"] == D1.name
+    assert settings["loaded_model"] == OMNI.name
+    assert settings["loaded_backend"] == "fastflowlm"
+    assert settings["loaded_device"] == "npu"
+    with ThreadPoolExecutor(1) as pool, studio.backend._lock:
+        # Releasing a reservation must not wait on unrelated NPU operations.
+        unloaded = pool.submit(studio.client.post, path + "/unload").result(timeout = 2).json()
+    assert unloaded["model"] == D1.name
+    assert unloaded["loaded_model"] is None
+    assert not studio.backend._decision_users
+
+
 def test_chat_startup_does_not_block_decisions_or_owner_unload(studio, monkeypatch):
     # Keep first-use device detection outside the contention window.
     assert studio.client.get("/api/settings/systemone").is_success

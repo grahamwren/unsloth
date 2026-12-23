@@ -584,6 +584,18 @@ export function DecisionApiSection({
         : t("settings.apiKeys.decisionApi.downloaded");
   }
 
+  const unloadButton = (
+    <Button
+      variant="outline"
+      size="sm"
+      className="shrink-0 text-xs"
+      disabled={busy}
+      onClick={() => void unload()}
+    >
+      {t("settings.apiKeys.decisionApi.unload")}
+    </Button>
+  );
+
   return (
     <section
       ref={sectionRef}
@@ -594,6 +606,18 @@ export function DecisionApiSection({
 
       <div>
         {errorLine}
+        {settings.loadedBackend === "fastflowlm" &&
+        settings.loadedModel &&
+        action !== "unload" ? (
+          <SettingsRow
+            label={modelLabel(settings.loadedModel)}
+            description={t("settings.apiKeys.decisionApi.loadedOn", {
+              device: deviceLabel(settings.loadedDevice),
+            })}
+          >
+            {unloadButton}
+          </SettingsRow>
+        ) : null}
         {pulls.map((id) => (
           <SettingsRow
             key={id}
@@ -676,15 +700,7 @@ export function DecisionApiSection({
                   {t("settings.apiKeys.decisionApi.download")}
                 </Button>
               ) : action === "unload" ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 text-xs"
-                  disabled={busy}
-                  onClick={() => void unload()}
-                >
-                  {t("settings.apiKeys.decisionApi.unload")}
-                </Button>
+                unloadButton
               ) : null}
               {knownModel ? (
                 <Select
