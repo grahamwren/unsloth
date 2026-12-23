@@ -194,6 +194,29 @@ def test_a_stepped_explicit_context_tells_the_user(tmp_path):
     assert "KV cache was set" not in (auto.last_load_warning or "")
 
 
+@pytest.mark.parametrize("free_mib", [None, 0, 32 * 1024])
+def test_linux_apu_ram_warning_precedes_the_kv_step(tmp_path, monkeypatch, free_mib):
+    backend, gguf = _dense_backend(tmp_path, weights_gib = 20)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10 * 1024)
+    )
+    backend._amd_apu_wants_unified_memory = lambda *_a: True
+    backend._apu_ram_shortfall_message = LlamaCppBackend._apu_ram_shortfall_message
+    backend._linux_apu_carve_out_free_mib = lambda: free_mib
+    backend._gguf_tensor_scan = lambda _path: ("llama", {"token_embd.weight": GIB}, 0)
+
+    placement._launch(backend, gguf, n_ctx = TARGET)
+
+    notice = backend.last_load_warning or ""
+    assert "KV cache was set to q8_0" in notice
+    if free_mib:
+        assert "unified-memory APU" not in notice
+    else:
+        assert notice.startswith(backend._apu_ram_shortfall_message(20 * GIB, 10 * 1024))
+
+
 def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
     two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
     _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))

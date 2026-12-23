@@ -29047,17 +29047,13 @@ class LlamaCppBackend:
         elif host_msg:
             # The discrete guard never charged the projector, so its verdict stands.
             self._last_load_warning = host_msg + suffix
-        elif suffix == _PAGEABLE_LOCK_DROPPED_NOTE:
-            # Only the lock was dropped: no unmapped mode to report, and it still holds.
-            self._last_load_warning = suffix.strip()
-        elif suffix.strip():
-            self._last_load_warning = (
-                _PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE
-                if _PAGEABLE_AUTO_OVERRIDE_NOTE in suffix
-                else _PAGEABLE_OVERRIDE_TEXT_ONLY_NOTICE
-            )
         else:
-            self._last_load_warning = None
+            # Preserve independent notes (KV step, dropped lock). Only reword an
+            # actual mmap override when the projector alone caused the shortfall.
+            suffix = suffix.replace(
+                _PAGEABLE_AUTO_OVERRIDE_NOTE, " " + _PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE
+            ).replace(_PAGEABLE_OVERRIDE_NOTE, " " + _PAGEABLE_OVERRIDE_TEXT_ONLY_NOTICE)
+            self._last_load_warning = suffix.strip() or None
         logger.info(
             "Text-only fallback dropped the CPU-pinned vision projector (%.0f MiB); "
             "re-priced the host memory advisory against the weights alone.",
@@ -52051,6 +52047,7 @@ class LlamaCppBackend:
                         cmd.extend(["--jinja"])
                 cmd.extend(_trace_verbosity_args(_caps, extra_args, os.environ))
 
+                _kv_step_note = None
                 _valid_cache_types = _VALID_CACHE_TYPES
                 # Normalize case like the budget does: a case-sensitive match drops Q8_0 with no flag, so llama.cpp runs f16 while the estimate priced q8_0
                 cache_type_kv = cache_type_kv.strip().lower() if cache_type_kv else cache_type_kv
@@ -52092,10 +52089,6 @@ class LlamaCppBackend:
                             "generation is slower. Pick a KV cache type, a smaller context, or "
                             f"set {_KV_STEP_ENV}=off to keep f16."
                         )
-                        if self._last_load_warning is None:
-                            self._record_load_warning(_kv_step_note)
-                        elif _kv_step_note not in self._last_load_warning:
-                            self._last_load_warning += " " + _kv_step_note
                     logger.info(f"KV cache type: {cache_type_kv}")
                 else:
                     # Env-only type stays inherited so asymmetric K/V env reaches the child.
@@ -53122,14 +53115,13 @@ class LlamaCppBackend:
                     )
                     _fit_load_mode = None
                 _resolved_load_mode = load_mode or _fit_load_mode
-                if (
+                _show_pin_ram_notice = (
                     _pin_ram_notice
                     and not load_mode
                     and _resolved_load_mode != self._FIT_LOAD_MODE
                     and not memory_env_selects_load_mode(_fit_load_mode_env_view)
                     and not extra_args_select_load_mode(_mem_extras)
-                ):
-                    self._record_load_warning(_pin_ram_notice)
+                )
                 _load_mode_managed, _mem_extras = apply_load_mode_policy(
                     _mem_extras,
                     supports_load_mode = load_mode_support(server_caps),
@@ -54513,6 +54505,15 @@ class LlamaCppBackend:
 
                 if _linux_apu_notice:
                     _record_linux_apu_notice(_reachable_gpus, _child_has_no_gpu)
+                # Resolve the whole-pool warning first. The KV step appends to
+                # it, and the pinned-MoE notice only takes an empty slot.
+                if _kv_step_note:
+                    if self._last_load_warning is None:
+                        self._record_load_warning(_kv_step_note)
+                    elif _kv_step_note not in self._last_load_warning:
+                        self._amend_load_warning(" " + _kv_step_note)
+                if _show_pin_ram_notice:
+                    self._record_load_warning(_pin_ram_notice)
                 # reads the argv the child gets, not the mid-fit state that produced it
                 _offload_msg = self._launch_host_shortfall_message(
                     cmd,

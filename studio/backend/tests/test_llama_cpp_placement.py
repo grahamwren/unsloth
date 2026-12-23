@@ -9151,8 +9151,13 @@ def test_the_checkpoint_discount_removes_only_the_checkpoints():
             llama_cpp_module._PAGEABLE_OVERRIDE_NOTE,
             llama_cpp_module._PAGEABLE_OVERRIDE_TEXT_ONLY_NOTICE,
         ),
+        (" KV cache was set to q8_0.", "KV cache was set to q8_0."),
+        (
+            " KV cache was set to q8_0." + llama_cpp_module._PAGEABLE_AUTO_OVERRIDE_NOTE,
+            "KV cache was set to q8_0. " + llama_cpp_module._PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE,
+        ),
     ],
-    ids = ["igpu-auto", "user-none"],
+    ids = ["igpu-auto", "user-none", "kv-only", "kv-and-auto"],
 )
 def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
     """The iGPU note must not claim the user asked for an unmapped load."""

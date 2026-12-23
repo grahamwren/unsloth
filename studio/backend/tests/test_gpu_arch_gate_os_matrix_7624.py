@@ -1666,6 +1666,37 @@ class TestArchCrashRetryOntoAnApu:
             vendor = "amd",
         )
 
+    @pytest.mark.parametrize("free_mib, warned", [(None, True), (6 * 1024, True), (30 * 1024, False)])
+    def test_retry_prices_the_surviving_apu_reservation(
+        self, tmp_path, monkeypatch, probe_env, free_mib, warned
+    ):
+        _apply_os(monkeypatch, "linux", is_rocm = True)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {1})
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10 * 1024)
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda: free_mib)
+        )
+        torch = _fake_torch([
+            _device("gfx1030", free_mib = 40000, total_bytes = 48 * GIB),
+            _device("gfx1151", free_mib = 30720, total_bytes = 32 * GIB, is_integrated = 1),
+        ])
+        backend = LlamaCppBackend()
+        backend._gguf_tensor_scan = lambda _path: ("llama", {"token_embd.weight": GIB}, 0)
+        launches = _run_auto_load(
+            monkeypatch, tmp_path, torch, None,
+            output = "ROCm error: device kernel image is invalid",
+            model_bytes = 20 * GIB,
+            backend = backend,
+            apu_ram_stub = LlamaCppBackend._apu_ram_shortfall_message,
+        )
+        assert launches[0][1].get("ROCR_VISIBLE_DEVICES") == "0"
+        assert launches[-1][1].get("ROCR_VISIBLE_DEVICES") == "1"
+        assert ("unified-memory APU" in (backend.last_load_warning or "")) is warned
+
     def test_retry_onto_an_apu_sets_unified_memory_env(self, tmp_path, monkeypatch, probe_env):
         torch = self._dgpu_then_apu(monkeypatch)
         launches = _run_auto_load(
