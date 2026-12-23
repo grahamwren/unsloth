@@ -172,6 +172,9 @@ export function expertSpillNote(counts: OffloadCounts): string | null {
   if (overflow > 0) {
     return `All ${total} layers are on the GPU. The expert weights of ${overflow} ${overflow === 1 ? "layer" : "layers"} are on the CPU.${weightsSentence(counts)}`;
   }
+  if ((count(counts.diskTableMib) ?? 0) > 0 && (count(counts.gpuWeightsMib) ?? 0) > 0) {
+    return `All ${total} layers are on the GPU.${weightsSentence(counts)} Cached rows, KV cache and compute buffers use additional memory.`;
+  }
   return null;
 }
 

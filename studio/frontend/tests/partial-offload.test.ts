@@ -322,3 +322,18 @@ test("a full count with every buffer in system memory is not a success", () => {
   // The same buffers on a machine with no GPU to miss are the expected placement.
   assert.equal(offloadWarning(hostOnly), null);
 });
+
+test("Qwen4 reports its on-demand table even with all 42 layers on GPU", () => {
+  const counts = offloadCountsFrom({
+    offloaded_layers: 42,
+    offload_total_layers: 42,
+    gpu_weights_mib: 36488,
+    host_weights_mib: 40033.4,
+    disk_table_mib: 39063,
+  });
+  assert.equal(offloadWarning(counts), null);
+  assert.match(
+    expertSpillNote(counts) ?? "",
+    /36 GiB on the GPU, 0\.9 GiB on the CPU, 38 GiB read from disk as needed/,
+  );
+});
