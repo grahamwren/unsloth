@@ -61897,16 +61897,14 @@ async def unload_diffusion_model(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     expected_load_id = request.expected_load_id if request is not None else None
-    if not expected_load_id:
-        account_access.require_resident_control("diffusion")
     from core.inference.diffusion_engine_router import annotate_status, get_active_diffusion_engine
     from core.inference.gpu_arbiter import release_if, DIFFUSION
 
-    if not expected_load_id and account_access.managed_account():
-        account_access.require_resident_control(
-            "diffusion", get_active_diffusion_engine().status().get("repo_id")
-        )
     if not expected_load_id:
+        engine = get_active_diffusion_engine()
+        account_access.require_image_eject_control(engine)
+        if account_access.managed_account():
+            account_access.require_image_eject_control(engine, engine.status().get("repo_id"))
         # Load POSTs still in preflight for this account (all, when the unload is not account scoped).
         # A token unload ends only the load it names, and refuses that one if it has not started.
         from core.inference.chat_swap_kv import cancel_preparing_loads

@@ -64,3 +64,22 @@ def test_diffusion_training_refuses_too(monkeypatch):
     monkeypatch.setattr(training_vram, "free_chat_models_for_training", stuck)
     with pytest.raises(ManagedEngineStillRunning):
         training_route._free_gpu_for_diffusion_training()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_image_cleanup_blocks_both_training_starts(monkeypatch, failed):
+    from core.inference import diffusion_engine_router, gpu_arbiter
+
+    def request_unload(**kwargs):
+        if failed:
+            raise RuntimeError("Image load cleanup failed. Restart Studio.")
+        return {"outcome": "cancelling"}
+
+    engine = SimpleNamespace(is_loaded = False, request_unload = request_unload)
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
+    monkeypatch.setattr(gpu_arbiter, "release", lambda owner: pytest.fail("released before cleanup"))
+    monkeypatch.setattr(training_route, "_free_restyle_for_training", lambda: pytest.fail("continued"))
+    with pytest.raises(ManagedEngineStillRunning):
+        training_route._free_gpu_for_diffusion_training()
+    with pytest.raises(ManagedEngineStillRunning):
+        _start(TrainingBackend(), lambda: training_route._free_images_for_training("training start"))

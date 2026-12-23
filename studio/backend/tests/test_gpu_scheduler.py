@@ -1056,3 +1056,17 @@ async def test_passthrough_admission_always_finishes_monitor(arbiter, monkeypatc
         assert exc.value.status_code == 409
     assert monitor.active_count() == 0
     assert monitor.snapshot()[0]["status"] == ("cancelled" if disconnect else "error")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["training", "image-training"])
+async def test_training_refuses_draining_image_load_without_queueing(arbiter, monkeypatch, kind):
+    from types import SimpleNamespace
+    from core.inference import media_keepwarm
+
+    arbiter.acquire_for(arbiter.DIFFUSION)
+    engine = SimpleNamespace(load_cancelling = lambda: True, loading_repo_ids = lambda: ("org/image",))
+    monkeypatch.setitem(media_keepwarm._ENGINES, arbiter.DIFFUSION, lambda: engine)
+    with pytest.raises(HTTPException) as refusal:
+        await asyncio.wait_for(arbiter.schedule_training(kind, lambda: pytest.fail("spawned")), 1)
+    assert refusal.value.status_code == 409

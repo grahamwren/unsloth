@@ -6541,6 +6541,7 @@ class DiffusionBackend:
         self._prelaunch: set = set()
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
+        self._resident_account: Optional[str] = None
         self._loading: Optional[_LoadingState] = None
         diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
@@ -9511,6 +9512,24 @@ class DiffusionBackend:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def owns_replaced_resident(self, account_id: str) -> bool:
+        """The GPU claim may already name the replacement before it publishes."""
+        loading = self._loading
+        return (
+            loading is not None
+            and loading.error is None
+            and not loading.committed
+            and self._state is not None
+            and self._resident_account == account_id
+        )
+
+    def has_load_for_account(self, account_id: str) -> bool:
+        """Lock-free snapshot, rechecked by unload's only_if under the cancellation lock."""
+        loading = self._loading
+        return loading is not None and loading.account_id == account_id and (
+            loading.error is None or loading.error_code == "cleanup_failed"
+        )
+
     def load_cancelling(self) -> bool:
         loading = self._loading
         return loading is not None and loading.cancel_started is not None
@@ -9631,6 +9650,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Publish a loaded pipeline (caller holds ``_load_cancel_lock``) and mark the in-flight load as in its tail."""
         self._state = state
+        self._resident_account = current_account_id()
         _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
@@ -23135,7 +23155,7 @@ class DiffusionBackend:
                     from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
                     from hub.services.models.account_access import (
                         foreign_slot_holders,
-                        require_resident_control,
+                        require_image_eject_control,
                     )
 
                     # Authorize before changing either cancellation event.
@@ -23158,11 +23178,17 @@ class DiffusionBackend:
                         )
                     ):
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
-                    require_resident_control(DIFFUSION, getattr(self._state, "repo_id", None))
-                    # A background worker still owns its cancellation, even after publishing a resident.
+                    require_image_eject_control(self, getattr(self._state, "repo_id", None))
+                    # The arbiter claim can already name the replacement. Until publication,
+                    # the displaced resident's loader also retains eject authority.
                     loading = self._loading
-                    if loading is not None and loading.worker is not None and loading.error is None:
-                        foreign_load = loading.account_id != expected_account
+                    if loading is not None and loading.error is None and (
+                        loading.worker is not None or self._resident_account is not None
+                    ):
+                        foreign_load = (
+                            loading.account_id != expected_account
+                            and not self.owns_replaced_resident(expected_account)
+                        )
                     elif self._state is not None:
                         foreign_load = False
                     elif loading is not None and loading.error is None:
@@ -23179,6 +23205,8 @@ class DiffusionBackend:
                         return {"unloaded": False, "outcome": "cancelling"}
                     # Synchronous callers (including engine switches) require an empty slot.
                     raise RuntimeError("The previous image load is still cancelling.")
+                if self._loading is not None and self._loading.error_code == "cleanup_failed":
+                    raise RuntimeError(self._loading.error)
                 # Fence loads and generations before waiting for construction.
                 self._unload_waiters += 1
                 self._unload_fence_clear.clear()
@@ -23367,6 +23395,7 @@ class DiffusionBackend:
         diffusion_upscalers.release_models()
         batch_idle_race.disarm()
         self._state = None
+        self._resident_account = None
         del state
         try:
             clear_gpu_cache()

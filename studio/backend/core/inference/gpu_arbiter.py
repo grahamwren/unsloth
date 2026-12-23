@@ -182,13 +182,31 @@ def _commit_swap_kv(unloaded) -> None:
         logger.debug("gpu_arbiter: could not keep the chat KV: %s", exc)
 
 
+def request_diffusion_unload(engine, **kwargs) -> bool:
+    """True while a reaper owns teardown. Only the initiating request installs its callback."""
+    request = getattr(engine, "request_unload", None)
+    if request is None:
+        engine.unload(**kwargs)
+        return False
+
+    def after_drain():
+        # The load fence still excludes a replacement on this engine.
+        release_if(DIFFUSION, lambda: _media_backend(DIFFUSION) is engine and not engine.is_loaded)
+
+    result = request(after_drain = after_drain, **kwargs)
+    return bool(result and result.get("outcome") == "cancelling")
+
+
 def _evict_diffusion() -> None:
     # Unload whichever engine the router has active (diffusers or native sd.cpp).
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
 
     # A launching upsampler warm start holds the engine's generation slot the unload waits on.
     _cancel_prompt_upsampler_warm_start()
-    get_active_diffusion_engine().unload()
+    if request_diffusion_unload(get_active_diffusion_engine()):
+        from core.inference.gpu_scheduler import Busy
+
+        raise Busy("The previous image load is still cancelling.")
     _stop_prompt_upsampler()
     _release_mask_segmenter("image model evicted", handover = True)
 
@@ -728,7 +746,7 @@ def drain_image_engine():
     return drain([DIFFUSION, _OFF_TORCH_IMAGE])
 
 
-def _check_loading(owner):
+def _check_loading(owner, *, training = False):
     # Only physical loads, not pending requests waiting to acquire this same gate.
     from core.inference.gpu_scheduler import Busy
 
@@ -738,6 +756,10 @@ def _check_loading(owner):
     elif owner in (DIFFUSION, VIDEO):
         from core.inference.media_keepwarm import engine_if_imported
         engine = engine_if_imported(owner)
+        if training and owner == DIFFUSION and getattr(engine, "load_cancelling", lambda: False)() is True:
+            from fastapi import HTTPException
+
+            raise HTTPException(409, "The previous image load is still cancelling. Retry training.")
         loading = engine is not None and engine.loading_repo_ids()
     else:
         return
@@ -848,7 +870,7 @@ async def schedule_training(
             held = residents()
             epoch = _owner_epoch
         for owner in held:
-            _check_loading(owner)
+            _check_loading(owner, training = True)
         targets = set(_EVICTORS)
         if priced_epoch != epoch:
             compatible = CHAT in held and keep_chat is not None and keep_chat()

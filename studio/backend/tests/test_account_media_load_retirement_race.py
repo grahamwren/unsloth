@@ -142,3 +142,25 @@ def test_retirement_leaves_another_accounts_load_alone(monkeypatch, engine):
     run_as(AccountContext("b" * 32, "bob"), _load)
     _retire()
     assert engine.unloaded == 0 and engine.loading
+
+
+def test_retirement_signals_other_loads_and_keeps_roots_until_image_cleanup(engine, monkeypatch):
+    from core.training.account_jobs import AccountRetirementError
+
+    calls = []
+    engine.loading = True
+    access._resident_accounts["diffusion"] = (ALICE.account_id, frozenset({"org/model"}))
+
+    def request_unload(*, expected_account, **kwargs):
+        calls.append(("image", expected_account))
+        return {"outcome": "cancelling"}
+
+    monkeypatch.setattr(engine, "request_unload", request_unload, raising = False)
+    monkeypatch.setattr(jobs, "retire_account_jobs", lambda account: None)
+    monkeypatch.setattr(video, "retire_load_for_account", lambda account: calls.append(("video", account)))
+    monkeypatch.setattr(inference, "retire_account_loads", lambda account: calls.append(("chat", account)))
+    monkeypatch.setattr(accounts.active_generations, "fence", lambda account: None)
+    with pytest.raises(AccountRetirementError, match = "retry"):
+        accounts.retire_account_roots(ALICE)
+    assert calls == [(kind, ALICE.account_id) for kind in ("image", "video", "chat")]
+    assert engine.unloaded == 0

@@ -3454,31 +3454,7 @@ async def start_training(
             except Exception as e:
                 logger.warning("Could not shut down export subprocess: %s", e)
 
-            try:
-                from core.inference import gpu_arbiter
-                from core.inference.diffusion_engine_router import (
-                    get_active_diffusion_engine,
-                )
-
-                # The ACTIVE engine, not the diffusers singleton: on a native (sd_cpp) selection the diffusers backend
-                # reports unloaded while the native engine still holds state.
-                # The mask segmenter sits on torch's card whichever engine renders; one still running refuses the start.
-                gpu_arbiter.release_mask_segmenter("training start")
-                diffusion = get_active_diffusion_engine()
-                if getattr(diffusion, "runs_off_torch_device", False) is True:
-                    logger.info("Keeping the Images model: it runs outside torch's GPUs")
-                else:
-                    if diffusion.is_loaded:
-                        logger.info(
-                            "Unloading diffusion (Images) model to free GPU memory for training"
-                        )
-                    diffusion.unload()
-                    gpu_arbiter.release(gpu_arbiter.DIFFUSION)
-            except gpu_arbiter.SegmenterStillRunningError:
-                raise
-            except Exception as e:
-                logger.warning("Could not unload diffusion model for training: %s", e)
-
+            _free_images_for_training("training start")
             _free_restyle_for_training()
             try:
                 # Video pipelines load under the VIDEO arbiter owner; tear down too. Must precede the chat block.
@@ -4602,6 +4578,28 @@ def _free_restyle_for_training() -> None:
         )
 
 
+def _free_images_for_training(reason: str) -> None:
+    from core.inference import gpu_arbiter
+    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+    from routes.training_vram import ManagedEngineStillRunning
+
+    # The mask segmenter uses torch's card even when the active image engine does not.
+    gpu_arbiter.release_mask_segmenter(reason)
+    engine = get_active_diffusion_engine()
+    if getattr(engine, "runs_off_torch_device", False) is True:
+        logger.info("Keeping the Images model: it runs outside torch's GPUs")
+        return
+    try:
+        pending = gpu_arbiter.request_diffusion_unload(engine)
+    except Exception as exc:
+        raise ManagedEngineStillRunning(
+            "Image model cleanup failed. Restart Studio before training."
+        ) from exc
+    if pending:
+        raise ManagedEngineStillRunning("The previous image load is still cancelling. Retry training.")
+    gpu_arbiter.release(gpu_arbiter.DIFFUSION)
+
+
 def _free_gpu_for_diffusion_training() -> None:
     """Frees resident GPU models first; the trainer's SDXL pipeline would OOM beside them."""
     _refuse_a_foreign_export()
@@ -4617,27 +4615,7 @@ def _free_gpu_for_diffusion_training() -> None:
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not shut down export subprocess: %s", e)
 
-    try:
-        from core.inference import gpu_arbiter
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-
-        # The ACTIVE engine, not the diffusers singleton: on a native (sd_cpp) selection the resident sd-server still
-        # holds the GPU, so unloading only the singleton is a no-op.
-        # The mask segmenter sits on torch's card whichever engine renders; one still running refuses the start.
-        gpu_arbiter.release_mask_segmenter("diffusion training start")
-        diffusion = get_active_diffusion_engine()
-        if getattr(diffusion, "runs_off_torch_device", False) is True:
-            logger.info("Keeping the Images model: it runs outside torch's GPUs")
-        else:
-            if diffusion.is_loaded:
-                logger.info("Unloading resident Images pipeline to free GPU memory for training")
-            diffusion.unload()
-            gpu_arbiter.release(gpu_arbiter.DIFFUSION)
-    except gpu_arbiter.SegmenterStillRunningError:
-        raise  # a RuntimeError: the start route answers 409
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Could not unload Images pipeline for diffusion training: %s", e)
-
+    _free_images_for_training("diffusion training start")
     _free_restyle_for_training()
     try:
         from core.inference import gpu_arbiter

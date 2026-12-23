@@ -395,3 +395,115 @@ def test_cancel_cleanup_failure_is_visible_and_blocks_reuse(backend, monkeypatch
     assert "private" not in progress["error"]
     with pytest.raises(RuntimeError, match = "cleanup failed"):
         backend.begin_load("unsloth/Z-Image-Turbo-GGUF")
+    for unload in (backend.unload, backend.request_unload):
+        with pytest.raises(RuntimeError, match = "cleanup failed"):
+            unload()
+        assert backend.load_progress()["error_code"] == "cleanup_failed"
+
+
+def test_eviction_does_not_join_worker_restoring_arbiter_owner(backend, monkeypatch):
+    from core.inference import diffusion_engine_router, gpu_arbiter as arb
+    from core.inference.gpu_scheduler import Busy
+
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(arb, "_lock", threading.Lock())
+    monkeypatch.setattr(arb, "_owner_epoch", 0)
+    for attr in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
+        monkeypatch.setattr(arb, attr, {})
+    for attr in ("_owner", "_owner_account", "_prior_account"):
+        monkeypatch.setattr(arb, attr, None)
+    restored, cleanup = threading.Event(), threading.Event()
+    result = []
+
+    def failing_load(**kwargs):
+        if kwargs["_cancel_event"].wait(5):
+            arb.restore_owner_account(arb.DIFFUSION)
+            restored.set()
+
+    def acquire():
+        try:
+            arb.acquire_for(arb.CHAT)
+        except Busy:
+            result.append("busy")
+
+    monkeypatch.setattr(backend, "_run_load", failing_load)
+    monkeypatch.setattr(backend, "_unload_locked", lambda: cleanup.wait(5))
+    arb.acquire_for(arb.DIFFUSION)
+    backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    claimant = threading.Thread(target = acquire, daemon = True)
+    claimant.start()
+    try:
+        claimant.join(2)
+        assert not claimant.is_alive(), "arbiter joined a worker waiting on its lock"
+        assert result == ["busy"] and restored.wait(2)
+        assert arb.holds(arb.DIFFUSION)
+    finally:
+        cleanup.set()
+    assert backend._unload_fence_clear.wait(5)
+    assert not arb.holds(arb.DIFFUSION)
+    arb.acquire_for(arb.CHAT)
+    assert arb.holds(arb.CHAT)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_replacement_worker_transfers_eject_authority_at_publication(backend, monkeypatch, committed):
+    from utils.account_context import AccountContext, run_as
+
+    def publish(repo):
+        with backend._load_cancel_lock:
+            backend._publish_state_locked(SimpleNamespace(repo_id = repo))
+
+    ready, release = threading.Event(), threading.Event()
+
+    def worker(**kwargs):
+        if committed:
+            publish("org/new")
+        ready.set()
+        release.wait(5)
+
+    monkeypatch.setattr(backend, "_run_load", worker)
+    monkeypatch.setattr(backend, "status", lambda: {})
+    run_as(AccountContext(BOB, "bob"), publish, "org/old")
+    run_as(
+        AccountContext(ALICE, "alice"),
+        backend.begin_load,
+        "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+    )
+    assert ready.wait(5)
+    try:
+        for foreign in (["c" * 32, BOB] if committed else ["c" * 32]):
+            with pytest.raises(account_access.GpuBusyForAnotherAccountError):
+                backend.request_unload(expected_account = foreign)
+        assert not backend._cancel_event.is_set()
+        owner = ALICE if committed else BOB
+        assert backend.request_unload(expected_account = owner)["outcome"] == "cancelling"
+    finally:
+        release.set()
+    assert backend._unload_fence_clear.wait(5)
+
+
+def test_retirement_checks_worker_owner_even_if_resident_metadata_changed(backend, monkeypatch):
+    from core.training.account_jobs import AccountRetirementError
+    from utils.account_context import AccountContext, run_as
+
+    release = threading.Event()
+    monkeypatch.setattr(backend, "_run_load", lambda **kwargs: release.wait(5))
+    monkeypatch.setattr(account_access, "_resident_accounts", {"diffusion": (BOB, frozenset())})
+    run_as(
+        AccountContext(ALICE, "alice"),
+        backend.begin_load,
+        "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+    )
+    try:
+        assert not account_access.retire_media_load("diffusion", BOB, backend)
+        assert not backend._cancel_event.is_set()
+        for _ in range(2):
+            with pytest.raises(AccountRetirementError, match = "retry"):
+                account_access.retire_media_load("diffusion", ALICE, backend)
+        assert backend._cancel_event.is_set()
+    finally:
+        release.set()
+    assert backend._unload_fence_clear.wait(5)
+    assert not account_access.retire_media_load("diffusion", ALICE, backend)

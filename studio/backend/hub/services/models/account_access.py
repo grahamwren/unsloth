@@ -324,12 +324,33 @@ def admit_media_load(modality: str, start, *references: str):
 def retire_media_load(modality: str, account_id: str, engine) -> bool:
     """Tear down ``engine``'s in-flight load when ``account_id`` started it; True when one was."""
     with media_load_lock:
-        resident = _resident_accounts.get(modality)
-        if engine is None or resident is None or resident[0] != account_id:
+        if engine is None:
             return False
-        if not engine.loading_repo_ids():
+
+        def owned():
+            if hasattr(engine, "has_load_for_account"):
+                return engine.has_load_for_account(account_id)
+            resident = _resident_accounts.get(modality)
+            return resident is not None and resident[0] == account_id and bool(engine.loading_repo_ids())
+
+        if not owned():
             return False
-        engine.unload()
+        if modality == "diffusion" and hasattr(engine, "request_unload"):
+            from core.inference.gpu_arbiter import request_diffusion_unload
+            from core.training.account_jobs import AccountRetirementError
+
+            try:
+                pending = request_diffusion_unload(
+                    engine, expected_account = account_id, only_if = owned
+                )
+            except (RuntimeError, HTTPException) as exc:
+                raise AccountRetirementError(
+                    "Image load cleanup could not finish. Check Studio and retry deletion."
+                ) from exc
+            if pending:
+                raise AccountRetirementError("Image load is still cancelling; retry deletion.")
+        else:
+            engine.unload()
         return True
 
 
@@ -546,6 +567,18 @@ def require_resident_control(modality: str, reference: str | None = None) -> Non
     require_idle_other_accounts()
     if resident_hidden(modality, reference):
         raise HTTPException(status_code = 404, detail = "Model not found")
+
+
+def require_image_eject_control(engine, reference: str | None = None) -> None:
+    # A replacement may have taken the GPU claim before it published its pipeline.
+    # The backend repeats this check under its cancellation lock before signalling.
+    owns = getattr(engine, "owns_replaced_resident", None)
+    if owns is not None and owns(current_account_id()) is True:
+        require_idle_other_accounts()
+        if managed_account() and _resident_outside_allowlist("diffusion"):
+            raise HTTPException(status_code = 404, detail = "Model not found")
+        return
+    require_resident_control("diffusion", reference)
 
 
 def gpu_busy_route(handler):

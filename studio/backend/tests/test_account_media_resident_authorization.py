@@ -445,3 +445,38 @@ def test_restoring_residency_records_is_a_noop_once_another_load_took_them(monke
     assert run_as(ALICE, access.restore_resident_metadata, "diffusion") is False
     assert access._resident_accounts["diffusion"][0] == BOB.account_id
     assert access._resident_components["diffusion"] == ("b/model", frozenset({"bob/private-lora"}))
+
+
+def test_resident_owner_can_eject_while_gpu_claim_names_replacement(monkeypatch):
+    from core.inference import diffusion_engine_router
+    from core.inference.diffusion import DiffusionBackend
+
+    backend = DiffusionBackend()
+    monkeypatch.setattr(access, "_resident_sharers", {})
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(backend, "_unload_locked", lambda: setattr(backend, "_state", None))
+    monkeypatch.setattr(backend, "status", lambda: {"repo_id": "org/old"})
+    monkeypatch.setattr(gpu_arbiter, "release_if", lambda *args: None)
+    release = threading.Event()
+    monkeypatch.setattr(backend, "_run_load", lambda **kwargs: release.wait(10))
+    with backend._load_cancel_lock:
+        run_as(ALICE, backend._publish_state_locked, SimpleNamespace(repo_id = "org/old"))
+    run_as(
+        BOB, backend.begin_load, "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+    )
+
+    def eject():
+        import asyncio
+
+        return asyncio.run(inference.unload_diffusion_model(via_api_key = False))
+
+    try:
+        with pytest.raises(inference.HTTPException) as denied:
+            run_as(AccountContext("c" * 32, "charlie"), eject)
+        assert denied.value.status_code == 404
+        assert not backend._cancel_event.is_set()
+        assert run_as(ALICE, eject).outcome == "cancelling"
+    finally:
+        release.set()
+    assert backend._unload_fence_clear.wait(5)
