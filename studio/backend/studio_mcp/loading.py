@@ -157,6 +157,8 @@ def _in_flight(caller: Caller, asked: LoadJob) -> Optional[LoadJob]:
             and model_identity.same_variant(job.variant, asked.variant)
             and job.options == asked.options
         ):
+            if job.slot == "image" and (job.cancel_ack is not None or job.phase == "cancelling"):
+                raise ToolError("Image load is still cancelling. Retry after cleanup finishes.")
             return job
     return None
 
@@ -176,9 +178,20 @@ async def _await_image_cancel(caller: Caller, job: LoadJob) -> None:
         raise ToolError("Studio did not confirm cancellation. Check studio_status before retrying.")
     if outcome != "cancelling":
         raise asyncio.CancelledError()
+    failures = 0
     while True:
         await asyncio.sleep(POLL_INTERVAL_S)
-        progress = as_dict(await route_json("GET", MEDIA_ROUTES["image"]["progress"], caller = caller))
+        try:
+            progress = as_dict(await asyncio.wait_for(
+                route_json("GET", MEDIA_ROUTES["image"]["progress"], caller = caller),
+                timeout = 10,
+            ))
+        except (ToolError, OSError, asyncio.TimeoutError):
+            failures += 1
+            if failures >= 3:
+                raise
+            continue
+        failures = 0
         if progress.get("phase") == "error":
             raise tool_error(opt_text(progress.get("error")) or "Image load cleanup failed.")
         if progress.get("phase") != "cancelling":

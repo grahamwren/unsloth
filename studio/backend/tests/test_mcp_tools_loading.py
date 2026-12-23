@@ -1854,6 +1854,11 @@ def test_image_job_is_live_until_cancelled_worker_drains(action):
             assert not (await loading.unload_media(caller, "image")).unloaded
         await asyncio.sleep(loading.POLL_INTERVAL_S * 2)
         assert job.status == "running" and job.phase == "cancelling"
+        with pytest.raises(ToolError, match = "still cancelling"):
+            await loading.load_media(
+                caller, None, kind = "image", model = "org/model", variant = None,
+                hf_token = None, deadline = time.monotonic(),
+            )
         progress["phase"] = None
         await asyncio.wait({job.task}, timeout = 3)
         assert job.status == "cancelled" and job.result is None
@@ -1873,3 +1878,24 @@ def test_ui_cancellation_cannot_be_mistaken_for_a_later_success():
     job = loading.LoadJob(job_id = "test", account_id = caller.account_id, slot = "image")
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(loading._media_ready(caller, "image", FLUX_GGUF, routes, job))
+
+
+@pytest.mark.usefixtures("fast_polls")
+def test_transient_cancel_poll_failure_does_not_finish_image_job(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    poll = AsyncMock(side_effect = [
+        ToolError("temporary failure"), {"phase": "cancelling"}, {"phase": None},
+    ])
+    monkeypatch.setattr(loading, "route_json", poll)
+
+    async def scenario():
+        caller = make_caller(studio_app = fake_studio({}))
+        job = loading.LoadJob(job_id = "test", account_id = caller.account_id, slot = "image")
+        job.cancel_ack = asyncio.get_running_loop().create_future()
+        job.cancel_ack.set_result("cancelling")
+        with pytest.raises(asyncio.CancelledError):
+            await loading._await_image_cancel(caller, job)
+        assert poll.await_count == 3
+
+    asyncio.run(scenario())
