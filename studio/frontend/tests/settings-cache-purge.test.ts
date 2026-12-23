@@ -23,6 +23,8 @@ type CachesApi = {
   purgeCaches: (keys: readonly string[]) => Promise<unknown>;
   inventoryFromApi: (value: unknown) => {
     caches: { key: string; sizeBytes: number; optIn: boolean }[];
+    cacheBytes: number;
+    volumes?: unknown[];
     totalBytes: number;
     reclaimableBytes: number;
     freeBytes: number | null;
@@ -264,4 +266,48 @@ test("historical cache occupancy never enables a clear of an empty active cache"
     ]),
   );
   assert.deepEqual(api.bulkPurgeKeys(inventory), []);
+});
+
+test("volume totals exclude weights from cache space and preserve small values", () => {
+  const { api } = loadApi(() => json({}));
+  const inventory = api.inventoryFromApi({
+    ...apiInventory([]),
+    total_bytes: 155603000000,
+    volumes: [
+      {
+        system: false,
+        downloads: true,
+        transfers: true,
+        total_bytes: 201800000000,
+        free_bytes: 10000000000,
+        model_bytes: 155600000000,
+        cache_bytes: 3000000,
+      },
+    ],
+  });
+  assert.equal(inventory.cacheBytes, 3000000);
+  assert.deepEqual(inventory.volumes, [
+    {
+      system: false,
+      downloads: true,
+      transfers: true,
+      totalBytes: 201800000000,
+      freeBytes: 10000000000,
+      modelBytes: 155600000000,
+      cacheBytes: 3000000,
+    },
+  ]);
+});
+
+test("legacy inventories exclude Hub and NPU models without guessing a volume", () => {
+  const { api } = loadApi(() => json({}));
+  const inventory = api.inventoryFromApi(
+    apiInventory([
+      apiEntry("hf_hub"),
+      apiEntry("npu_models"),
+      apiEntry("hf_xet"),
+    ]),
+  );
+  assert.equal(inventory.cacheBytes, 1000);
+  assert.equal(inventory.volumes, undefined);
 });

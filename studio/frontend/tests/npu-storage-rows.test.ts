@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 import type { StubElement } from "./helpers/module-stubs.ts";
@@ -132,12 +131,30 @@ test("clearing NPU models never promises downloaded models are untouched", () =>
 });
 
 test("NPU models count toward the Models segment of the storage bar", () => {
-  const tab = readFileSync(
-    new URL("../src/features/settings/tabs/resources-tab.tsx", import.meta.url),
-    "utf8",
+  const { volumeBreakdown } = loadWithStubs<{
+    volumeBreakdown: (volume: unknown) => { models: number; caches: number };
+  }>(
+    new URL(
+      "../src/features/settings/components/storage-overview.tsx",
+      import.meta.url,
+    ),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/ui/tooltip": {},
+      "@/lib/utils": {},
+      "@hugeicons/core-free-icons": {},
+      "@hugeicons/react": {},
+    },
   );
-  assert.match(
-    tab,
-    /entry\.key === "hf_hub" \|\| entry\.key === "npu_models"/,
-  );
+  // The server now classifies NPU files on the device that holds them.
+  const npu = volumeBreakdown({
+    system: false,
+    downloads: false,
+    totalBytes: 201.8e9,
+    freeBytes: 50e9,
+    modelBytes: 7.21e9,
+    cacheBytes: 0,
+  });
+  assert.equal(npu.models, 7.21e9);
+  assert.equal(npu.caches, 0);
 });

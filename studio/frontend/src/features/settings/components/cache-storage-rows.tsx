@@ -410,7 +410,7 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
             : loading && !inventory
               ? t("settings.resources.storage.caches.measuring")
               : t("settings.resources.storage.caches.description", {
-                  size: formatCacheSize(inventory?.totalBytes ?? 0),
+                  size: formatCacheSize(inventory?.cacheBytes ?? 0),
                   reclaimable: formatCacheSize(reclaimable),
                 })
         }

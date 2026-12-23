@@ -2002,3 +2002,75 @@ def test_model_action_identity_refuses_links_even_to_valid_named_directories(
     )
     monkeypatch.setattr(cache_inventory, "_is_junction", lambda _path: link_kind == "junction")
     assert cache_inventory._model_cache_action(root, entry) == {"delete_allowed": False}
+
+
+def test_storage_groups_unrelated_mount_paths_on_one_download_device(
+    tmp_path, monkeypatch, isolated_caches
+):
+    from types import SimpleNamespace
+
+    npu = tmp_path / "opt/studio/lemonade/flm/models"
+    _write(npu / "weights", "n" * 721)
+    _write(isolated_caches / "hub/models--x/blobs/model", "m" * 14800)
+    _write(isolated_caches / "xet/chunk", "abc")
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", (
+        definition_for("hf_hub"), definition_for("hf_xet"),
+        cache_inventory.CacheDefinition("npu_models", "models", True, lambda: [npu]),
+    ))
+    system = Path(os.path.abspath(os.sep))
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: -1)
+    monkeypatch.setattr(
+        cache_inventory.shutil, "disk_usage",
+        lambda path: SimpleNamespace(total = 100000 if Path(path) == system else 20180, free = 100),
+    )
+    inventory = build_inventory(refresh = True)
+    root, downloads = inventory["volumes"]
+    assert root["system"] and not root["downloads"]
+    assert root["model_bytes"] == root["cache_bytes"] == 0
+    assert downloads["downloads"] and not downloads["system"]
+    assert downloads["total_bytes"] == 20180
+    assert downloads["model_bytes"] == 15521
+    assert downloads["cache_bytes"] == inventory["reclaimable_bytes"] == 3
+
+
+def test_volume_counts_overlapping_caches_and_hardlinked_weights_once(
+    tmp_path, monkeypatch, isolated_caches
+):
+    hub = isolated_caches / "hub"
+    weight = _write(hub / "models--x/blobs/model", "weights")
+    os.link(weight, isolated_caches / "xet/shared")
+    (hub / "snapshot").symlink_to(weight)
+    _write(isolated_caches / "xet/chunk", "abc")
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: hub.stat().st_dev)
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", (
+        definition_for("hf_xet"), definition_for("hf_hub"),
+        cache_inventory.CacheDefinition("npu_models", "models", True, lambda: [hub / "models--x"]),
+    ))
+    inventory = build_inventory(refresh = True)
+    volume, = inventory["volumes"]
+    assert volume["system"] and volume["downloads"]
+    assert volume["model_bytes"] == 7
+    assert inventory["total_bytes"] == 10
+    assert volume["cache_bytes"] == inventory["reclaimable_bytes"] == 3
+    assert inventory["caches"][1]["clear_size_bytes"] == 0
+
+
+def test_unreadable_download_capacity_keeps_weights_off_system(
+    monkeypatch, isolated_caches
+):
+    from types import SimpleNamespace
+
+    _write(isolated_caches / "hub/model", "weights")
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", (definition_for("hf_hub"),))
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: -1)
+
+    def usage(path):
+        if Path(path) == Path(os.path.abspath(os.sep)):
+            return SimpleNamespace(total = 1000, free = 500)
+        raise PermissionError(path)
+
+    monkeypatch.setattr(cache_inventory.shutil, "disk_usage", usage)
+    system, target = build_inventory()["volumes"]
+    assert system["model_bytes"] == 0
+    assert target["downloads"] and target["model_bytes"] == 7
+    assert target["total_bytes"] is target["free_bytes"] is None

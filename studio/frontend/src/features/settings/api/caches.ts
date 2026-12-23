@@ -44,7 +44,19 @@ export type CacheEntry = {
   blockedReason: string | null;
 };
 
+export type StorageVolume = {
+  system: boolean;
+  downloads: boolean;
+  transfers: boolean;
+  totalBytes: number | null;
+  freeBytes: number | null;
+  modelBytes: number;
+  cacheBytes: number;
+};
+
 export type CacheInventory = {
+  volumes?: StorageVolume[];
+  cacheBytes: number;
   caches: CacheEntry[];
   totalBytes: number;
   reclaimableBytes: number;
@@ -91,6 +103,15 @@ type ApiCacheEntry = {
 };
 
 type ApiCacheInventory = {
+  volumes?: {
+    system: boolean;
+    downloads: boolean;
+    transfers: boolean;
+    total_bytes: number | null;
+    free_bytes: number | null;
+    model_bytes: number;
+    cache_bytes: number;
+  }[];
   caches: ApiCacheEntry[];
   // biome-ignore lint/style/useNamingConvention: API schema
   total_bytes: number;
@@ -138,8 +159,26 @@ function entryFromApi(value: ApiCacheEntry): CacheEntry {
 }
 
 export function inventoryFromApi(value: ApiCacheInventory): CacheInventory {
+  const volumes = value.volumes?.map((volume) => ({
+    system: volume.system,
+    downloads: volume.downloads,
+    transfers: volume.transfers,
+    totalBytes: volume.total_bytes,
+    freeBytes: volume.free_bytes,
+    modelBytes: volume.model_bytes,
+    cacheBytes: volume.cache_bytes,
+  }));
+  const caches = value.caches.map(entryFromApi);
   return {
-    caches: value.caches.map(entryFromApi),
+    volumes,
+    cacheBytes: volumes
+      ? volumes.reduce((sum, volume) => sum + volume.cacheBytes, 0)
+      : caches
+          .filter(
+            (entry) => entry.key !== "hf_hub" && entry.key !== "npu_models",
+          )
+          .reduce((sum, entry) => sum + entry.sizeBytes, 0),
+    caches,
     totalBytes: value.total_bytes,
     reclaimableBytes: value.reclaimable_bytes,
     freeBytes: value.free_bytes,

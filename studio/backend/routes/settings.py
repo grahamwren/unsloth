@@ -1121,7 +1121,18 @@ class CacheEntryResponse(BaseModel):
     blocked_reason: Optional[str] = None
 
 
+class StorageVolumeResponse(BaseModel):
+    system: bool
+    downloads: bool
+    transfers: bool
+    total_bytes: Optional[int] = None
+    free_bytes: Optional[int] = None
+    model_bytes: int
+    cache_bytes: int
+
+
 class CacheInventoryResponse(BaseModel):
+    volumes: list[StorageVolumeResponse] = Field(default_factory = list)
     caches: list[CacheEntryResponse]
     total_bytes: int
     reclaimable_bytes: int

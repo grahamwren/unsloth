@@ -52,7 +52,9 @@ export function StorageOverview({
         <p className="text-sm font-semibold text-foreground">{heading}</p>
         {action}
       </div>
-      <StorageBar segments={segments} totalBytes={totalBytes} />
+      {segments.length > 0 ? (
+        <StorageBar segments={segments} totalBytes={totalBytes} />
+      ) : null}
       {footer ? (
         <div className="text-xs text-muted-foreground">{footer}</div>
       ) : null}
@@ -86,7 +88,7 @@ export function StorageBar({
               segment.bytes > 0 ? (
                 <div
                   key={segment.key}
-                  className={cn("min-w-1", segment.color)}
+                  className={segment.color}
                   style={{ width: `${(segment.bytes / scale) * 100}%` }}
                 />
               ) : null,
@@ -210,4 +212,19 @@ export function SettingsCardRow({
       </div>
     </div>
   );
+}
+
+// Capacity is live, while an inventory may still describe files since removed.
+export function volumeBreakdown(volume: {
+  totalBytes: number | null;
+  freeBytes: number | null;
+  modelBytes: number;
+  cacheBytes: number;
+}) {
+  const { totalBytes, freeBytes } = volume;
+  if (totalBytes === null || freeBytes === null || totalBytes <= 0) return null;
+  const used = Math.max(0, totalBytes - freeBytes);
+  const models = Math.min(used, volume.modelBytes);
+  const caches = Math.min(used - models, volume.cacheBytes);
+  return { models, caches, other: used - models - caches, free: freeBytes };
 }

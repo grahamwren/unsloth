@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
-import { formatBytes } from "@/features/hub";
+import { diskPressure } from "../low-disk";
 import { FolderBrowser } from "@/features/model-picker";
 import {
   openModelsDir,
@@ -56,6 +56,7 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { useIsAccountOwner } from "@/features/auth";
 import {
   CacheStorageRows,
+  formatCacheSize,
   useCacheStorage,
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
@@ -77,6 +78,7 @@ import {
   StorageBar,
   type StorageSegment,
   StorageOverview,
+  volumeBreakdown,
 } from "../components/storage-overview";
 import {
   MONITOR_REFRESH_OPTIONS_MS,
@@ -571,95 +573,32 @@ export function ResourcesTab() {
     : hfCacheLoaded
       ? t("settings.resources.environment.unknown")
       : t("common.loading");
-  const cacheLocationDetail = hfCache
-    ? hfCache.source === "environment"
-      ? t("settings.resources.storage.environmentManaged", {
-          variable: hfCache.environmentVariable ?? "HF_HOME",
-        })
-      : [
-          t("settings.resources.storage.futureDownloads"),
-          hfCache.freeBytes !== null
-            ? t("settings.resources.storage.locationFree", {
-                free: formatBytes(hfCache.freeBytes),
-              })
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")
-    : null;
   const unknownLabel = t("settings.resources.environment.unknown");
-  // Disk readings are decimal GB, as are cache sizes once divided by 1e9.
-  // A models folder on another drive takes the Hugging Face caches under it (hub, Xet, ...) off the system disk.
-  const modelsRoot = hfCache?.cacheHome.replace(/[\\/]+$/, "");
-  const onSystemDisk = (paths: string[]) =>
-    !(
-      metrics.modelsDisk &&
-      modelsRoot &&
-      paths.some(
-        (path) =>
-          path === modelsRoot ||
-          path.startsWith(`${modelsRoot}/`) ||
-          path.startsWith(`${modelsRoot}\\`),
-      )
-    );
-  const systemEntries = cache.entries.filter(
-    (entry) =>
-      !(metrics.modelsDisk && entry.key === "hf_hub") &&
-      onSystemDisk(entry.paths),
+  const volumes = cache.inventory?.volumes;
+  const cacheLocationDetail = hfCache
+    ? [
+        hfCache.source === "environment"
+          ? t("settings.resources.storage.environmentManaged", {
+              variable: hfCache.environmentVariable ?? "HF_HOME",
+            })
+          : t("settings.resources.storage.futureDownloads"),
+        volumes && !volumes.some((volume) => volume.downloads)
+          ? t("settings.resources.storage.targetUnavailable")
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
+  const refreshStorage = (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={cache.loading || cache.clearing}
+      onClick={() => void cache.refresh({ refresh: true })}
+    >
+      {t("settings.resources.storage.refreshAction")}
+    </Button>
   );
-  const diskBytes = (entry: (typeof cache.entries)[number]) =>
-    entry.systemDiskBytes ??
-    (systemEntries.includes(entry) ? entry.sizeBytes : 0);
-  const isModels = (entry: (typeof cache.entries)[number]) =>
-    entry.key === "hf_hub" || entry.key === "npu_models";
-  const modelsDiskGb =
-    cache.entries
-      .filter(isModels)
-      .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
-  const cachesDiskGb =
-    cache.entries
-      .filter((entry) => !isModels(entry))
-      .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
-  const otherDiskGb = Math.max(
-    0,
-    metrics.diskUsed - modelsDiskGb - cachesDiskGb,
-  );
-  const cacheValue = (diskGb: number) =>
-    cache.inventory ? formatGb(diskGb) : t("common.loading");
-  const storageSegments: StorageSegment[] = [
-    ...(metrics.modelsDisk && modelsDiskGb === 0
-      ? []
-      : [
-          {
-            key: "models",
-            label: t("settings.resources.storage.segmentModels"),
-            bytes: modelsDiskGb,
-            value: cacheValue(modelsDiskGb),
-            color: STORAGE_COLORS.yellow,
-          },
-        ]),
-    {
-      key: "caches",
-      label: t("settings.resources.storage.segmentCaches"),
-      bytes: cachesDiskGb,
-      value: cacheValue(cachesDiskGb),
-      color: STORAGE_COLORS.purple,
-    },
-    {
-      key: "other",
-      label: t("settings.resources.storage.segmentOther"),
-      bytes: otherDiskGb,
-      value: formatGb(otherDiskGb),
-      color: STORAGE_COLORS.other,
-    },
-    {
-      key: "free",
-      label: t("settings.resources.storage.segmentFree"),
-      bytes: metrics.diskFree,
-      value: formatGb(metrics.diskFree),
-      color: STORAGE_COLORS.free,
-    },
-  ];
   const unifiedPool = metrics.vramShared > 0 && metrics.vramDedicated === 0;
   const vramCapacityLabel =
     !metrics.vramCarveOut && metrics.vramShared > 0 && !unifiedPool
@@ -1382,34 +1321,110 @@ export function ResourcesTab() {
         ref={storageSectionRef}
         title={t("settings.resources.storage.title")}
       >
-        <StorageOverview
-          label={t("settings.resources.storage.systemDisk")}
-          heading={t("settings.resources.storage.systemUsed", {
-            used: formatGb(metrics.diskUsed),
-            total: formatGb(metrics.diskTotal),
-          })}
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={cache.loading || cache.clearing}
-              onClick={() => void cache.refresh({ refresh: true })}
-            >
-              {t("settings.resources.storage.refreshAction")}
-            </Button>
-          }
-          totalBytes={metrics.diskTotal}
-          segments={storageSegments}
-          footer={
-            metrics.modelsDisk
-              ? t("settings.resources.storage.modelsDiskSummary", {
-                  used: formatGb(metrics.modelsDiskUsed),
-                  total: formatGb(metrics.modelsDisk.total_gb),
-                  free: formatGb(metrics.modelsDisk.free_gb),
-                })
-              : null
-          }
-        />
+        {volumes?.length ? (
+          volumes.map((volume, index) => {
+            const parts = volumeBreakdown(volume);
+            const { totalBytes, freeBytes } = volume;
+            const label = volume.system
+              ? t("settings.resources.storage.systemDisk")
+              : volume.downloads
+                ? t("settings.resources.storage.modelsDisk")
+                : t("settings.resources.storage.volume", { number: index + 1 });
+            const target = volume.downloads || volume.transfers;
+            const pressure = diskPressure({
+              free_gb: freeBytes === null ? null : freeBytes / 1e9,
+              total_gb: totalBytes === null ? null : totalBytes / 1e9,
+            });
+            const usage =
+              parts && totalBytes !== null
+                ? t("settings.resources.storage.diskUsage", {
+                    used: formatCacheSize(totalBytes - parts.free),
+                    total: formatCacheSize(totalBytes),
+                  })
+                : t("settings.resources.storage.capacityUnavailable");
+            return (
+              <StorageOverview
+                key={label}
+                label={label}
+                heading={`${label} · ${usage}`}
+                action={index === 0 ? refreshStorage : null}
+                totalBytes={totalBytes ?? undefined}
+                segments={
+                  parts
+                    ? [
+                        {
+                          key: "models",
+                          label: t("settings.resources.storage.segmentModels"),
+                          bytes: parts.models,
+                          value: formatCacheSize(parts.models),
+                          color: STORAGE_COLORS.yellow,
+                        },
+                        {
+                          key: "caches",
+                          label: t("settings.resources.storage.segmentCaches"),
+                          bytes: parts.caches,
+                          value: formatCacheSize(parts.caches),
+                          color: STORAGE_COLORS.purple,
+                        },
+                        {
+                          key: "other",
+                          label: t("settings.resources.storage.segmentOther"),
+                          bytes: parts.other,
+                          value: formatCacheSize(parts.other),
+                          color: STORAGE_COLORS.other,
+                        },
+                        {
+                          key: "free",
+                          label: t("settings.resources.storage.segmentFree"),
+                          bytes: parts.free,
+                          value: formatCacheSize(parts.free),
+                          color: STORAGE_COLORS.free,
+                        },
+                      ]
+                    : []
+                }
+                footer={
+                  target ? (
+                    <span className="break-all">
+                      {volume.downloads ? (
+                        <span className="block">
+                          {t("settings.resources.storage.downloadTarget")} · {hfCache?.hubCache}
+                        </span>
+                      ) : null}
+                      {volume.transfers ? (
+                        <span className="block">Xet · {hfCache?.xetCache}</span>
+                      ) : null}
+                      {pressure === "low" || pressure === "critical" ? (
+                        <strong className="block break-normal text-amber-700 dark:text-amber-400">
+                          {t("settings.resources.storage.lowTarget")}
+                        </strong>
+                      ) : null}
+                    </span>
+                  ) : null
+                }
+              />
+            );
+          })
+        ) : (
+          <div className="flex items-center justify-between gap-3 py-3 text-sm">
+            <div>
+              {t("settings.resources.storage.systemUsed", {
+                used: formatGb(metrics.diskUsed),
+                total: formatGb(metrics.diskTotal),
+              })}
+              {metrics.modelsDisk ? (
+                <p>
+                  {t("settings.resources.storage.modelsDiskSummary", {
+                    used: formatGb(metrics.modelsDiskUsed),
+                    total: formatGb(metrics.modelsDisk.total_gb),
+                    free: formatGb(metrics.modelsDisk.free_gb),
+                  })}
+                </p>
+              ) : null}
+            </div>
+            {refreshStorage}
+          </div>
+        )}
         <SettingsCard>
           <SettingsCardRow
             label={t("settings.resources.storage.modelsFolder")}
@@ -1423,7 +1438,7 @@ export function ResourcesTab() {
                   {modelsFolderPath}
                 </span>
                 {cacheLocationDetail ? (
-                  <span className="truncate">{cacheLocationDetail}</span>
+                  <span className="break-words">{cacheLocationDetail}</span>
                 ) : null}
               </span>
             }

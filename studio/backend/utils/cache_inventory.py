@@ -37,7 +37,7 @@ class CacheDefinition:
     resolve: Callable[[], list[Path]]
     patterns: Optional[tuple[str, ...]] = None
     custom_purge: Optional[Callable[[], "PurgeOutcome"]] = None
-    custom_measure: Optional[Callable[[], "tuple[int, int]"]] = None
+    custom_measure: Optional[Callable[["_OccupancyLedger"], tuple[int, int]]] = None
     custom_block: Optional[Callable[[], Optional[str]]] = None
 
 
@@ -335,14 +335,14 @@ def _unsloth_compiled_dirs() -> list[Path]:
     return [directory for directory, _dedicated in _cleanable_cache_dirs()]
 
 
-def _measure_unsloth_compiled() -> tuple[int, int]:
+def _measure_unsloth_compiled(occupancy: Optional["_OccupancyLedger"] = None) -> tuple[int, int]:
     from utils.cache_cleanup import _cleanable_cache_dirs
 
     total = 0
     entries = 0
     for directory, dedicated in _cleanable_cache_dirs():
         size, count = _measure_root(
-            directory, patterns = None if dedicated else _GENERATED_MODULE_PATTERNS
+            directory, patterns = None if dedicated else _GENERATED_MODULE_PATTERNS, occupancy = occupancy
         )
         total += size
         entries += count
@@ -705,21 +705,23 @@ class LinkLedger:
 
 class _OccupancyLedger:
     def __init__(self) -> None:
-        self._seen: set[tuple] = set()
+        self.files: dict[int, dict[int | str, int]] = {}
         self.bytes = 0
         self.by_device: dict[int, int] = {}
         self.device_paths: dict[int, Path] = {}
 
     def add(self, info, path: Path | str) -> None:
         # Some network filesystems report st_ino 0: identify by path instead.
-        identity = (info.st_dev, info.st_ino) if info.st_ino else (info.st_dev, str(path))
-        if identity in self._seen:
+        files = self.files.setdefault(info.st_dev, {})
+        identity = info.st_ino or str(path)
+        if identity in files:
             return
-        self._seen.add(identity)
         size = int(info.st_size)
+        files[identity] = size
         self.bytes += size
         self.by_device[info.st_dev] = self.by_device.get(info.st_dev, 0) + size
-        self.device_paths.setdefault(info.st_dev, Path(path).parent)
+        if info.st_dev not in self.device_paths:
+            self.device_paths[info.st_dev] = Path(path).parent
 
 
 def _record_entry(
@@ -1064,12 +1066,11 @@ def describe_cache(definition: CacheDefinition) -> dict:
         if blocked_reason is not None:
             purgeable = False
     measured_paths = roots
-    system_disk_bytes = None
+    occupancy = _OccupancyLedger()
     if definition.key in {"hf_hub", "hf_datasets", "hf_xet", "hf_assets"}:
         measured_paths = _measurement_roots(definition)
         entries = 0
         clear_entries = 0
-        occupancy = _OccupancyLedger()
         clear_ledger = LinkLedger()
         clear_roots = {_safe_resolve(root) for root in measurable} if purgeable else set()
         measured_keys = {_safe_resolve(root) for root in measured_paths}
@@ -1096,14 +1097,13 @@ def describe_cache(definition: CacheDefinition) -> dict:
                 clear_entries += count
         total = occupancy.bytes
         clear_size = clear_ledger.freeable_bytes()
-        system_disk_bytes = _system_disk_occupancy(occupancy)
     else:
         if definition.custom_measure is not None:
-            total, entries = (0, 0) if blocked_reason is not None else definition.custom_measure()
+            total, entries = (0, 0) if blocked_reason is not None else definition.custom_measure(occupancy)
         else:
             total = entries = 0
             for root in measurable:
-                size, count = _measure_root(root, patterns = patterns)
+                size, count = _measure_root(root, patterns = patterns, occupancy = occupancy)
                 total += size
                 entries += count
         clear_size = total
@@ -1116,7 +1116,8 @@ def describe_cache(definition: CacheDefinition) -> dict:
         "measured_paths": [str(root) for root in measured_paths],
         "clear_size_bytes": clear_size,
         "clear_entry_count": clear_entries,
-        "system_disk_bytes": system_disk_bytes,
+        "system_disk_bytes": _system_disk_occupancy(occupancy),
+        "_occupancy": occupancy,
         "size_bytes": total,
         "entry_count": entries,
         "present": bool(roots or measured_paths),
@@ -1251,6 +1252,66 @@ def _described(
         return _walk_and_remember(definition, epoch)
 
 
+def _storage_volumes(entries: list[dict]) -> list[dict]:
+    """One row per device. A path identifies a probe location, never a volume."""
+    system = _system_disk_device()
+    paths = {system: Path(os.path.abspath(os.sep))} if system is not None else {}
+
+    def target_device(path: Path) -> Optional[int]:
+        try:
+            if path.is_dir():
+                device = path.stat().st_dev
+                paths.setdefault(device, path)
+                return device
+        except (OSError, ValueError):
+            pass
+        return None
+
+    try:
+        active = _hf_paths()
+    except Exception:  # A settings failure must not hide the other devices.
+        active = None
+    downloads = target_device(active.hub_cache) if active else None
+    transfers = target_device(active.xet_cache) if active else None
+
+    # Prefer weights when a file is shared with a transfer cache. Compare the
+    # smaller key sets, without copying a potentially huge package index.
+    models = {"hf_hub", "npu_models"}
+    volumes = {}
+    counted = {}
+    for entry in sorted(entries, key = lambda item: item["key"] not in models):
+        occupancy = entry.get("_occupancy")
+        if occupancy is None:
+            continue
+        category = "model_bytes" if entry["key"] in models else "cache_bytes"
+        for device, files in occupancy.files.items():
+            paths.setdefault(device, occupancy.device_paths[device])
+            row = volumes.setdefault(device, {"model_bytes": 0, "cache_bytes": 0})
+            previous = counted.setdefault(device, [])
+            duplicates = set()
+            for index in previous:
+                duplicates.update(files.keys() & index.keys())
+            row[category] += occupancy.by_device[device] - sum(files[key] for key in duplicates)
+            previous.append(files)
+
+    result = []
+    for device, path in paths.items():
+        try:
+            # Cached measurements can outlive a mount.
+            usage = shutil.disk_usage(path) if device == system or path.stat().st_dev == device else None
+        except (OSError, ValueError):
+            usage = None
+        result.append({
+            "system": device == system,
+            "downloads": device == downloads,
+            "transfers": device == transfers,
+            "total_bytes": usage.total if usage else None,
+            "free_bytes": usage.free if usage else None,
+            **volumes.get(device, {"model_bytes": 0, "cache_bytes": 0}),
+        })
+    return result
+
+
 def cache_inventory(*, refresh: bool = False) -> dict:
     deferred: list = []
     asked_at = time.monotonic()
@@ -1260,16 +1321,19 @@ def cache_inventory(*, refresh: bool = False) -> dict:
     ]
     for definition in deferred:
         _refresh_in_background(definition)
-    total = sum(entry["size_bytes"] for entry in entries if entry["present"])
+    volumes = _storage_volumes(entries)
+    cache_bytes = sum(row["cache_bytes"] for row in volumes)
+    total = cache_bytes + sum(row["model_bytes"] for row in volumes)
     reclaimable = sum(
         entry.get("clear_size_bytes", entry["size_bytes"])
         for entry in entries
         if entry["present"] and entry["purgeable"] and not entry["opt_in"]
     )
     return {
-        "caches": entries,
+        "volumes": volumes,
+        "caches": [{k: v for k, v in entry.items() if k != "_occupancy"} for entry in entries],
         "total_bytes": total,
-        "reclaimable_bytes": reclaimable,
+        "reclaimable_bytes": min(cache_bytes, reclaimable),
         "free_bytes": _free_bytes(),
         "total_disk_bytes": _total_disk_bytes(),
         "refreshing": bool(deferred),

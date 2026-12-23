@@ -38,6 +38,15 @@ def test_the_inventory_reports_a_size_per_cache(monkeypatch, client):
                     "blocked_reason": None,
                 }
             ],
+            "volumes": [{
+                "system": False,
+                "downloads": True,
+                "transfers": True,
+                "total_bytes": 10000,
+                "free_bytes": 5000,
+                "model_bytes": 0,
+                "cache_bytes": 2048,
+            }],
             "total_bytes": 2048,
             "reclaimable_bytes": 2048,
             "free_bytes": 100,
@@ -45,6 +54,8 @@ def test_the_inventory_reports_a_size_per_cache(monkeypatch, client):
         },
     )
     body = client.get("/api/settings/caches").json()
+    assert body["volumes"][0]["downloads"] is True
+    assert body["volumes"][0]["cache_bytes"] == 2048
     assert body["total_bytes"] == 2048
     assert body["caches"][0]["key"] == "uv"
     assert body["caches"][0]["size_bytes"] == 2048

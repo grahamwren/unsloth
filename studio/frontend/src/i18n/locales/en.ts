@@ -3759,6 +3759,11 @@ export const en = {
         title: "Storage",
         systemDisk: "System disk",
         systemUsed: "{used} used of {total} on the system disk",
+        volume: "Volume {number}",
+        downloadTarget: "Model downloads",
+        targetUnavailable: "Model download folder unavailable. Check the mount or choose another folder.",
+        capacityUnavailable: "Capacity unavailable",
+        lowTarget: "Low space. Review files on this drive under Cache files before downloading more models.",
         modelsDiskSummary: "Models folder drive: {used} used of {total}, {free} free",
         segmentModels: "Models",
         segmentCaches: "Caches",
@@ -3801,7 +3806,7 @@ export const en = {
         copyError: "Couldn't copy the path",
         caches: {
           label: "Cache files",
-          description: "{size} in caches, of which {reclaimable} can be cleared now.",
+          description: "{size} in caches across all drives, excluding models. Clear caches can free up to {reclaimable}.",
           hint: "Package downloads, compiled kernels and transfer caches that Unsloth rebuilds when it needs them. Downloaded models, projects, chats, settings and your Hugging Face token are never cleared here.",
           // Not rendered: extra settings-search terms.
           keywords:
@@ -3857,8 +3862,8 @@ export const en = {
         lowDisk: {
           title: "Disk space is running low",
           criticalTitle: "Disk space is critically low",
-          description: "{free} free of {total}. Clearing caches can free space.",
-          action: "Review caches",
+          description: "{free} free of {total}. Review the download drive and free space there.",
+          action: "Review storage",
         },
       },
       environment: {
