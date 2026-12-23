@@ -39,6 +39,13 @@ import {
   scopedVariant,
   useDownloadManagerStore,
 } from "@/features/hub";
+import { listNpuDownloads, npuDownloadLabel } from "@/features/npu/api";
+import {
+  cancelNpuDownload,
+  followNpuDownload,
+  isDecisionDownload,
+  useNpuCatalogStore,
+} from "@/features/npu/npu-catalog-store";
 import { translate, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
@@ -59,7 +66,6 @@ import type {
 import {
   type SystemOneBackend,
   decisionRuntimeLabel,
-  downloadFastFlowLM,
   type SystemOneConnection,
   type SystemOneDevice,
   type SystemOneDownloadPlan,
@@ -146,7 +152,10 @@ export function DecisionApiSection({
     patch: Parameters<typeof updateSystemOneSettings>[0];
     model: string;
   } | null>(null);
-  const [pulling, setPulling] = useState(false);
+  const progress = useNpuCatalogStore((s) => s.progress);
+  const phases = useNpuCatalogStore((s) => s.phases);
+  const reconnecting = useNpuCatalogStore((s) => s.reconnecting);
+  const pulls = Object.keys(progress).filter(isDecisionDownload);
   const [busy, setBusy] = useState(false);
   const [tryOpen, setTryOpen] = useState(false);
   const [tryModel, setTryModel] = useState<string | undefined>();
@@ -188,6 +197,16 @@ export function DecisionApiSection({
             translate("settings.apiKeys.decisionApi.loadError"),
         ),
     );
+    listNpuDownloads().then(
+      (jobs) => {
+        for (const { model, percent } of jobs) {
+          if (isDecisionDownload(model)) {
+            void followNpuDownload(model, { follow: true, percent });
+          }
+        }
+      },
+      () => undefined,
+    );
     loadSystemOneConnections().then(
       (next) => live && setConnections(next),
       () => live && setConnections([]),
@@ -226,8 +245,9 @@ export function DecisionApiSection({
   const jobState = useDownloadManagerStore((s) =>
     jobKey ? (s.jobs[jobKey]?.state ?? null) : null,
   );
-  const downloading =
-    pulling || jobState === "running" || jobState === "cancelling";
+  const pulling = !!model && pulls.includes(model);
+  const downloading = pulling || jobState === "running" || jobState === "cancelling";
+  const loadError = settings?.error;
   const downloadDone = jobState === "complete";
 
   useEffect(() => {
@@ -241,7 +261,7 @@ export function DecisionApiSection({
       live = false;
     };
     // MLX coming or going, as on a device change, changes what the runtime serves from.
-  }, [enabled, model, backend, mlxAvailable, downloadDone]);
+  }, [enabled, model, backend, mlxAvailable, downloadDone, pulling, loadError]);
 
   const modelLabel = (name: string) => {
     const connection = connections?.find((c) => c.name === name);
@@ -265,19 +285,8 @@ export function DecisionApiSection({
 
   const startDownload = async (next: SystemOneDownloadPlan) => {
     if (next.fastflowlm && !next.cached) {
-      setPulling(true);
-      try {
-        await downloadFastFlowLM(next.fastflowlm);
-        if (model === next.fastflowlm) {
-          setPlanState({ model, backend, plan: { ...next, cached: true } });
-        }
-        return true;
-      } catch (err) {
-        setError(errorMessage(err));
-        return false;
-      } finally {
-        setPulling(false);
-      }
+      setError(null);
+      return followNpuDownload(next.fastflowlm);
     }
     if (!next.repo || next.cached || next.files.length === 0) return false;
     const downloadKey = jobKeyOf(
@@ -340,7 +349,10 @@ export function DecisionApiSection({
           : patch;
       let resolvedPlan: typeof planState = null;
       if (nextEnabled && nextModel && downloadAfter) {
-        const nextPlan = await resolveSystemOneDownload(nextModel, nextBackend);
+        const nextPlan = await resolveSystemOneDownload(
+          nextModel,
+          backend === "fastflowlm" && patch.model ? undefined : nextBackend,
+        );
         if (!nextPlan.cached) {
           if (
             nextPlan.error ||
@@ -534,7 +546,8 @@ export function DecisionApiSection({
     status = connections
       ? t("settings.apiKeys.decisionApi.connectionMissing")
       : t("settings.apiKeys.decisionApi.checking");
-  } else if (settings.error) {
+  } else if (settings.error && !pulling) {
+    if (plan?.fastflowlm && !plan.cached) action = "download";
     tone = "error";
     status = settings.error;
   } else if (settings.installing) {
@@ -581,6 +594,17 @@ export function DecisionApiSection({
 
       <div>
         {errorLine}
+        {pulls.map((id) => (
+          <SettingsRow
+            key={id}
+            label={modelLabel(id)}
+            description={npuDownloadLabel(progress[id], reconnecting[id], phases[id])}
+          >
+            <Button variant="outline" size="sm" onClick={() => void cancelNpuDownload(id)}>
+              {t("common.cancel")}
+            </Button>
+          </SettingsRow>
+        ))}
         <div className="py-1">
           <SettingsRow
             label={t("settings.apiKeys.decisionApi.enable")}

@@ -128,6 +128,10 @@ function listedDownloaded(id: string): boolean {
   );
 }
 
+export function isDecisionDownload(id: string): boolean {
+  return id === "d1:2b" || id === "d1-omni:2b";
+}
+
 export function followNpuDownload(
   id: string,
   {
@@ -179,7 +183,7 @@ export function followNpuDownload(
           id,
           onProgress,
         );
-        await refreshNpuModels();
+        if (!isDecisionDownload(id)) await refreshNpuModels();
         // A followed pull can end before its stream opens; the list says how.
         if (completed || listedDownloaded(id)) return true;
         if (reconnected) fail("The download ended without finishing.");
@@ -205,7 +209,7 @@ export function followNpuDownload(
             continue;
           }
         }
-        await refreshNpuModels();
+        if (!isDecisionDownload(id)) await refreshNpuModels();
         // A cancel that lands while finishing can still leave the model registered: the list
         // shows it, but the caller asked for nothing to happen (no model switch).
         if (error instanceof NpuDownloadCancelled) return false;

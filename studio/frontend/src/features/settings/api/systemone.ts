@@ -363,19 +363,6 @@ export async function resolveSystemOneDownload(
   };
 }
 
-export async function downloadFastFlowLM(model: string): Promise<void> {
-  const params = new URLSearchParams({ model });
-  const res = await authFetch(
-    `${SETTINGS_PATH}/fastflowlm/download?${params}`,
-    {
-      method: "POST",
-    },
-  );
-  if (!res.ok) {
-    throw new Error(await readFastApiError(res, "FastFlowLM download failed"));
-  }
-}
-
 const LOAD_WAIT_MS = 10 * 60 * 1000;
 
 export class DecisionError extends Error {
