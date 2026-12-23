@@ -25,6 +25,54 @@ def test_authentication_required():
         assert client.get(HISTORY).status_code in (401, 403)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_gguf_chat_history(monkeypatch, stream, fail):
+    from unittest.mock import AsyncMock
+    from .llama_backend_double import FakeLlamaCppBackend
+
+    class Backend(FakeLlamaCppBackend):
+        model_identifier = "/private/model.gguf"
+        context_length = 4096
+
+        def generate_chat_completion(self, **kwargs):
+            with job_history.track("chat"):
+                yield "private reply"
+                if fail:
+                    raise RuntimeError("sensitive error /private/model.gguf")
+                yield {"type": "metadata", "finish_reason": "stop"}
+
+        def _maybe_recover_from_mtp_crash(self, exc):
+            pass
+
+    backend = Backend()
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference, "_maybe_auto_switch_model", AsyncMock())
+    client = client_for(ALICE)
+    client.app.include_router(inference.router, prefix = "/api/inference")
+    with client, client_for(OWNER) as owner:
+        response = client.post(
+            "/api/inference/chat/completions",
+            headers = {"X-Unsloth-Events": "1", "X-Unsloth-Chat-Model": "1"},
+            json = {
+                "stream": stream,
+                "messages": [{"role": "user", "content": "private prompt"}],
+            },
+        )
+        assert response.status_code == (500 if fail and not stream else 200)
+        if stream:
+            assert "data: [DONE]" in response.text
+            assert ('"error"' in response.text) == fail
+        if not fail:
+            assert "private reply" in response.text
+        [row] = client.get(HISTORY).json()["jobs"]
+        assert (row["kind"], row["state"]) == ("chat", "failed" if fail else "completed")
+        assert bool(row.get("reason")) == fail
+        assert "sensitive" not in repr(row) and "private" not in repr(row)
+        assert client.get(HISTORY + "?failed_only=true").json()["jobs"] == ([row] if fail else [])
+        assert owner.get(HISTORY).json()["jobs"] == []
+
+
 @pytest.mark.anyio
 async def test_retry_failure_cancellation_and_account_visibility():
     queue = Scheduler()

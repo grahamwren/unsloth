@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.requests import Request
 
-from core.inference import chat_generation_runs, llama_keepwarm
+from core.inference import chat_generation_runs, job_history, llama_keepwarm
 from core.inference.chat_generation_runs import (
     _EVENT_FLUSH_SECONDS,
     ChatGenerationSupervisor,
@@ -751,9 +751,9 @@ def _route_engine(monkeypatch, model, first, release):
 async def test_subscribers_detach_then_replay_the_same_engine_run(durable_run, monkeypatch):
     first_chunk, release = threading.Event(), threading.Event()
     _route_engine(monkeypatch, durable_run["requestPayload"]["model"], first_chunk, release)
-    task = asyncio.create_task(
-        ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))._produce("run-1")
-    )
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    supervisor.start("run-1")
+    task = supervisor._tasks["run-1"]
     if not await asyncio.to_thread(first_chunk.wait, 5):
         await task
         pytest.fail(str(runs_db.get_run("run-1", "alice")))
@@ -773,6 +773,8 @@ async def test_subscribers_detach_then_replay_the_same_engine_run(durable_run, m
         if event["type"] == "chunk"
     ]
     assert [text for text in deltas if text] == ["A", "B"]
+    [row] = await job_history.recent(False, 50)
+    assert (row["kind"], row["state"]) == ("chat", "completed")
 
 
 async def _await_chunk_payloads(run_id: str, count: int, deadline_s: float) -> list:
@@ -1099,6 +1101,8 @@ async def test_start_reserves_slot_and_lifecycle_before_worker_runs(durable_run,
     await asyncio.wait_for(supervisor._tasks["run-1"], timeout = 2)
     assert runs_db.get_run("run-1", "alice")["status"] == "cancelled"
     assert (llama_keepwarm._pending, llama_keepwarm._inflight) == (0, 0)
+    [row] = await job_history.recent(False, 50)
+    assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
 
 @pytest.mark.asyncio
@@ -1183,13 +1187,17 @@ async def test_streamed_error_outranks_cleanup_cancellation(durable_run, monkeyp
         )
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    await ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))._produce("run-1")
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    supervisor.start("run-1")
+    await supervisor._tasks["run-1"]
     run = runs_db.get_run("run-1", "alice")
     assert run["status"] == "failed"
     assert run["error"] == "Out of memory"
     assert run["finishReason"] != "cancelled"
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["incomplete"] != {"reason": "cancelled"}
+    [row] = await job_history.recent(False, 50)
+    assert (row["kind"], row["state"]) == ("chat", "failed")
 
 
 @pytest.mark.asyncio

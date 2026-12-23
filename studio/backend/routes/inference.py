@@ -5,7 +5,7 @@
 Inference API routes for model loading and text generation.
 """
 
-from core.inference import job_history
+from core.inference import chat_job_history, job_history
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import copy
 import math
@@ -6005,6 +6005,8 @@ class _TrackedCancel:
         self._routed = routed_slot.get()
         if self._active is not None:
             self._active.__enter__()
+            if self._active.kind == "chat" and not self._active.external:
+                chat_job_history.registered(self.event)
             self._slot = routed_slot.get()
             if self._slot is not None:
                 with model_slots.lock:
@@ -26865,6 +26867,7 @@ async def _decode_request_images(
 
 
 @router.post("/generate/stream")
+@chat_job_history.track
 async def generate_stream(
     request: GenerateRequest,
     fastapi_request: Request,
@@ -37067,6 +37070,7 @@ async def _proxy_to_external_provider(
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
+            chat_job_history.proxy_teardown(cancel_event)
             cancel_event.set()
             if disconnect_task is not None:
                 # cancel_event ends the loop if is_disconnected() swallows cancellation (#7617).
@@ -38803,6 +38807,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
     return 131072
 
 
+@chat_job_history.track
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -38814,6 +38819,11 @@ async def produce_openai_chat_completions(
     """GGUF models route to llama-server, others to the transformers backend; stream defaults to false."""
     from core.chat_memory import apply_to_request
 
+    # A native turn is already live during preflight, before the generation tracker takes over.
+    if payload.expected_native_load_id is not None:
+        pinned = getattr(request.state, "generation_cancel_event", None)
+        if pinned is not None:
+            chat_job_history.registered(pinned)
     request = _DisconnectPolicyRequest(
         request,
         cancel_on_disconnect = cancel_on_disconnect,
@@ -50187,6 +50197,7 @@ async def _sse_data_lines(chunks):
             await chunks.aclose()
 
 
+@chat_job_history.track
 async def _responses_stream(
     payload: ResponsesRequest,
     messages: list[ChatMessage],

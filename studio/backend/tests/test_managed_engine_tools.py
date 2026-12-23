@@ -434,6 +434,8 @@ def test_headerless_tool_stream_synthesizes_stop_only_on_success(
         [error] if error is not None else []
     )
     assert finishes == (["stop"] if error in (None, "") else [])
+    [row] = asyncio.run(api.job_history.recent(False, 50))
+    assert row["state"] == ("completed" if error in (None, "") else "failed")
 
 
 def test_run_automatically_streams_arm_the_no_sandbox_gate(native, monkeypatch):

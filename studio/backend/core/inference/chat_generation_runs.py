@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Iterator
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
+from core.inference import job_history
 from core.inference.llama_keepwarm import InferenceActivityReservation
 from core.inference.sse import SSEDecoder
 from core.training.account_jobs import sweepable_job_accounts
@@ -520,6 +521,9 @@ class ChatGenerationSupervisor:
             external = external,
         )
         registration.__enter__()
+        # The worker owns the result, including stops before model admission and
+        # failures committing the last batch after the model has sent [DONE].
+        cancel_event.chat_attempt = None if external else job_history.ChatAttempt()
         self._cancel_events[run_id] = cancel_event
         self._activities[run_id] = activity
         self._active_registrations[run_id] = registration
@@ -559,7 +563,11 @@ class ChatGenerationSupervisor:
 
     def _cleanup_registration(self, run_id: str) -> None:
         self._detached_media.pop(run_id, None)
-        self._cancel_events.pop(run_id, None)
+        event = self._cancel_events.pop(run_id, None)
+        attempt = getattr(event, "chat_attempt", None)
+        if attempt is not None and not attempt.finished:
+            # No terminal commit (e.g. the task never started or lost its worker token).
+            attempt.finish(asyncio.CancelledError() if event.is_set() else "interrupted")
         activity = self._activities.pop(run_id, None)
         if activity is not None:
             activity.finish()
@@ -687,6 +695,14 @@ class ChatGenerationSupervisor:
         saw_done = False
         # Read as each chunk lands, before the next pull resumes the stream: the provider proxy sets the shared event in its own teardown.
         stopped = False
+
+        def finish_run(run_id, **kwargs):
+            result = db.finish_run(run_id, **kwargs)
+            attempt = getattr(cancel_event, "chat_attempt", None)
+            if attempt is not None and result is not None:
+                # The transaction resolves late stops and already settled runs.
+                attempt.settled(result["status"])
+
         worker_token: str | None = None
         next_raw_task: asyncio.Task | None = None
         background_scope: dict[str, Any] | None = None
@@ -724,7 +740,7 @@ class ChatGenerationSupervisor:
             if cancel_event.is_set():
                 shutting_down = run_id in self._shutdown_runs
                 await asyncio.to_thread(
-                    db.finish_run,
+                    finish_run,
                     run_id,
                     worker_token = worker_token,
                     status = "failed" if shutting_down else "cancelled",
@@ -738,7 +754,7 @@ class ChatGenerationSupervisor:
                 if cancel_event.is_set():
                     shutting_down = run_id in self._shutdown_runs
                     await asyncio.to_thread(
-                        db.finish_run,
+                        finish_run,
                         run_id,
                         worker_token = worker_token,
                         status = "failed" if shutting_down else "cancelled",
@@ -754,7 +770,7 @@ class ChatGenerationSupervisor:
                 run, owner, worker_token = worker_run
                 if run["status"] != "running" or run["cancelRequested"]:
                     await asyncio.to_thread(
-                        db.finish_run,
+                        finish_run,
                         run_id,
                         worker_token = worker_token,
                         status = "cancelled",
@@ -893,7 +909,7 @@ class ChatGenerationSupervisor:
             else:
                 status = "completed"
             await asyncio.to_thread(
-                db.finish_run,
+                finish_run,
                 run_id,
                 worker_token = worker_token,
                 status = status,
@@ -909,7 +925,7 @@ class ChatGenerationSupervisor:
                 shutting_down = run_id in self._shutdown_runs
                 cancelled = cancel_event.is_set() and not shutting_down
                 await asyncio.to_thread(
-                    db.finish_run,
+                    finish_run,
                     run_id,
                     worker_token = worker_token,
                     status = "cancelled" if cancelled else "failed",
@@ -925,7 +941,7 @@ class ChatGenerationSupervisor:
                 shutting_down = run_id in self._shutdown_runs
                 cancelled = cancel_event.is_set() and not shutting_down
                 await asyncio.to_thread(
-                    db.finish_run,
+                    finish_run,
                     run_id,
                     worker_token = worker_token,
                     status = "cancelled" if cancelled else "failed",

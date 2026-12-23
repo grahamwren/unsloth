@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
@@ -31,6 +32,7 @@ from models.inference import (
 from core.inference.anthropic_compat import (
     anthropic_tool_choice_to_openai,
 )
+from core.inference import job_history
 from core.inference.api_monitor import ApiMonitor
 from core.inference.llama_admission import (
     ADMISSION_KEEPALIVE_INTERVAL_ENV,
@@ -5339,8 +5341,11 @@ class TestGgufVisionToolRouting:
             assert monitor.active_count() == 0
 
         asyncio.run(_run())
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
-    def test_standard_gguf_stream_close_after_first_chunk_cleans_tracker(self, monkeypatch):
+    @pytest.mark.parametrize("disconnect", ["before_body", "waiting", "close"])
+    def test_standard_gguf_stream_disconnect_cleans_tracker(self, monkeypatch, disconnect):
         import routes.inference as inf_mod
         async def _run():
             cancel_id = "standard-stream-close-cleanup"
@@ -5371,22 +5376,40 @@ class TestGgufVisionToolRouting:
                 stream = True,
                 cancel_id = cancel_id,
             )
+            queue = get_llama_admission_queue(backend.base_url)
+            blocker = None
+            if disconnect == "waiting":
+                blocker = queue.reserve(capacity = 1, config = LlamaAdmissionConfig()).lease_nowait()
+            request = self._Request()
             response = await openai_chat_completions(
                 payload,
-                request = self._Request(),
+                request = request,
                 current_subject = "test",
             )
             iterator = response.body_iterator
             assert cancel_id in inf_mod._CANCEL_REGISTRY
-            await asyncio.wait_for(iterator.__anext__(), timeout = 0.2)
-            aclose = getattr(iterator, "aclose", None)
-            assert aclose is not None
-            await aclose()
+            assert await job_history.recent(False, 50) == []
+            if disconnect == "before_body":
+                await iterator.aclose()
+                await response._unstarted_cleanup()
+            elif disconnect == "waiting":
+                try:
+                    assert await asyncio.wait_for(iterator.__anext__(), 1) == ": admission-wait\n\n"
+                    request.is_disconnected = AsyncMock(return_value = True)
+                    with pytest.raises(StopAsyncIteration):
+                        await asyncio.wait_for(iterator.__anext__(), 1)
+                finally:
+                    blocker.release()
+            else:
+                await asyncio.wait_for(iterator.__anext__(), timeout = 0.2)
+                await iterator.aclose()
 
             assert cancel_id not in inf_mod._CANCEL_REGISTRY
             assert get_llama_admission_queue("http://llama.standard.test").snapshot().active == 0
 
         asyncio.run(_run())
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
     def test_standard_gguf_stream_task_cancel_after_first_chunk_finalizes_monitor(
         self, monkeypatch
@@ -6267,6 +6290,8 @@ class TestGgufVisionToolRouting:
             assert snapshot.queued == 0
 
         asyncio.run(_run())
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "failed")
 
     def test_standard_gguf_non_streaming_cancel_id_stops_queued_request_before_generation(
         self, monkeypatch
@@ -6337,6 +6362,8 @@ class TestGgufVisionToolRouting:
             assert monitor.active_count() == 0
 
         asyncio.run(_run())
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
     def test_standard_gguf_non_streaming_admission_task_cancel_cleans_tracker_and_slot(
         self, monkeypatch
@@ -6558,6 +6585,9 @@ class TestGgufVisionToolRouting:
         assert entry["tok_per_sec"] is None
         assert entry["decode_ms"] is None
 
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "completed")
+
     def test_disabled_monitor_does_not_install_gguf_perf_callback(self, monkeypatch):
         import routes.inference as inf_mod
 
@@ -6719,6 +6749,8 @@ class TestGgufVisionToolRouting:
         assert entry["status"] == "cancelled"
         assert monitor.active_count() == 0
         assert get_llama_admission_queue("http://llama.disconnect.test").snapshot().active == 0
+        [row] = self._drive(job_history.recent(False, 50))
+        assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
     def _drive_standard_gguf(
         self,
@@ -9914,6 +9946,9 @@ class TestApiMonitorProviderAndCompletionStreams:
             assert entry["status"] == "cancelled"
             assert monitor.active_count() == 0
 
+            [row] = await job_history.recent(False, 50)
+            assert (row["kind"], row["state"]) == ("chat", "cancelled")
+
         asyncio.run(_run())
 
     def test_passthrough_non_streaming_disconnect_closes_blocked_upstream_post(self, monkeypatch):
@@ -10459,30 +10494,14 @@ class TestApiMonitorSafetensorsUsage:
                     raise AssertionError("plain safetensors path should not be used")
 
                 def generate_chat_completion_with_tools(self, **_kwargs):
-                    yield {"type": "content", "text": "unused"}
+                    raise asyncio.CancelledError()
 
                 def reset_generation_state(self, caller_cancel_event = None):
                     nonlocal reset_called
                     reset_called = True
 
-            async def fake_to_thread(
-                func = None,
-                *_args,
-                **_kwargs,
-            ):
-                if getattr(func, "__name__", "") == "resolve_local_gguf":
-                    return None
-                if func in (
-                    inf_mod.get_inference_backend,
-                    inf_mod._loaded_satisfies,
-                    inf_mod._trained_run_dir,
-                ):
-                    return func(*_args, **_kwargs)
-                raise asyncio.CancelledError()
-
             monitor = ApiMonitor(max_entries = 3)
             monkeypatch.setattr(inf_mod, "api_monitor", monitor)
-            monkeypatch.setattr(inf_mod.asyncio, "to_thread", fake_to_thread)
             monkeypatch.setattr(
                 inf_mod,
                 "get_llama_cpp_backend",
@@ -10517,6 +10536,8 @@ class TestApiMonitorSafetensorsUsage:
             [entry] = monitor.snapshot()
             assert entry["status"] == "cancelled"
             assert monitor.active_count() == 0
+            [row] = await job_history.recent(False, 50)
+            assert (row["kind"], row["state"]) == ("chat", "cancelled")
             assert reset_called is True
 
         asyncio.run(_run())
@@ -11026,6 +11047,9 @@ class TestResponsesChatTemplateKwargs:
             [entry] = monitor.snapshot()
             assert entry["status"] == "cancelled"
             assert monitor.active_count() == 0
+
+            [row] = await job_history.recent(False, 50)
+            assert (row["kind"], row["state"]) == ("chat", "cancelled")
 
         asyncio.run(_run())
 

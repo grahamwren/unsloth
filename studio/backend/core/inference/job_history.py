@@ -25,6 +25,7 @@ _KEEP = 250  # Per account, separately for failures and other outcomes.
 _writer = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "schedule-history")
 # Reserve capacity for failures even during bursts of successful work.
 _slots = {"failed": threading.BoundedSemaphore(128), "other": threading.BoundedSemaphore(128)}
+current_chat = ContextVar("schedule_chat", default = None)
 _active = ContextVar("schedule_history", default = None)
 _logger = logging.getLogger(__name__)
 _KINDS = {
@@ -210,6 +211,17 @@ class _Attempt:
             _logger.debug("Could not enqueue schedule history")
 
 
+class ChatAttempt(_Attempt):
+    def __init__(self, account = None):
+        super().__init__("chat", None, account = account)
+
+    def settled(self, status):
+        if status == "cancelled":
+            self.finish(asyncio.CancelledError())
+        else:
+            self.finish(None if status == "completed" else "failed")
+
+
 class VideoAttempt(_Attempt):
     """One clip, shared by queue admission, rendering and the optional encoding tail."""
 
@@ -237,6 +249,11 @@ def image_finished(job):
 
 @contextmanager
 def track(kind, model = None, *, account = None):
+    # A live chat owns any nested chat leases, but a model load is a separate job.
+    chat = current_chat.get()
+    if kind == "chat" and chat is not None and chat.owns_lease(account or current_account().account_id):
+        yield None
+        return
     parent = _active.get()
     if parent is not None and not parent.finished:
         yield None
