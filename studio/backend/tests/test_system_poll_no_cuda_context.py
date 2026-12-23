@@ -1301,13 +1301,20 @@ def test_windows_rocm_shared_pool_requires_a_complete_record_matching(monkeypatc
     assert hw._windows_rocm_shared_pool_host_gb_by_index(devices) == {}
 
 
+@pytest.fixture
+def combined_hip_heap(monkeypatch, tmp_path):
+    """The 100 GiB HIP heap includes 8 GiB VRAM and 92 GiB GTT."""
+    (tmp_path / "mem_info_gtt_total").write_text(str(_APU_GTT_TOTAL - _APU_CARVE_OUT))
+    monkeypatch.setattr(hw, "_rocm_linux_amdgpu_cards", lambda: [("0000:03:00.0", 0, str(tmp_path))])
+
+
 @pytest.mark.parametrize(
     ("torch_total", "sysfs_total", "expected_shared"),
     [(_APU_GTT_TOTAL, _APU_CARVE_OUT, True), (_APU_CARVE_OUT, _APU_CARVE_OUT, False)],
 )
 @pytest.mark.parametrize(("hip_mask", "cuda_mask"), [(None, None), ("0", None), ("0", "0")])
 def test_linux_rocm_apu_uses_sysfs_to_confirm_equal_total_scope(
-    monkeypatch, torch_total, sysfs_total, expected_shared, hip_mask, cuda_mask
+    monkeypatch, combined_hip_heap, torch_total, sysfs_total, expected_shared, hip_mask, cuda_mask
 ):
     mod = _apu_mod(gtt_total = torch_total, carve_out = torch_total)
     for var in (
@@ -1352,7 +1359,9 @@ def test_linux_rocm_shared_pool_declines_ambiguous_masks(monkeypatch, ambiguous_
     monkeypatch.setattr(
         hw, "_rocm_linux_sysfs_vram_by_pci_gb", lambda: {"0000:03:00.0": (1.0, 8.0)}
     )
-    devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 100.0, "_rocm_hip_total_gb": 100.0, "_rocm_known_unified": True}
+    ]
 
     assert hw._rocm_linux_shared_pool_host_gb_by_index(devices) == {}
 
@@ -1376,12 +1385,14 @@ def test_linux_rocm_shared_pool_declines_a_compacted_numeric_mask(monkeypatch):
             "0000:04:00.0": (1.0, 16.0),
         },
     )
-    devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 100.0, "_rocm_hip_total_gb": 100.0, "_rocm_known_unified": True}
+    ]
 
     assert hw._rocm_linux_shared_pool_host_gb_by_index(devices) == {}
 
 
-def test_linux_rocm_shared_pool_maps_lone_uuid_mask(monkeypatch):
+def test_linux_rocm_shared_pool_maps_lone_uuid_mask(monkeypatch, combined_hip_heap):
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -1393,7 +1404,9 @@ def test_linux_rocm_shared_pool_maps_lone_uuid_mask(monkeypatch):
         "_rocm_linux_sysfs_vram_by_pci_gb",
         lambda: {"0000:03:00.0": (1.0, 8.0)},
     )
-    devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 100.0, "_rocm_hip_total_gb": 100.0, "_rocm_known_unified": True}
+    ]
 
     assert hw._rocm_linux_shared_pool_host_gb_by_index(devices) == {0: 92.0}
 
@@ -1844,7 +1857,9 @@ def test_an_unreadable_sysfs_total_still_leaves_the_split_unknown(monkeypatch):
     """With no DRM sysfs (WSL and the like), answer None: a zero would be an unmeasured claim."""
     # The sysfs reader returns {} off Linux, so pin the platform to test the logic itself.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
-    devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 100.0, "_rocm_hip_total_gb": 100.0, "_rocm_known_unified": True}
+    ]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})
     monkeypatch.setattr(
         hw, "_rocm_linux_sysfs_vram_by_pci_gb", lambda: {"0000:03:00.0": (0.0, 0.0)}
@@ -1852,12 +1867,14 @@ def test_an_unreadable_sysfs_total_still_leaves_the_split_unknown(monkeypatch):
     assert hw._rocm_linux_shared_pool_host_gb_by_index(devices) == {}
 
 
-def test_a_real_gtt_backed_excess_is_still_reported_as_host_backed(monkeypatch):
+def test_a_real_gtt_backed_excess_is_still_reported_as_host_backed(monkeypatch, combined_hip_heap):
     """The case #9314 and #11366 exist for must not regress: a torch total well
     above the sysfs heap is a genuine host-backed window and keeps its figure."""
     # See above: pin Linux so the platform gate does not answer.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
-    devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 100.0, "_rocm_hip_total_gb": 100.0, "_rocm_known_unified": True}
+    ]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})
     monkeypatch.setattr(
         hw, "_rocm_linux_sysfs_vram_by_pci_gb", lambda: {"0000:03:00.0": (1.0, 8.0)}
@@ -1880,7 +1897,9 @@ def test_a_discrete_rocm_card_is_never_given_a_host_backed_figure(monkeypatch):
 def test_a_partitioned_device_keeps_its_split_unknown(monkeypatch):
     """A partitioned device keeps its split unknown; sysfs showing the whole card is a scope change."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
-    devices = [{"index": 0, "total_gb": 24.0, "_rocm_known_unified": True}]
+    devices = [
+        {"index": 0, "total_gb": 24.0, "_rocm_hip_total_gb": 24.0, "_rocm_known_unified": True}
+    ]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})
     # sysfs reports the whole 192 GiB card, torch reports a 24 GiB partition.
     monkeypatch.setattr(
@@ -1893,7 +1912,13 @@ def test_a_partitioned_device_keeps_its_split_unknown(monkeypatch):
     "vram, gtt, hip, host_backed",
     [
         (96 * 1024**3, 16_704_925_696, 96, 0),
-        (512 * 1024**2, 100 * 1024**3, 100, 100),
+        (536_870_912, 120_259_084_288, 117_440_512 / 1024**2, 112),
+        (536_870_912, None, 112, None),
+        (32 * 1024**3, 48 * 1024**3, 32, 0),
+        (32 * 1024**3, 48 * 1024**3, 48, 48),
+        (32 * 1024**3, 48 * 1024**3, 64, None),
+        (32 * 1024**3, 48 * 1024**3, None, None),
+        (32 * 1024**3, 32 * 1024**3, 32, 0),
         (32 * 1024**3, 32 * 1024**3, 64, 32),
     ],
 )
@@ -1903,8 +1928,11 @@ def test_linux_8060s_inventory_reports_only_the_active_heap(
     """A GTT-backed HIP total does not include the firmware reservation."""
     pci = "0000:03:00.0"
     for name, value in (("vram_total", vram), ("vram_used", vram // 4), ("gtt_total", gtt)):
-        (tmp_path / f"mem_info_{name}").write_text(str(value))
-    mod = _apu_mod(gtt_total = hip * 1024**3, carve_out = vram)
+        if value is not None:
+            (tmp_path / f"mem_info_{name}").write_text(str(value))
+    mod = _apu_mod(gtt_total = int(hip * 1024**3) if hip else 0, carve_out = vram)
+    if hip is None:
+        mod.mem_get_info = lambda _ordinal: (_ for _ in ()).throw(RuntimeError("HIP unavailable"))
     monkeypatch.setattr(hw, "IS_ROCM", True)
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
@@ -1915,9 +1943,10 @@ def test_linux_8060s_inventory_reports_only_the_active_heap(
     monkeypatch.setattr(hw, "_rocm_visibility_mask_active", lambda: False)
 
     device = hw.get_backend_visible_gpu_info()["devices"][0]
-    assert device["memory_total_gb"] == hip
+    assert device["memory_total_gb"] == (hip or vram / 1024**3)
     assert device["shared_memory_host_backed_gb"] == host_backed
-    assert device["shared_memory"] is (host_backed > 0)
+    if host_backed is not None:
+        assert device["shared_memory"] is (host_backed > 0)
 
 
 def test_linux_hip_totals_alone_do_not_prove_independent_vram(monkeypatch):

@@ -26870,7 +26870,9 @@ class LlamaCppBackend:
                         # Host RAM excludes the BIOS carve-out, which HIP allocates from first.
                         carve_out_mib = (
                             LlamaCppBackend._windows_apu_carve_out_free_mib()
-                            or LlamaCppBackend._linux_apu_carve_out_free_mib()
+                            or LlamaCppBackend._linux_apu_carve_out_free_mib(
+                                hip_total_bytes = total_bytes
+                            )
                         )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
                     shared_cap_mib = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
@@ -27499,10 +27501,11 @@ class LlamaCppBackend:
         )
 
     @staticmethod
-    def _linux_apu_carve_out_free_mib(root: str = "/sys/class/drm") -> Optional[int]:
-        """Unused BIOS carve-out MiB of the host's only AMD GPU (amdgpu sysfs total less used); None off
-        bare-metal Linux, under managed memory, with more than one AMD card (no HIP-to-DRM join), or
-        when unreadable."""
+    def _linux_apu_carve_out_free_mib(
+        root: str = "/sys/class/drm", *, hip_total_bytes: Optional[int] = None
+    ) -> Optional[int]:
+        """Free firmware VRAM reachable through the sole AMD card's HIP heap.
+        A GTT-only heap gets zero. Unknown placement or telemetry gets no credit."""
         if not sys.platform.startswith("linux") or _is_wsl():
             return None
         if LlamaCppBackend._managed_allocation_requested():
@@ -27525,20 +27528,34 @@ class LlamaCppBackend:
                     used = int(fh.read().strip())
                 if total <= 0 or used < 0:
                     return None
-                # On RDNA 3.5 amdgpu backs allocations with system RAM when GTT
-                # is larger. Its mapping limit is never extra memory beside RAM.
+                gtt = 0
                 try:
                     with open(os.path.join(device, "mem_info_gtt_total"), encoding = "utf-8") as fh:
-                        if int(fh.read().strip()) > total:
-                            total = 0
-                except FileNotFoundError:
+                        gtt = int(fh.read().strip())
+                except (OSError, ValueError):
                     pass
-                cards.append(max(0, total - used))
+                cards.append((total, used, gtt))
         except (OSError, ValueError):
             return None
         if len(cards) != 1:
             return None
-        return cards[0] // (1024 * 1024)
+        if hip_total_bytes is None:
+            # Integrated rows intentionally publish total=0. Re-read only for
+            # the sole visible ROCm ordinal, never substitute the props size.
+            try:
+                torch = sys.modules.get("torch")
+                if not LlamaCppBackend._torch_is_rocm(torch) or torch.cuda.device_count() != 1:
+                    return None
+                hip_total_bytes = int(torch.cuda.mem_get_info(0)[1])
+            except Exception:
+                return None
+        from utils.hardware.hardware import rocm_linux_memory_heap
+
+        total, used, gtt = cards[0]
+        pool = rocm_linux_memory_heap(hip_total_bytes, total, gtt, allow_combined = True)
+        if pool is None:
+            return None
+        return 0 if pool == "gtt" else max(0, total - used) // (1024 * 1024)
 
     @staticmethod
     def _total_system_memory_mib() -> Optional[int]:

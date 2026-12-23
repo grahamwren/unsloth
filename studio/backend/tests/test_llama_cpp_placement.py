@@ -3236,7 +3236,7 @@ def test_linux_apu_notice_uses_free_vram_without_changing_paging(
     if managed:
         monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
     monkeypatch.setattr(
-        LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda: free_mib)
+        LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda **kw: free_mib)
     )
     backend._get_gpu_memory = lambda *a, **kw: [(0, 51_783 - 1024, 0)]
     backend._get_gpu_free_memory = lambda *a, **kw: [(0, 51_783 - 1024)]

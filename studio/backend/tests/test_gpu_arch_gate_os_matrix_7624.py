@@ -1678,7 +1678,7 @@ class TestArchCrashRetryOntoAnApu:
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10 * 1024)
         )
         monkeypatch.setattr(
-            LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda: free_mib)
+            LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda **kw: free_mib)
         )
         torch = _fake_torch([
             _device("gfx1030", free_mib = 40000, total_bytes = 48 * GIB),

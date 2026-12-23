@@ -3391,6 +3391,7 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
             known_unified = _rocm_props_are_positively_unified(props)
             shared_memory = known_unified and platform.system() == "Windows"
             shared_memory_host_backed_bytes = None
+            driver_total_bytes = None
             try:
                 if _rocm_props_total_is_carve_out(props) and hasattr(mod, "mem_get_info"):
                     # Only a WIDER total, as in _rocm_windows_per_device_vram: the classifier fails open, so a discrete card reaches here too and a total below props.total_memory would hide models this device can hold.
@@ -3426,6 +3427,11 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
                         else None
                     ),
                     "_rocm_known_unified": known_unified,
+                    # props.total_memory may only describe the framebuffer. Never
+                    # substitute it for a failed hipMemGetInfo when matching heaps.
+                    "_rocm_hip_total_gb": (
+                        round(driver_total_bytes / (1024**3), 2) if driver_total_bytes else None
+                    ),
                     "_rocm_gfx": rocm_gfx,
                     "_cuda_integrated": _cuda_props_are_integrated(props, backend),
                 }
@@ -4392,6 +4398,23 @@ def _rocm_linux_sysfs_vram_by_pci_gb() -> dict[str, tuple[float, float]]:
         return {}
 
 
+def rocm_linux_memory_heap(
+    hip: float, vram: float, gtt: float, *, allow_combined: bool = False
+) -> Optional[str]:
+    """Closest measured amdgpu heap to the HIP total, in matching units. VRAM wins ties."""
+    if hip <= 0:
+        return None
+    pools = {"vram": vram, "gtt": gtt}
+    if allow_combined:
+        # A wider HIP total alone cannot distinguish GTT from VRAM plus GTT.
+        if vram <= 0 or (gtt <= 0 and hip > vram):
+            return None
+        if gtt > 0:
+            pools["combined"] = vram + gtt
+    pool = min(pools, key = lambda p: abs(pools[p] - hip))
+    return pool if pools[pool] > 0 and abs(pools[pool] - hip) <= 0.1 * hip else None
+
+
 def rocm_linux_kernel_free_mib(
     device: Any = None,
     *,
@@ -4419,9 +4442,8 @@ def rocm_linux_kernel_free_mib(
 
             pools = ["vram"] + (["gtt"] if _rocm_props_unified_status(props) is True else [])
             totals = {p: _sysfs_int(Path(dev_dir, f"mem_info_{p}_total")) or 0 for p in pools}
-            # min keeps the first of equal gaps: VRAM wins a size tie, as in the driver.
-            pool = min(pools, key = lambda p: abs(totals[p] - torch_total))
-            if not totals[pool] or abs(totals[pool] - torch_total) > 0.1 * torch_total:
+            pool = rocm_linux_memory_heap(torch_total, totals["vram"], totals.get("gtt", 0))
+            if pool is None:
                 return None
             if pool == "vram":
                 used = _sysfs_int(Path(dev_dir, "mem_info_vram_used"))
@@ -5841,26 +5863,22 @@ def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> D
         if entry is None:
             continue
         bdf, _used, sysfs_total = entry
-        torch_total = dev.get("total_gb") or 0.0
-        if sysfs_total <= 0:
-            # sysfs unreadable (e.g. WSL): the split is unknown.
-            continue
-        excess = torch_total - sysfs_total
-        # Torch not exceeding sysfs is a measured zero; sysfs above torch by over 10 percent is a partition scope change, left unknown. The band is not rounding.
-        if -excess > 0.1 * torch_total:
-            continue
-        # On Strix Halo, amdgpu uses GTT for allocations when it exceeds VRAM.
-        # A HIP total matching that heap is entirely inside MemTotal, even if
-        # the firmware also reserved a small framebuffer for the display.
+        hip = dev.get("_rocm_hip_total_gb")
+        if not hip or hip != dev.get("total_gb"):
+            continue  # props fallback or a different scope, not a measured HIP heap
+        gtt = 0
         if bdf in paths:
             try:
                 gtt = int(Path(paths[bdf], "mem_info_gtt_total").read_text()) / 1024**3
             except (OSError, ValueError):
-                gtt = 0
-            if gtt > sysfs_total and abs(gtt - torch_total) < abs(gtt - excess):
-                shared[index] = torch_total
-                continue
-        shared[index] = round(excess, 2) if excess > 0.1 * torch_total else 0.0
+                pass
+        pool = rocm_linux_memory_heap(hip, sysfs_total, gtt, allow_combined = True)
+        if pool == "vram":
+            shared[index] = 0.0
+        elif pool == "gtt":
+            shared[index] = hip
+        elif pool == "combined":
+            shared[index] = round(hip - sysfs_total, 2)
     return shared
 
 
