@@ -609,3 +609,26 @@ def test_a_lazily_read_table_is_told_apart_from_the_weights_on_the_cpu():
     # --lazy-mode off loads the table into RAM and logs no such line.
     resident = [line for line in lines if "lazy read" not in line]
     assert parse_weight_placement(resident)["disk_table_mib"] == 0.0
+
+
+def test_qwen4_progress_excludes_only_the_main_models_observed_lazy_table(tmp_path, monkeypatch):
+    mib = 1024**2
+    inst = _fake_load(tmp_path, 1)
+    with open(inst._gguf_path, "ab") as f:
+        f.truncate(76522 * mib)
+    monkeypatch.setattr(LlamaCppBackend, "_read_rss_bytes", staticmethod(lambda pid: None))
+    monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: 10000 * mib))
+    inst._stdout_lines = []
+    assert inst.load_progress()["bytes_total"] == 76522 * mib
+    inst._process.stdout = [
+        "tensor per_layer_token_embd.weight (size = 39063 MiB) lazy read enabled",
+        "load_tensors: offloaded 42/42 layers to GPU",
+        "load_tensors: CUDA0 model buffer size = 36488.00 MiB",
+        "load_tensors: CPU_Mapped model buffer size = 40033.40 MiB",
+        "tensor per_layer_token_embd.weight (size = 100 MiB) lazy read enabled",
+    ]
+    inst._drain_stdout()
+    progress = inst.load_progress()
+    assert progress["bytes_total"] == 37459 * mib
+    assert progress["disk_table_bytes"] == 39063 * mib
+    assert progress["fraction"] == round(10000 / 37459, 4)

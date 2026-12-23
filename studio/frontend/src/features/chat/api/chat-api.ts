@@ -783,6 +783,7 @@ export interface LoadProgressResponse {
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
+  disk_table_bytes?: number;
   fraction: number;
   file?: string | null;
   /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */

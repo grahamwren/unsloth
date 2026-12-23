@@ -3577,7 +3577,9 @@ export function useChatModelRuntime() {
             const pct = Math.min(99, Math.round(prog.fraction * 100));
             const est = estimate(mmapSamples, prog.bytes_loaded, prog.bytes_total);
             // Bytes the server has read or paged in, not bytes resident in RAM: weights headed for VRAM pass through.
-            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB loaded`;
+            const tableGb = (prog.disk_table_bytes ?? 0) / 1e9;
+            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB loaded` +
+              (tableGb > 0 ? ` • ${tableGb.toFixed(1)} GB lookup table read on demand` : "");
             const label = est.stable
               ? `${base} • ${formatRate(est.rate)}${
                   formatEta(est.eta) !== "--" ? ` • ${formatEta(est.eta)} left` : ""

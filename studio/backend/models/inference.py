@@ -2603,12 +2603,15 @@ class LoadProgressResponse(BaseModel):
     bytes_loaded: int = Field(
         0,
         description = (
-            "Bytes of the model already resident in the llama-server process (VmRSS on Linux)."
+            "Estimated bytes read or paged in during loading, or downloaded during a download."
         ),
     )
     bytes_total: int = Field(
         0,
-        description = "Total bytes across all GGUF shards for the active model.",
+        description = "Estimated bytes to load, excluding confirmed lazy tables, or bytes to download.",
+    )
+    disk_table_bytes: int = Field(
+        0, description = "Lookup table bytes read on demand outside the weight transfer.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
     file: Optional[str] = Field(

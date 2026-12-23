@@ -19030,6 +19030,12 @@ class LlamaCppBackend:
 
         gguf_path = self._gguf_path
         bytes_total = self._gguf_read_bytes(gguf_path, lenient = True) if gguf_path else 0
+        # The child confirms lazy reads before the weight transfer. A retry can
+        # choose a different mode, so never inherit the previous process's table.
+        owner, streamed = getattr(self, "_loading_disk_table", (None, 0))
+        if owner is not proc or not 0 < streamed < bytes_total:
+            streamed = 0
+        bytes_total -= streamed
         launched = getattr(self, "_process_env", None)
         bytes_total += _extra_weight_file_bytes(
             getattr(proc, "args", None),
@@ -19071,6 +19077,7 @@ class LlamaCppBackend:
             "bytes_loaded": bytes_loaded,
             "bytes_total": bytes_total,
             "fraction": round(fraction, 4),
+            **({"disk_table_bytes": streamed} if streamed else {}),
         }
 
     @property
@@ -34196,6 +34203,12 @@ class LlamaCppBackend:
                         head = _STDOUT_HEAD_MAX if startup_len is None else startup_len
                         head = min(head, _STDOUT_HEAD_MAX, len(lines))
                         del lines[head : len(lines) - _STDOUT_TAIL_KEEP]
+                    if startup_len is None and "lazy read enabled" in line:
+                        # Only the main model. A drafter announces its tables after
+                        # the first allocated model buffer block.
+                        lazy = _LAZY_TENSOR_RE.search(line)
+                        if lazy and not parse_weight_placement(lines):
+                            self._loading_disk_table = (proc, int(lazy.group("mib")) * 1024**2)
                     if not weights_seen and startup_len is None:
                         weights_seen = self._note_load_stage(stage_pid, line)
                     # Only readiness lines wake the probe; waking per tensor-load line spins startup.
