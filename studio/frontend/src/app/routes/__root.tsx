@@ -374,11 +374,12 @@ function CredentialBootstrapGate({
     if (active && ready) return startLlamaCppAutoReload();
   }, [active, ready]);
 
+  if (active && !ready) return <RouteFallback />;
   return (
-    <>
+    <TailscaleProfileProvider>
       <SettingsDialogMount active={active && ready} />
-      {active && !ready ? <RouteFallback /> : children}
-    </>
+      {children}
+    </TailscaleProfileProvider>
   );
 }
 
@@ -921,7 +922,7 @@ function RootLayout() {
         <SharedRunConfigLinkHandler
           chatSearch={shouldMountChat ? chatSearch : null}
         />
-        <TailscaleProfileProvider>{content}</TailscaleProfileProvider>
+        {content}
       </CredentialBootstrapGate>
     </AppProvider>
   );

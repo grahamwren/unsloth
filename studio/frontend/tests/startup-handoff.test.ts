@@ -29,5 +29,5 @@ test("handoff keeps app geometry and identity while deferring native intents", (
   assert.match(source, /fixed inset-0 z-40 bg-background/);
   const root = readSrc("app/routes/__root.tsx");
   assert.match(root, /<CredentialBootstrapGate active=\{!isAuthFlowRoute\}>/);
-  assert.match(root, /\{active && !ready \? <RouteFallback \/> : children\}/);
+  assert.match(root, /if \(active && !ready\) return <RouteFallback \/>;/);
 });

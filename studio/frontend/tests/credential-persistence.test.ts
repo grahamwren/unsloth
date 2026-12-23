@@ -701,7 +701,7 @@ test("credential gate follows authentication session transitions", () => {
   );
   assert.match(
     rootSource,
-    /\{active && !ready \? <RouteFallback \/> : children\}/,
+    /if \(active && !ready\) return <RouteFallback \/>;/,
   );
   assert.match(sessionSource, /const sessionStarted = !localStorage\.getItem\(AUTH_TOKEN_KEY\)/);
   assert.match(sessionSource, /dispatchEvent\(new Event\(AUTH_SESSION_STORED_EVENT\)\)/);
