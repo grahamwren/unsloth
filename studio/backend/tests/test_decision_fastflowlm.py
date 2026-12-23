@@ -361,6 +361,39 @@ def test_shared_omni_switches_without_replacing_the_configured_default(studio):
     assert ask("default").json()["model"] == D1.name
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_slow_load_has_a_bounded_chance_to_answer_before_switching(studio, monkeypatch, retry):
+    release = threading.Event()
+    load = runtime._load_checkpoint
+
+    def delayed(checkpoint):
+        assert release.wait(5)
+        return load(checkpoint)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, "_load_checkpoint", delayed)
+        patch.setattr(runtime, "LOAD_WAIT_S", 0)
+        try:
+            with pytest.raises(runtime.Unavailable) as pending:
+                decide(D1)
+            assert pending.value.status == 503
+        finally:
+            release.set()
+            runtime._loader.join(5)
+
+    assert runtime.status()["loaded_model"] == D1.name
+    with pytest.raises(runtime.Unavailable) as waiting:
+        decide(OMNI)
+    assert waiting.value.status == 503 and waiting.value.retry_after > 0
+    assert runtime.status()["loaded_model"] == D1.name
+    if retry:
+        assert decide(D1)["model"] == D1.name
+    else:
+        # A disconnected caller cannot reserve the NPU indefinitely.
+        monkeypatch.setattr(runtime, "_last_used", time.monotonic() - 60)
+    assert decide(OMNI)["model"] == OMNI.name
+
+
 def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
     monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
     with pytest.raises(runtime.Unavailable) as error:

@@ -22,6 +22,8 @@ from .laya_worker import LayaWorker, LayaWorkerError
 logger = logging.getLogger(__name__)
 
 LOAD_WAIT_S = 20.0
+# Give a caller that timed out loading an NPU model two five-second retry intervals.
+NPU_FIRST_REQUEST_GRACE_S = 10.0
 RUN_WAIT_S = 30.0
 # Bounded: each waiter holds a shared threadpool worker, so an unbounded queue stalls every sync route.
 MAX_PENDING = 8
@@ -1854,6 +1856,14 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> _Load
     with _state_lock:
         if _loaded == checkpoint and _agent is not None and not misplaced:
             return None
+        if _is_flm(checkpoint) and _is_flm(_agent) and _agent.awaiting_first_request:
+            # Alternating cold requests could otherwise keep evicting each other without an answer.
+            remaining = _last_used + NPU_FIRST_REQUEST_GRACE_S - time.monotonic()
+            if remaining > 0:
+                raise Unavailable(
+                    503, "model_loading", "The newly loaded NPU model is awaiting its first request.",
+                    retry_after = min(remaining, 5),
+                )
         if _wants_gpu(checkpoint):
             if _gpu_taken():
                 busy = _GPU_BUSY.format(

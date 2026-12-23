@@ -291,6 +291,12 @@ Studio checks the package before starting a loopback decision server.
 Unload any NPU chat model first. Switching back to chat requires unloading
 the decision model or waiting for its idle timeout.
 
+Studio keeps one NPU Decision model resident at a time. If a load outlasts
+the request, retry the same model after the `Retry-After` delay. Once the
+model finishes loading, Studio gives the first request up to 10 seconds
+to arrive before allowing a switch. Inference-only keys can use the
+resident default but cannot start a load or switch models.
+
 ## AMD ONNX (OGA) models on the NPU
 
 On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI

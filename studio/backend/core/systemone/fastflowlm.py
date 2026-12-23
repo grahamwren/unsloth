@@ -168,6 +168,7 @@ class DecisionAgent:
 
     def __init__(self, checkpoint: Checkpoint, installed: Package, cancelled):
         self.tag = checkpoint.name
+        self.awaiting_first_request = True
         port = _free_port()
         env = child_env_without_native_path_secret()
         env.pop("FLM_CONFIG_PATH", None)
@@ -250,6 +251,7 @@ class DecisionAgent:
         self.reservation.close()
 
     def decide(self, state, questions, images, audio):
+        self.awaiting_first_request = False
         body = {
             "model": self.tag,
             "state": state,
