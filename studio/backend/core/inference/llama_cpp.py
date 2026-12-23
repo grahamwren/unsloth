@@ -54585,13 +54585,14 @@ class LlamaCppBackend:
                     shared_gpu_ids = _shared_gpu_ids,
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
-                if (
+                _neighbor_shortfall = (
                     _offload_msg
+                    if _offload_msg
                     and intent.refuse_partial_gpu_fit
                     and gpu_memory_mode != "manual"
                     and self._other_servers_running()
-                ):
-                    raise GpuMemoryShortError(_offload_msg, host = True)
+                    else None
+                )
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
@@ -54742,6 +54743,52 @@ class LlamaCppBackend:
                 _finish_ram_notices(
                     _reachable_gpus, _preflight_avail_mib, cpu_child = _child_has_no_gpu
                 )
+                if _neighbor_shortfall:
+                    # Keep the original refusal unless the final argv really streams
+                    # the table and the full runtime fits beside the other servers.
+                    fits = False
+                    if (
+                        _paged_lazy
+                        and not _host_ram_msg
+                        and not _apu_ram_msg
+                        and not _placement_unpriced
+                        and _fit_lazy_auto_off
+                        and not _moe_cache_on_mmap_rocm
+                        and not _moe_cache_copy_cuda
+                    ):
+                        table = self._lazy_read_host_bytes(
+                            model_path, caps = server_caps, extra_args = cmd, env = env
+                        )
+                        prompt = _prompt_cache_host_bytes(
+                            _planned_cache_ram,
+                            cmd,
+                            env,
+                            supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                        )
+                        available = self._launch_host_reading[0]
+                        if table and table < gguf_size and prompt is not None and available:
+                            # A shared GPU offers no second pool of free memory.
+                            peak = self._host_peak_bytes(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "gpus": [],
+                                    "gpu_indices": None,
+                                    "lazy_read_bytes": table,
+                                },
+                                self._llama_server_growth_bytes(prompt, 0),
+                            )
+                            fits = peak is not None and peak <= (
+                                available - _HOST_RAM_HEADROOM_MIB
+                            ) * 1024**2
+                    if not fits:
+                        reason = _neighbor_shortfall
+                        if _paged_lazy:
+                            reason = (
+                                "Even with lookup tables read on demand, Studio could not verify "
+                                "that the weights, caches and compute buffers fit alongside the "
+                                "other loaded models. Unload another model or shorten the context."
+                            )
+                        raise GpuMemoryShortError(reason, host = True)
                 _offload_msg = _host_ram_msg
                 _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                     _fit_target_margins_by_idx,

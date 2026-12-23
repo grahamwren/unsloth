@@ -9395,3 +9395,32 @@ def test_observed_lazy_placement_replaces_a_conservative_apu_estimate(tmp_path, 
     assert backend.disk_table_mib == 39063
     assert "75 GB" not in (backend.last_load_warning or "")
     assert "36.6 GiB" in backend.last_load_warning
+
+
+@pytest.mark.parametrize(
+    "table_gib, kv_gib, fits",
+    [(90, 1, True), (60, 1, False), (0, 1, False), (90, 22, False), (90, None, False)],
+)
+def test_neighbor_server_refusal_prices_only_confirmed_paging(
+    tmp_path, monkeypatch, table_gib, kv_gib, fits
+):
+    backend, gguf = _igpu_backend(
+        tmp_path, monkeypatch, gguf_gb = 120, table = table_gib * _GiB, avail_mib = 48 * 1024
+    )
+    _restore_host_guard(backend)
+    backend._other_servers_running = lambda: True
+    backend._can_estimate_kv = lambda: kv_gib is not None
+    backend._estimate_kv_cache_bytes = lambda *a, **kw: (kv_gib or 0) * _GiB
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
+    # Isolate the final host guard after an accepted device placement.
+    backend._select_gpus_split_aware = lambda *args, **kw: ([0], False)
+    backend._select_gpus = lambda *args, **kw: ([0], False)
+    if fits:
+        cmd = _launch(backend, gguf, refuse_partial_gpu_fit = True)["cmd"]
+        assert _modes(cmd, "--lazy-mode") == ["on"]
+    else:
+        with pytest.raises(llama_cpp_module.GpuMemoryShortError) as exc:
+            _launch(backend, gguf, refuse_partial_gpu_fit = True)
+        assert exc.value.host
+        if table_gib:
+            assert "read on demand" in str(exc.value)
