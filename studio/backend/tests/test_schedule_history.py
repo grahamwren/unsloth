@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -115,6 +116,9 @@ async def test_retention_reserves_failures_and_storage_errors_do_not_break_work(
     for _ in range(4):
         with queue.embedding():
             pass
+    assert [row["state"] for row in await job_history.recent(False, 50)] == ["failed", "failed"]
+    for _ in range(4):
+        await queue.run("chat", lambda: True)
     rows = await job_history.recent(False, 50)
     assert [row["state"] for row in rows] == ["completed", "completed", "failed", "failed"]
     assert len(await job_history.recent(True, 1)) == 1
@@ -126,6 +130,8 @@ async def test_retention_reserves_failures_and_storage_errors_do_not_break_work(
 @pytest.mark.anyio
 async def test_recheck_label_access_and_never_store_private_references(monkeypatch):
     from storage.studio_db import connection
+
+    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: True)
 
     monkeypatch.setattr(inference.account_access, "model_allowed", lambda repo: True)
     monkeypatch.setattr(inference.account_access, "repo_is_public", lambda repo, offline: repo == "org/public")
@@ -224,3 +230,158 @@ async def test_slow_chat_failure_is_recorded_only_after_the_padded_response_star
     rows = await job_history.recent(False, 50)
     assert len(rows) == 1 and rows[0]["state"] == "failed"
     assert "memory" in rows[0]["reason"] and "secret" not in repr(rows)
+
+
+@pytest.mark.anyio
+async def test_auto_chat_gpu_loss_is_one_failed_load(monkeypatch):
+    from core.inference import npu_backend
+
+    async def load(*args, **kwargs):
+        await Scheduler().run("chat", lambda: True)
+        raise HTTPException(409, "An image or video model took the GPU while this model was loading, "
+                            "so the load was cancelled. /private/secret")
+
+    monkeypatch.setattr(npu_backend, "is_npu_model_path", lambda path: True)
+    monkeypatch.setattr(inference, "_load_npu_model", load)
+    with pytest.raises(HTTPException):
+        await inference._load_model_impl(inference.LoadRequest(model_path = "org/model"), None, "owner")
+    rows = await job_history.recent(False, 50)
+    assert [(row["kind"], row["state"]) for row in rows] == [("model-load", "failed")]
+    assert "Unload" in rows[0]["reason"] and "secret" not in repr(rows)
+    assert job_history._outcome(HTTPException(409, "Video load was cancelled.")) == ("cancelled", None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_auto_media_failure_after_gpu_claim(monkeypatch, kind):
+    from routes import video
+
+    async def fail(request):
+        await Scheduler().run(kind, lambda: True)
+        raise HTTPException(500, "out of memory secret")
+
+    monkeypatch.setattr(inference, "_refuse_disabled_nvfp4_checkpoint", fail)
+    monkeypatch.setattr(inference.account_access, "require_idle_other_accounts", lambda: None)
+    loader = video.load_video_model_gated if kind == "video" else inference.load_diffusion_model_gated
+    request = video.VideoLoadRequest if kind == "video" else inference.DiffusionLoadRequest
+    with pytest.raises(HTTPException):
+        await loader(request(model_path = "org/model"), "owner")
+    rows = await job_history.recent(False, 50)
+    assert [(row["kind"], row["state"]) for row in rows] == [(kind + "-load", "failed")]
+    assert "memory" in rows[0]["reason"] and "secret" not in repr(rows)
+
+
+@pytest.mark.anyio
+async def test_auto_video_load_waits_for_worker(monkeypatch):
+    from core.inference import diffusion_device, video
+    from routes.video import VideoLoadRequest, load_video_model_gated
+    from .test_media_auto_switch import _capture_begin_load
+
+    _capture_begin_load(monkeypatch, "video")
+    engine = video.get_video_backend()
+    workers = []
+
+    def launch(*args, **kwargs):
+        engine._loading = SimpleNamespace(error = "out of memory secret")
+        workers.append(job_history.media_worker(engine, engine._load_token, lambda: None))
+        return {"loaded": False, "repo_id": None}
+
+    monkeypatch.setattr(engine, "begin_load", launch)
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", lambda: SimpleNamespace(device = "cpu"))
+    request = VideoLoadRequest(model_path = "unsloth/Wan2.2-GGUF", gguf_filename = "wan-Q4_K_M.gguf")
+    await load_video_model_gated(request, "owner")
+    assert await job_history.recent(False, 50) == []
+    await asyncio.to_thread(workers.pop())
+    rows = await job_history.recent(False, 50)
+    assert [(row["kind"], row["state"]) for row in rows] == [("video-load", "failed")]
+    assert "memory" in rows[0]["reason"] and "secret" not in repr(rows)
+
+
+@pytest.mark.anyio
+async def test_owner_only_labels_exclude_local_files_and_invalid_repos(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "checkpoint").touch()
+    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: False)
+    monkeypatch.setattr(inference.account_access, "repo_is_public", lambda *a, **k: False)
+    for name in ("org/model", "local/checkpoint", "org/bad..name", "local/secret.gguf", "/private/file"):
+        with job_history.track("model-load", name):
+            pass
+    rows = await job_history.recent(False, 50)
+    assert [r.get("label") for r in rows] == [None, None, None, None, "org/model"]
+    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: True)
+    assert all("label" not in r for r in await job_history.recent(False, 50))
+
+
+@pytest.mark.anyio
+async def test_video_encode_tail_and_successor_keep_separate_accounts(monkeypatch):
+    from core.inference import video
+    from utils.account_context import run_as
+    from .test_video_routes import _FakeBackend
+
+    backend = _FakeBackend()
+    backend.loaded = True
+    monkeypatch.setattr(video, "account_thread", lambda **kw: SimpleNamespace(start = lambda: None))
+    run_as(ALICE, backend.begin_generate, prompt = "secret", video_id = "first")
+    first = backend._generate_job_token
+    assert backend._hand_off_encode(first, backend._active_generate_cancel, 10)
+    backend.begin_generate(prompt = "owner", video_id = "second")
+    second = backend._generate_job_token
+    backend._finish_generate_job(job_token = first, error = "out of memory /secret")
+    backend._finish_generate_job(job_token = first, error = "duplicate")
+    backend._finish_generate_job(job_token = second, video = {"id": "second"})
+    backend._finish_generate_job(job_token = second, error = "duplicate")
+    mine = await job_history.recent(False, 50)
+    theirs = await arun_as(ALICE, job_history.recent(False, 50))
+    assert [(row["kind"], row["state"]) for row in mine] == [("video", "completed")]
+    assert [(row["kind"], row["state"]) for row in theirs] == [("video", "failed")]
+    assert "memory" in theirs[0]["reason"] and "secret" not in repr(theirs)
+
+
+@pytest.mark.anyio
+async def test_video_queue_failure_and_cancellation_follow_submitter(monkeypatch):
+    from routes import video
+
+    def queued(key):
+        return video._QueuedVideo(
+            id = key, account = ALICE, subject = "alice", hf_token = None, body = None,
+            reference = None, inputs = None, seed = None, created_at = 1, model = "private",
+            size = "", seconds = "", kind = "page", prompt = "secret",
+        )
+
+    failed, stopped = queued("failed"), queued("stopped")
+    monkeypatch.setattr(video, "_VIDEO_QUEUE", [failed, stopped])
+    monkeypatch.setattr(video, "_page_outcomes", {})
+    await video._settle_failed_queued_video(failed, HTTPException(403, "secret"))
+    assert await arun_as(ALICE, video._cancel_queued_or_running(stopped.id))
+    rows = await arun_as(ALICE, job_history.recent(False, 50))
+    assert [r["state"] for r in rows] == ["cancelled", "failed"]
+    assert "secret" not in repr(rows) and "private" not in repr(rows)
+    assert await job_history.recent(False, 50) == []
+
+
+@pytest.mark.anyio
+async def test_batch_rider_and_cancelled_leader_settle_once(monkeypatch):
+    from core.inference import video, video_batch
+    from .test_video_routes import _FakeBackend
+
+    backend = _FakeBackend()
+    backend.loaded = True
+    monkeypatch.setattr(video, "account_thread", lambda **kw: SimpleNamespace(start = lambda: None))
+    backend.begin_generate(prompt = "secret", video_id = "leader")
+    rider = video_batch.Rider(
+        video_id = "rider", account_id = ALICE.account_id, account = ALICE,
+        prompt = "private", negative_prompt = None, seed = 1, cancel = threading.Event(),
+        history = job_history.VideoAttempt(ALICE), record_outcome = False,
+    )
+    backend._forming = SimpleNamespace(riders = [rider])
+    with backend._lock:
+        backend._publish_leader_stopped_locked()
+        backend._settle_rider_locked(rider, video = {"id": "rider"})
+        backend._settle_rider_locked(rider, error = "duplicate")
+    assert [row["state"] for row in await job_history.recent(False, 50)] == ["cancelled"]
+    backend._finish_generate_job(job_token = backend._generate_job_token, error = video.VIDEO_CANCELLED_MSG)
+    mine = await job_history.recent(False, 50)
+    theirs = await arun_as(ALICE, job_history.recent(False, 50))
+    assert [row["state"] for row in mine] == ["cancelled"]
+    assert [row["state"] for row in theirs] == ["completed"]

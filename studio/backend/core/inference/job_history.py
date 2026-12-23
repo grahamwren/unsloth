@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import wraps
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -22,7 +23,7 @@ from utils.account_context import AccountContext, current_account, run_as
 
 _KEEP = 250  # Per account, separately for failures and other outcomes.
 _writer = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "schedule-history")
-# Bursts of successful embeddings must not exhaust the space for failures.
+# Reserve capacity for failures even during bursts of successful work.
 _slots = {"failed": threading.BoundedSemaphore(128), "other": threading.BoundedSemaphore(128)}
 _active = ContextVar("schedule_history", default = None)
 _logger = logging.getLogger(__name__)
@@ -55,6 +56,8 @@ def _outcome(error):
     if isinstance(message, BaseException):
         message = message.args[0] if message.args else ""
     text = message[:4096].lower() if isinstance(message, str) else ""
+    if status == 409 and "an image or video model took the gpu" in text:
+        return "failed", "Unload the image or video model and retry the load."
     if isinstance(error, asyncio.CancelledError) or status == 499 or (
         (status == 409 or isinstance(error, RuntimeError)) and "cancelled" in text
     ):
@@ -83,13 +86,23 @@ def _outcome(error):
     return "failed", _REASONS.get(status, "Check the Studio log for details.")
 
 
-def _public_label(candidate):
+def _visible_label(candidate):
     if not candidate:
         return None
     try:
+        from huggingface_hub.utils import validate_repo_id
         from hub.services.models import account_access
 
-        if account_access.model_allowed(candidate) and account_access.repo_is_public(candidate, offline = True):
+        validate_repo_id(candidate)
+        if Path(candidate).exists() or candidate.lower().endswith(
+            (".gguf", ".safetensors", ".ckpt", ".bin", ".pt", ".pth", ".onnx")
+        ):
+            return None
+        if not account_access.model_allowed(candidate):
+            return None
+        if current_account().is_owner and not account_access.policy.installation_has_managed_accounts():
+            return candidate
+        if account_access.repo_is_public(candidate, offline = True):
             return candidate
     except Exception:
         pass
@@ -99,7 +112,7 @@ def _public_label(candidate):
 def _write(kind, state, reason, candidate, ended, duration):
     from storage.studio_db import get_connection
 
-    label = _public_label(candidate)
+    label = _visible_label(candidate)
     with closing(get_connection(busy_timeout_seconds = 0.15, _manage_keeper = False)) as db, db:
         db.execute(
             """INSERT INTO schedule_history (id, kind, state, label, reason, ended_at, duration_s)
@@ -142,7 +155,7 @@ def _read(failed_only, limit):
         ).fetchall()
     result = []
     labels = {row["label"] for row in rows}
-    allowed = {label for label in labels if _public_label(label)}
+    allowed = {label for label in labels if _visible_label(label)}
     for row in rows:
         item = dict(row)
         if item["label"] not in allowed:
@@ -179,8 +192,8 @@ class _Attempt:
             self.finished = True
         try:
             state, reason = _outcome(error)
-            # Training's lease only launches the job. Training history owns the run.
-            if state == "completed" and self.kind in ("training", "image-training"):
+            # Training owns its run history. Routine embedding leases would flood the feed.
+            if state == "completed" and self.kind in ("training", "image-training", "embedding"):
                 return
             slot = _slots["failed" if state == "failed" else "other"]
             if not slot.acquire(blocking = False):
@@ -195,6 +208,18 @@ class _Attempt:
                 raise
         except Exception:
             _logger.debug("Could not enqueue schedule history")
+
+
+class VideoAttempt(_Attempt):
+    """One clip, shared by queue admission, rendering and the optional encoding tail."""
+
+    def __init__(self, account):
+        super().__init__("video", None, account = account)
+
+    def rendered(self, error):
+        from core.inference.video_families import VIDEO_CANCELLED_MSG
+
+        self.finish(asyncio.CancelledError() if error == VIDEO_CANCELLED_MSG else error)
 
 
 def image_finished(job):
@@ -230,6 +255,19 @@ def track(kind, model = None, *, account = None):
             attempt.finish()
     finally:
         _active.reset(token)
+
+
+def load(kind):
+    """Cover automatic switches too. An explicit route may already own the attempt."""
+    def decorate(run):
+        @wraps(run)
+        async def wrapper(request, *args, **kwargs):
+            with track(kind, request.model_path):
+                return await run(request, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 def scheduled(run):

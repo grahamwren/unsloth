@@ -404,6 +404,7 @@ async def load_video_model(
     )
 
 
+@job_history.load("video-load")
 async def load_video_model_gated(
     request: VideoLoadRequest,
     current_subject: str,
@@ -2736,6 +2737,10 @@ def _begin_video_generate(
     if queued_account is None:
         return backend.begin_generate(**kwargs)
 
+    entry = _own_queued_video(kwargs["video_id"])
+    if entry is not None:
+        kwargs = dict(kwargs, history = entry.history)
+
     def _still_active() -> None:
         if not _queued_account_active(queued_account):
             raise _QueuedAccountDisabled()
@@ -3022,6 +3027,11 @@ class _QueuedVideo:
     payload_bytes: int = 0
     reference_start: Optional[Future] = _dc_field(default = None, compare = False, repr = False)
 
+    history: job_history.VideoAttempt = _dc_field(init = False, compare = False, repr = False)
+
+    def __post_init__(self):
+        self.history = job_history.VideoAttempt(self.account)
+
     @property
     def shown_prompt(self) -> Optional[str]:
         return self.prompt if self.prompt is not None else getattr(self.body, "prompt", None)
@@ -3115,9 +3125,9 @@ def _entry_account_id(entry: _QueuedVideo) -> str:
 def video_schedule(account):
     from core.inference.schedule import job
 
-    backend = sys.modules.get("core.inference.video")
+    video_module = sys.modules.get("core.inference.video")
     queued = list(_VIDEO_QUEUE)
-    clips = backend.scheduled_clips() if backend is not None else []
+    clips = video_module.scheduled_clips() if video_module is not None else []
     now = _time.time()
     rows = {
         (entry.account.account_id, entry.id): job(
@@ -3501,6 +3511,7 @@ async def _cancel_queued_or_running(video_id: Optional[str]) -> bool:
         queued = _own_queued_video(video_id)
     if queued is not None:
         _drop_queued_video(queued)
+        queued.history.finish(asyncio.CancelledError())
         _note_page_outcome(queued, "cancelled")
         return True
     backend = get_video_backend()
@@ -3753,6 +3764,7 @@ async def _create_or_queue_chat_video(
 
 
 def _fail_queued_video(entry: _QueuedVideo, exc: BaseException) -> None:
+    entry.history.finish(exc)
     error = _refusal_error(exc)
     _note_page_outcome(entry, "failed", error["message"] or "Video generation failed.")
     if entry.kind == "page":
@@ -4198,6 +4210,7 @@ async def openai_delete_video(video_id: str, current_subject: str = Depends(get_
         queued = _own_queued_video(video_id)
     if queued is not None:
         _drop_queued_video(queued)
+        queued.history.finish(asyncio.CancelledError())
         _note_page_outcome(queued, "cancelled")
         return VideoJobDeleteResponse(id = video_id)
     video = await asyncio.to_thread(_lookup_video, video_id)

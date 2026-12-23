@@ -23145,6 +23145,7 @@ def _recheck_queued_chat_load(on_reload_confirmed):
         raise Busy("Generation in progress.", chat = chat) from exc
 
 
+@job_history.load("model-load")
 @_records_replaced_unloads
 async def _load_model_impl(
     request: LoadRequest,
@@ -59172,6 +59173,7 @@ def _require_resolved_image_base_access(request, fam, kind: str, engine_name) ->
     ) from exc
 
 
+@job_history.load("image-load")
 async def load_diffusion_model_gated(
     request: DiffusionLoadRequest,
     current_subject: str,

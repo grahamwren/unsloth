@@ -567,6 +567,7 @@ class Rider:
     first_frame: Any = None
     created_at: Optional[float] = None
     started_at: Optional[float] = None
+    history: Any = None
 
 
 @dataclass

@@ -8455,6 +8455,7 @@ class _EncodeTail:
     epoch: int
     # False once its last cancel check passed: a later Stop can no longer discard it, so it is not answered true.
     stoppable: bool = True
+    history: Optional[job_history.VideoAttempt] = None
     started_at: Optional[float] = None
     created_at: Optional[float] = None
 
@@ -8697,6 +8698,7 @@ class VideoBackend:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._generate_lock = threading.Lock()
+        self._generation_history = None
         self._state: Optional[_VideoLoadState] = None
         self._loading: Optional[_VideoLoadingState] = None
         self._load_token = 0
@@ -18161,6 +18163,7 @@ class VideoBackend:
         draft_decode: Optional[bool] = None,
         before_commit: Optional[Callable[[], None]] = None,
         record_outcome: bool = True,
+        history: Optional[job_history.VideoAttempt] = None,
         batch_open: bool = False,
         join: bool = False,
         created_at: Optional[float] = None,
@@ -18360,6 +18363,7 @@ class VideoBackend:
                             created_at = created_at,
                             started_at = time.time(),
                             account = rider_account,
+                            history = history or job_history.VideoAttempt(rider_account),
                             prompt = prompt,
                             negative_prompt = negative_prompt,
                             seed = seed,
@@ -18422,6 +18426,7 @@ class VideoBackend:
                 self._generate_job_token = job_token
                 self._slot_epoch += 1
                 self._generate_job_account = current_account_id()
+                self._generation_history = history or job_history.VideoAttempt(current_account())
                 self._active_generate_cancel = run_cancel
                 self._gen_video_id = video_id
                 self._gen = {
@@ -18869,9 +18874,11 @@ class VideoBackend:
                 cancel = cancel_event,
                 total = total,
                 epoch = self._slot_epoch,
+                history = self._generation_history,
                 started_at = getattr(self, "_schedule_started_at", None),
                 created_at = getattr(self, "_schedule_created_at", None),
             )
+            self._generation_history = None
             self._generate_job_token = None
             self._generate_job_active = False
             if self._active_generate_cancel is cancel_event:
@@ -18893,6 +18900,8 @@ class VideoBackend:
     ) -> None:
         """Publish a handed-off clip's terminal state; the caller holds _lock. The progress record takes it only
         while no later clip has started."""
+        if tail.history is not None:
+            tail.history.rendered(error)
         self._encode_tail = None
         self._encode_tail_free.release()
         if error is not None:
@@ -18959,6 +18968,9 @@ class VideoBackend:
                 return
             self._generate_job_token = None
             self._generate_job_active = False
+            if self._generation_history is not None:
+                self._generation_history.rendered(error)
+                self._generation_history = None
             if cancel_event is not None and self._active_generate_cancel is cancel_event:
                 # Covers a worker failing before generate()'s finally; identity check spares a direct generate().
                 self._active_generate_cancel = None
@@ -19205,6 +19217,8 @@ class VideoBackend:
                 "total": total,
                 "eta_seconds": None,
             }
+        if rider.history is not None:
+            rider.history.rendered(error)
         self._keep_outcome_locked(rider.video_id, rider.account_id, rider.outcome)
         logger.info(
             "video_generation_progress",
@@ -19238,6 +19252,9 @@ class VideoBackend:
         if self._leader_stopped:
             return
         self._leader_stopped = True
+        if self._generation_history is not None:
+            self._generation_history.rendered(VIDEO_CANCELLED_MSG)
+            self._generation_history = None
         self._keep_outcome_locked(
             self._gen_video_id,
             self._generate_job_account,
