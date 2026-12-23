@@ -58728,29 +58728,30 @@ class LlamaCppBackend:
                 if (
                     _apu_ram_msg
                     and (self._last_load_warning or "").startswith(_apu_ram_msg)
-                    and _apu_resident_model_size == model_size
                     and self.disk_table_mib
                 ):
                     weights_mib = (
                         self.gpu_weights_mib + self.host_weights_mib - self.disk_table_mib
                     )
-                    resident = max(
-                        int(weights_mib * 1024**2),
-                        model_size - int(self.disk_table_mib * 1024**2),
-                    )
-                    revised = self._apu_ram_shortfall_message(
+                    resident = _apu_resident_model_size
+                    summary = f"Loaded {weights_mib / 1024:.1f} GiB of model weights."
+                    if resident == model_size:
+                        resident = max(
+                            int(weights_mib * 1024**2),
+                            model_size - int(self.disk_table_mib * 1024**2),
+                        )
+                        summary += (
+                            f" {self.disk_table_mib / 1024:.1f} GiB of lookup tables are read on demand. "
+                            "Cached rows, KV cache and compute buffers use additional memory."
+                        )
+                    if self._apu_ram_shortfall_message(
                         resident + _mmproj_pinned_bytes, _apu_avail_mib, part = _apu_ram_part
-                    )
-                    summary = (
-                        f"Loaded {weights_mib / 1024:.1f} GiB of model weights. "
-                        f"{self.disk_table_mib / 1024:.1f} GiB of lookup tables are read on demand. "
-                        "Cached rows, KV cache and compute buffers use additional memory."
-                    )
-                    self._last_load_warning = (
-                        (revised + " " if revised else "")
-                        + summary
-                        + self._last_load_warning[len(_apu_ram_msg) :]
-                    )
+                    ):
+                        summary += (
+                            " Host RAM looked tight before loading. Longer requests may "
+                            "increase memory pressure."
+                        )
+                    self._last_load_warning = summary + self._last_load_warning[len(_apu_ram_msg) :]
                 self._gpu_backend_unavailable = bool(_detected_gpus or _metal_capable_host()) and (
                     llama_saw_gpu_device(self._stdout_lines) is False
                 )

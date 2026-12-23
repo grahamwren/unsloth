@@ -9373,27 +9373,39 @@ def test_paged_qwen4_notice_prices_the_final_lazy_launch(tmp_path, monkeypatch, 
     assert "read on demand" in notice
 
 
-def test_observed_lazy_placement_replaces_a_conservative_apu_estimate(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "available_gib, table_mib, device",
+    [(58, 0, "CUDA0"), (13.63, 0, "ROCm0"), (13.63, 39063, "ROCm0")],
+)
+def test_observed_lazy_placement_replaces_a_conservative_apu_estimate(
+    tmp_path, monkeypatch, available_gib, table_mib, device
+):
     monkeypatch.setattr(LlamaCppBackend, "_find_free_port", staticmethod(lambda: 12345))
     backend, gguf = _igpu_backend(
-        tmp_path, monkeypatch, gguf_gb = 76522 / 1024, table = 0, avail_mib = 58 * 1024
+        tmp_path,
+        monkeypatch,
+        gguf_gb = (41006944896 + 40960921088) / _GiB,
+        table = table_mib * 1024**2,
+        avail_mib = round(available_gib * 1024),
     )
-    backend._gguf_read_bytes = lambda *args, **kw: 76522 * 1024**2
+    backend._gguf_read_bytes = lambda *args, **kw: 41006944896 + 40960921088
 
     def ready(*args, **kw):
         backend._stdout_lines = [
             "tensor per_layer_token_embd.weight (size = 39063 MiB) lazy read enabled",
             "load_tensors: offloaded 42/42 layers to GPU",
-            "load_tensors: CUDA0 model buffer size = 36488.00 MiB",
+            f"load_tensors: {device} model buffer size = 36488.00 MiB",
             "load_tensors: CPU_Mapped model buffer size = 40033.40 MiB",
-            "llama_context: CUDA0 KV buffer size = 8319.00 MiB",
+            f"llama_context: {device} KV buffer size = 8319.00 MiB",
         ]
         return True
 
     backend._wait_for_health = ready
     _launch(backend, gguf)
     assert backend.disk_table_mib == 39063
-    assert "75 GB" not in (backend.last_load_warning or "")
+    assert "Loading" not in backend.last_load_warning
+    assert backend.last_load_warning.count("38.1 GiB") == 1
+    assert ("memory pressure" in backend.last_load_warning) == (available_gib < 37)
     assert "36.6 GiB" in backend.last_load_warning
 
 
