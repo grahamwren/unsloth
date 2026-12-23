@@ -1158,6 +1158,21 @@ class TestEstimate:
         assert _tables(out) == [FLASH_NEXT_TABLE if streamed else 0]
         assert out.response.variants[0].size_bytes == int(self.WEIGHTS)
 
+    def test_rocm_apu_does_not_add_free_gpu_memory_to_the_same_ram(self, breakdown, monkeypatch):
+        _ram(monkeypatch, 58)
+        _caps(
+            monkeypatch,
+            supports_lazy_mode = True,
+            supports_load_mode = True,
+            supports_load_mode_auto = True,
+        )
+        _gpus(monkeypatch, (0, 58 * 1024, 64 * 1024))
+        _static(monkeypatch, "_rocm_unified_memory_gpu_ids", lambda: {0})
+        _static(monkeypatch, "_amd_apu_wants_unified_memory", lambda ids: True)
+        quote = breakdown()
+        assert quote.lookup_table_on_disk
+        assert quote.weights_bytes == round(self.WEIGHTS) - FLASH_NEXT_TABLE
+
     @pytest.fixture
     def carve_out(self, monkeypatch, igpu):
         _gpus(monkeypatch, (0, 100_000, 0))

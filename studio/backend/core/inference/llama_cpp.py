@@ -22458,10 +22458,32 @@ class LlamaCppBackend:
                 )
                 return lazy
 
-            self._page_an_oversized_unmapped_load(
-                argv,
-                _env,
-                lambda: bool(
+            def paging_shortfall() -> bool:
+                # The launch checks a unified CUDA/ROCm pool before the
+                # discrete spill guard. Its free device bytes are also RAM.
+                ids = [idx for idx, _ in detected]
+                if not vulkan and (
+                    self._amd_apu_wants_unified_memory(ids)
+                    or (
+                        self._integrated_cuda_probe_is_free()
+                        and self._integrated_cuda_selection_is_all_shared(ids)
+                    )
+                ):
+                    size = self._gguf_read_bytes(model_path) if file_bytes is None else file_bytes
+                    credit = self._windows_rocm_apu_carve_out_credit(
+                        size,
+                        model_path = model_path,
+                        caps = caps,
+                        gpu_indices = ids,
+                        extra_args = argv,
+                        env = _env,
+                    )
+                    available = (
+                        self._available_system_memory_mib() if avail_mib is None else avail_mib
+                    )
+                    if self._apu_ram_shortfall_message(size - credit, available):
+                        return True
+                return bool(
                     self._launch_host_shortfall_message(
                         argv,
                         detected,
@@ -22472,7 +22494,12 @@ class LlamaCppBackend:
                         integrated_gpu_ids = shared,
                         file_bytes = file_bytes,
                     )
-                ),
+                )
+
+            self._page_an_oversized_unmapped_load(
+                argv,
+                _env,
+                paging_shortfall,
                 auto_unmapped = auto_unmapped,
                 lazy_table_flags = lazy_table_flags,
                 announce = False,
@@ -28861,7 +28888,7 @@ class LlamaCppBackend:
         if not model_path or not _metal_capable_host():
             return False
         try:
-            weights = int(self._get_gguf_size_bytes(model_path) or 0)
+            weights = int(self._gguf_read_bytes(model_path) or 0)
             lazy = int(
                 self._lazy_read_host_bytes(model_path, caps = caps, extra_args = extra_args, env = env)
                 or 0
@@ -29033,11 +29060,12 @@ class LlamaCppBackend:
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
 
-    def _record_load_warning(self, message: Optional[str]) -> None:
+    def _record_load_warning(self, message: Optional[str], *, defer_log: bool = False) -> None:
         """Logs and keeps the notice for the route; never raises, as these replace refusals; first notice wins, since it priced the whole pool."""
         if not message:
             return
-        logger.warning(message)
+        if not defer_log:
+            logger.warning(message)
         if self._last_load_warning is None:
             self._last_load_warning = message
 
@@ -51398,7 +51426,7 @@ class LlamaCppBackend:
                         bool(_ram_msg) and _apu_ram_part == "APU" and sys.platform.startswith("linux")
                     )
                     if not _linux_apu_notice:
-                        self._record_load_warning(_ram_msg)
+                        self._record_load_warning(_ram_msg, defer_log = True)
 
                 # Probe LLAMA_ARG_MMPROJ too, since launch_mmproj_path misses it, but never a projector the unpinnable guard dropped
                 self._mmproj_has_audio = False
@@ -54531,7 +54559,7 @@ class LlamaCppBackend:
                         _apu_ram_msg = self._apu_ram_shortfall_message(
                             _apu_resident_model_size + _mmproj_pinned_bytes, _apu_avail_mib
                         )
-                    self._record_load_warning(_apu_ram_msg)
+                    self._record_load_warning(_apu_ram_msg, defer_log = True)
 
                 if _linux_apu_notice:
                     _record_linux_apu_notice(_reachable_gpus, _child_has_no_gpu)
@@ -54646,16 +54674,72 @@ class LlamaCppBackend:
                     _paged_headroom.extend(flags)
                     return _paged_headroom
 
+                def _finish_ram_notices(rows, avail, *, cpu_child = False):
+                    # An iGPU turns both auto modes off. Paging can explicitly turn lazy
+                    # reads back on after the guard has priced the eager launch.
+                    nonlocal _apu_ram_msg, _apu_resident_model_size, _host_ram_msg
+                    if _paged_lazy and (_apu_ram_msg or _host_ram_msg):
+                        table = self._lazy_read_host_bytes(
+                            model_path, caps = server_caps, extra_args = cmd, env = env
+                        )
+                        target = f"On your unified-memory {_apu_ram_part}, " if _apu_ram_msg else ""
+                        note = (
+                            f"{target}{table / 1024**3:.1f} GiB of lookup tables are read on demand. "
+                            "Cached rows, KV cache and compute buffers also use memory."
+                        )
+                        old_apu, old_host = _apu_ram_msg, _host_ram_msg
+                        if old_apu:
+                            _apu_resident_model_size = max(1, _apu_resident_model_size - table)
+                            _apu_ram_msg = self._apu_ram_shortfall_message(
+                                _apu_resident_model_size + _mmproj_pinned_bytes,
+                                _apu_avail_mib,
+                                part = _apu_ram_part,
+                            )
+                        if old_host:
+                            _host_ram_msg = self._launch_host_shortfall_message(
+                                cmd,
+                                rows,
+                                env,
+                                child_has_no_gpu = cpu_child,
+                                avail_mib = avail,
+                                shared_gpu_ids = _shared_gpu_ids,
+                                integrated_gpu_ids = _vulkan_igpu_ids,
+                            )
+                        current = self._last_load_warning or ""
+                        for old in (old_apu, old_host):
+                            if old and current.startswith(old):
+                                replacement = _apu_ram_msg or _host_ram_msg
+                                self._last_load_warning = (
+                                    (replacement + " " if replacement else "")
+                                    + note
+                                    + current[len(old) :]
+                                )
+                                break
+                        else:
+                            if not current and not _host_ram_msg:
+                                self._last_load_warning = note
+                        logger.info(note)
+                    if _apu_ram_msg:
+                        logger.warning(_apu_ram_msg)
+
+                def _page_tables(argv):
+                    nonlocal _paged_lazy
+                    _paged_lazy = self._paged_lookup_table_flags(model_path, server_caps, argv, env)
+                    return _paged_lazy
+
+                _paged_lazy = []
                 cmd, _pageable_note = self._page_an_oversized_unmapped_load(
                     cmd,
                     env,
                     _launch_is_oversized,
                     auto_unmapped = _launch_auto_unmapped,
-                    lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
-                        model_path, server_caps, argv, env
-                    ),
+                    lazy_table_flags = _page_tables,
                     fit_headroom_flags = _launch_fit_headroom,
                 )
+                _finish_ram_notices(
+                    _reachable_gpus, _preflight_avail_mib, cpu_child = _child_has_no_gpu
+                )
+                _offload_msg = _host_ram_msg
                 _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                     _fit_target_margins_by_idx,
                     _paged_headroom,
@@ -57204,12 +57288,12 @@ class LlamaCppBackend:
                                 if _retry_apu_msg and sys.platform.startswith("linux"):
                                     _record_linux_apu_notice(_retry_rows)
                                 else:
-                                    self._record_load_warning(_apu_ram_msg)
+                                    self._record_load_warning(_apu_ram_msg, defer_log = True)
                         _retry_host_msg = self._launch_host_shortfall_message(
                             cmd, _retry_rows, env, avail_mib = _retry_host_avail_mib
                         )
                         _host_ram_msg = _retry_host_msg
-                        self._record_load_warning(_retry_host_msg)
+                        self._record_load_warning(_retry_host_msg, defer_log = True)
                         # Restore what cmd means: a --fit retry may have recorded a page-lock that cmd never carried.
                         _fit_mode_left_cmd = bool(self._fit_load_mode_flags)
                         _dropped_cache_ram = self._retry_dropped_cache_ram_flags()
@@ -57381,16 +57465,18 @@ class LlamaCppBackend:
                             _retry_headroom.extend(flags)
                             return _retry_headroom
 
+                        _paged_lazy = []
                         cmd, _retry_pageable_note = self._page_an_oversized_unmapped_load(
                             cmd,
                             env,
                             _retry_is_oversized,
                             auto_unmapped = _retry_auto_unmapped,
-                            lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
-                                model_path, server_caps, argv, env
-                            ),
+                            lazy_table_flags = _page_tables,
                             fit_headroom_flags = _retry_fit_headroom,
                         )
+                        _finish_ram_notices(_retry_rows, _retry_host_avail_mib)
+                        if _host_ram_msg:
+                            logger.warning(_host_ram_msg)
                         _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                             _fit_target_margins_by_idx,
                             _retry_headroom,
@@ -58586,6 +58672,35 @@ class LlamaCppBackend:
                     if self._gguf_path
                     else None,
                 )
+                # An unreadable header can leave a full-file advisory even after
+                # the child confirms lazy reads. Keep any projector and other
+                # notices, and never subtract the table again from a reduced price.
+                if (
+                    _apu_ram_msg
+                    and (self._last_load_warning or "").startswith(_apu_ram_msg)
+                    and _apu_resident_model_size == model_size
+                    and self.disk_table_mib
+                ):
+                    weights_mib = (
+                        self.gpu_weights_mib + self.host_weights_mib - self.disk_table_mib
+                    )
+                    resident = max(
+                        int(weights_mib * 1024**2),
+                        model_size - int(self.disk_table_mib * 1024**2),
+                    )
+                    revised = self._apu_ram_shortfall_message(
+                        resident + _mmproj_pinned_bytes, _apu_avail_mib, part = _apu_ram_part
+                    )
+                    summary = (
+                        f"Loaded {weights_mib / 1024:.1f} GiB of model weights. "
+                        f"{self.disk_table_mib / 1024:.1f} GiB of lookup tables are read on demand. "
+                        "Cached rows, KV cache and compute buffers use additional memory."
+                    )
+                    self._last_load_warning = (
+                        (revised + " " if revised else "")
+                        + summary
+                        + self._last_load_warning[len(_apu_ram_msg) :]
+                    )
                 self._gpu_backend_unavailable = bool(_detected_gpus or _metal_capable_host()) and (
                     llama_saw_gpu_device(self._stdout_lines) is False
                 )
