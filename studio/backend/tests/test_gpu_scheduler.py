@@ -867,3 +867,24 @@ async def test_image_training_stop_during_teardown_prevents_spawn(arbiter, monke
         await task
     assert not spawned.is_set()
     assert not backend.is_active()
+
+
+@pytest.mark.anyio
+async def test_off_torch_render_fences_engine_only(arbiter, monkeypatch):
+    from core.inference import diffusion_engine_router as router
+    from hub.services.models.account_access import media_generation_slot
+    from types import SimpleNamespace
+
+    unloaded = threading.Event()
+    monkeypatch.setattr(router, "_active_engine_name", router.ENGINE_SD_CPP)
+    monkeypatch.setattr(router, "_fallback_reason", None)
+    engine = SimpleNamespace(unload = unloaded.set)
+    monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: engine)
+    with media_generation_slot("diffusion"):
+        await asyncio.wait_for(arbiter.schedule_training("training", lambda: None), 1)
+        arbiter.acquire_for(arbiter.CHAT)
+        with pytest.raises(Busy):
+            router._activate(router.ENGINE_DIFFUSERS, None)
+        assert not unloaded.is_set()
+    router._activate(router.ENGINE_DIFFUSERS, None)
+    assert unloaded.is_set()

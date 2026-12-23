@@ -658,11 +658,15 @@ async def load_video_model_gated(
                 image_slots = resident_slots(DIFFUSION) or [{"kind": "image", "model": ""}]
                 if multi_model_mode == "always":
                     raise refusal_for(image_slots, "image")
+
+                def unload_images():
+                    from core.inference.gpu_arbiter import drain_image_engine
+                    with drain_image_engine():
+                        require_no_foreign_generations()
+                        run_unless_load_cancelled(_VIDEO_LOAD_CANCELLED, images.unload)
+
+                await asyncio.to_thread(unload_images)
                 note_evictions(image_slots, evicted)
-                # A load an unload cancelled never unloads the image model.
-                await asyncio.to_thread(
-                    run_unless_load_cancelled, _VIDEO_LOAD_CANCELLED, images.unload
-                )
         # sd.cpp runs a paravirtual Mac GPU on the CPU backend: take no VIDEO claim, but keep any existing one until the
         # worker tears the old model down and releases it.
         forced_cpu = (

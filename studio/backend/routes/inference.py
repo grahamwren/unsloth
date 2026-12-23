@@ -59646,10 +59646,14 @@ async def load_diffusion_model_gated(
             )
         else:
             # A CPU-only native load never touches the GPU, but switching FROM a previous GPU load leaves DIFFUSION marked as owner, so release (owner-guarded).
-            await asyncio.to_thread(release, DIFFUSION)
-            status_dict = await asyncio.to_thread(
-                begin_media_load, DIFFUSION, multi_model_mode, media_names, _begin_load
-            )
+            def begin_native():
+                from core.inference.gpu_arbiter import drain_image_engine
+
+                with drain_image_engine():
+                    release(DIFFUSION)
+                    return begin_media_load(DIFFUSION, multi_model_mode, media_names, _begin_load)
+
+            status_dict = await _run_image_transition(begin_native)
         # Keyed to the target: this load can still fail with the previous model resident, and
         # its origin must not be read off that model.
         note_media_load_origin(

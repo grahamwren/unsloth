@@ -800,11 +800,11 @@ def _activate(name: str, reason: Optional[str]) -> Any:
         if check is not None:
             check()
         if engine_to_unload is not None:
-            from core.inference.gpu_arbiter import DIFFUSION, drain
+            from core.inference.gpu_arbiter import drain_image_engine
 
             # Selection precedes GPU registration. Never cancel a render here
             # or wait for one under the engine transition lock.
-            with drain([DIFFUSION]):
+            with drain_image_engine():
                 # A launching FLUX.3 upsampler warm start holds the old engine's generation slot the unload waits on.
                 _upsampler = sys.modules.get("core.inference.flux3_prompt_upsampler")
                 if _upsampler is not None:

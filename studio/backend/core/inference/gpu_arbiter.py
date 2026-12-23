@@ -672,6 +672,9 @@ def require_no_foreign_generations(
 # Separate from _lock: a generation can start under a backend lock, while an
 # evictor takes backend locks under _lock. Neither side waits on the other.
 _activity_lock = threading.Lock()
+# Engine replacement must also respect renders on CPU or a separate
+# accelerator. This key is deliberately absent from GPU residency.
+_OFF_TORCH_IMAGE = "off-torch-image"
 _running: dict[str, int] = {}
 _draining: set[str] = set()
 _scheduled = ContextVar("scheduled_gpu_handoff", default = False)
@@ -684,7 +687,12 @@ def generation(owner: str, *, continuation = False):
 
     with _activity_lock:
         tracked = holds(owner)
-        if tracked and (owner in _draining or (owner == CHAT and not continuation and scheduler.chat_should_yield())):
+        if owner == DIFFUSION and not tracked:
+            owner = _OFF_TORCH_IMAGE
+            tracked = True
+        if tracked and (
+            owner in _draining or (owner == CHAT and not continuation and scheduler.chat_should_yield())
+        ):
             from fastapi import HTTPException
             raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
         if tracked:
@@ -714,6 +722,10 @@ def drain(owners):
     finally:
         with _activity_lock:
             _draining.difference_update(owners)
+
+
+def drain_image_engine():
+    return drain([DIFFUSION, _OFF_TORCH_IMAGE])
 
 
 def _check_loading(owner):
@@ -919,7 +931,7 @@ def acquire_for(
     with (
         _lock,
         _handover_fence() if handover else nullcontext(),
-        drain([owner]) if reload_media else nullcontext(),
+        (drain_image_engine() if owner == DIFFUSION else drain([owner])) if reload_media else nullcontext(),
     ):
         with _activity_lock:
             if DECISIONS in _draining:
