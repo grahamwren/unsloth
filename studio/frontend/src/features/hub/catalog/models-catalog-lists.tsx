@@ -276,6 +276,7 @@ export function DownloadedList({
   downloadedReady,
   inventoryError,
   query,
+  suppressEmptyState = false,
   typeFilterActive = false,
   onClearFilters,
   scrollElement,
@@ -296,6 +297,7 @@ export function DownloadedList({
   downloadedReady: boolean;
   inventoryError: boolean;
   query: string;
+  suppressEmptyState?: boolean;
   typeFilterActive?: boolean;
   onClearFilters?: () => void;
   scrollElement: HTMLDivElement | null;
@@ -465,6 +467,7 @@ export function DownloadedList({
   }
 
   if (cachedRows.length === 0 && localRows.length === 0) {
+    if (suppressEmptyState) return null;
     if (!query.trim() && typeFilterActive) {
       return (
         <EmptyState

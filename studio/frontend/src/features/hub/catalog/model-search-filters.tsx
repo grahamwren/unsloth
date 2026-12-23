@@ -48,6 +48,7 @@ import {
   DATASET_ROW_STOPS,
   type DatasetModality,
 } from "../lib/dataset-filters";
+import { useIsAccountOwner } from "@/features/auth";
 import { CAPABILITY_FILTER_OPTIONS } from "../lib/view-models";
 
 /** On Device's own capability picks, kept apart from Discover's. */
@@ -59,6 +60,7 @@ export interface OnDeviceFilters {
 }
 
 const CAPABILITY_ICONS: Record<HubCapabilityFilter, IconSvgElement | null> = {
+  decision: LayoutTable02Icon,
   text: TextFontIcon,
   // The composer's thinking bulb, which isn't a Hugeicons glyph.
   reasoning: null,
@@ -535,6 +537,10 @@ function CapabilityTiles({
   /** The first pick from the defaults keeps just that one. */
   isolateFirst: boolean;
 }) {
+  const owner = useIsAccountOwner();
+  const visible = CAPABILITY_FILTER_OPTIONS.filter(
+    (o) => owner || o.value !== "decision",
+  );
   return (
     <fieldset>
       <legend className={SECTION_LABEL}>
@@ -551,12 +557,13 @@ function CapabilityTiles({
       </legend>
       <div className="grid grid-cols-2 gap-1.5 px-3">
         {CAPABILITY_FILTER_OPTIONS.map((option) => {
+          if (!owner && option.value === "decision") return null;
           const ticked = (key: HubCapabilityFilter) =>
             capabilities.length === 0 || capabilities.includes(key);
           const checked = ticked(option.value);
           const glyph = CAPABILITY_ICONS[option.value];
           // Kept in the list's order, so it doesn't depend on click order.
-          const next = CAPABILITY_FILTER_OPTIONS.map((o) => o.value).filter(
+          const next = visible.map((o) => o.value).filter(
             (key) => (key === option.value ? !checked : ticked(key)),
           );
           return (
@@ -580,7 +587,7 @@ function CapabilityTiles({
                 onChange(
                   capabilities.length === 0 && isolateFirst
                     ? [option.value]
-                    : next.length === CAPABILITY_FILTER_OPTIONS.length
+                    : next.length === visible.length
                       ? []
                       : next,
                 )

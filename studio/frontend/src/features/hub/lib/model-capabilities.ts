@@ -22,6 +22,7 @@ export interface Capability {
 /** What the Hub's filter picks from. Image and video generation share the "diffusion" capability
  *  everywhere else (loading, the Images and Video pages) but are different models to look for. */
 export type HubCapabilityFilter =
+  | "decision"
   | "text"
   | "reasoning"
   | "vision"
@@ -32,6 +33,7 @@ export type HubCapabilityFilter =
 
 export const HUB_CAPABILITY_FILTERS: readonly HubCapabilityFilter[] = [
   "text",
+  "decision",
   "reasoning",
   "vision",
   "audio",

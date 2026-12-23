@@ -486,6 +486,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 localRows={localRows}
                 selectedId={selectedId}
                 onSelect={onSelect}
+                suppressEmptyState={suppressEmptyState}
                 downloadedReady={downloadedReady}
                 inventoryError={inventoryError}
                 query={query}

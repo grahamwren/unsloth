@@ -91,6 +91,8 @@ import {
 } from "./lib/model-search-filters";
 import { npuLinkNeedsFormat } from "./lib/format-filters";
 import { ModelsToolbar } from "./catalog/models-toolbar";
+import { DecisionCatalog, useDecisionCatalog } from "./catalog/decision-catalog";
+import { decisionRows } from "./lib/decision-variants";
 import { NpuCatalogList } from "./catalog/npu-catalog-list";
 import { NpuModelDetail } from "./catalog/npu-model-detail";
 import { OnDeviceFoldersDialog } from "./catalog/on-device-folders-dialog";
@@ -1064,13 +1066,58 @@ export function ModelsPage() {
   const deferredFormatFilter = useDeferredValue(formatFilter);
   const deferredCapabilityFilters = useDeferredValue(capabilityFilters);
 
+  const decisionVariants = useDecisionCatalog(!isDatasetMode, tab);
+  const decisionRepos = useMemo(
+    () => new Set(decisionVariants.map((row) => row.repo.toLowerCase())),
+    [decisionVariants],
+  );
+  const picks = isDiscoverTab
+    ? deferredCapabilityFilters
+    : inventoryCapabilities;
+  const decisionOnly =
+    !isDatasetMode && picks.length === 1 && picks[0] === "decision";
+  const decisions = decisionRows(
+    decisionVariants,
+    formatFilter,
+    !isDiscoverTab,
+    query,
+    picks,
+  ).filter(
+    (row) =>
+      !isDiscoverTab ||
+      showNpuCatalog ||
+      (!activeChannel?.finetunableOnly &&
+        !hasSearchFilters &&
+        (uploaderPick === null || ownerScope === "all") &&
+        (!fitOnDeviceOnly ||
+          row.cached ||
+          row.backend === "fastflowlm" ||
+          rowFitsDevice({
+            id: row.repo,
+            downloads: 0,
+            likes: 0,
+            isGguf: row.backend === "llama.cpp",
+            estimatedSizeBytes: row.size_bytes,
+          }))),
+  );
+  const decisionList =
+    decisions.length > 0 ? (
+      <DecisionCatalog
+        rows={decisions}
+        showAll={decisionOnly || !!query.trim() || !isDiscoverTab}
+      />
+    ) : null;
+
   const hasQuery = deferredDebouncedQuery.trim() !== "";
   const mode: DiscoverMode = isModelDiscover
     ? hasQuery
       ? "search"
       : urlSection != null
         ? "channel-list"
-        : sortBrowseActive || hasSearchFilters || uploaderPick !== null
+        : sortBrowseActive ||
+            hasSearchFilters ||
+            uploaderPick !== null ||
+            decisionOnly
           ? "search"
           : "feed"
     : "search";
@@ -1157,7 +1204,7 @@ export function ModelsPage() {
   } = useDiscoverSearch({
     debouncedQuery,
     accessToken: apiHfToken,
-    isDiscoverTab: isDiscoverTab && !showNpuCatalog,
+    isDiscoverTab: isDiscoverTab && !showNpuCatalog && !decisionOnly,
     isDatasetMode,
     sortBy: effectiveSort,
     direction: effectiveDirection,
@@ -1299,6 +1346,7 @@ export function ModelsPage() {
     if (isDatasetMode) return discoverRows;
     return discoverRows.filter(
       (row) =>
+        !decisionRepos.has(row.id.toLowerCase()) &&
         !isHiddenModelId(row.id) &&
         !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id) &&
         matchesDiscoverFormat(
@@ -1326,6 +1374,7 @@ export function ModelsPage() {
   }, [
     rowFitsDevice,
     discoverRows,
+    decisionRepos,
     hiddenEmbeddingModelIds,
     isDatasetMode,
     hasQuery,
@@ -1356,6 +1405,7 @@ export function ModelsPage() {
       )
         .filter(
           (row) =>
+            !decisionRepos.has(row.id.toLowerCase()) &&
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
@@ -1388,6 +1438,7 @@ export function ModelsPage() {
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,
+      decisionRepos,
       hiddenEmbeddingModelIds,
       modelDiscoveryInventorySignature,
       fitOnDeviceOnly,
@@ -1435,6 +1486,7 @@ export function ModelsPage() {
   // Server rows already apply variant-aware infra hiding; optimistic rows are not confirmed.
   const isVisibleInventoryRow = useCallback(
     (row: CachedInventoryRow | LocalInventoryRow) => {
+      if (decisionRepos.has((row.repoId ?? row.id).toLowerCase())) return false;
       if (row.kind === "cache") {
         return (
           !row.optimistic ||
@@ -1453,7 +1505,7 @@ export function ModelsPage() {
           inventoryRowMatches(row, inventoryTokens))
       );
     },
-    [hiddenEmbeddingModelIds, inventoryTokens],
+    [hiddenEmbeddingModelIds, inventoryTokens, decisionRepos],
   );
   // The text query dims rather than filters on On Device so selection survives typing.
   const filteredCachedRows = useMemo(
@@ -2348,7 +2400,11 @@ export function ModelsPage() {
     return (
       <HubListHeader
         title="On device"
-        count={filteredCachedRows.length + filteredLocalRows.length}
+        count={
+          filteredCachedRows.length +
+          filteredLocalRows.length +
+          decisions.length
+        }
         view={allModelsView}
         onViewChange={setAllModelsView}
       />
@@ -2356,6 +2412,7 @@ export function ModelsPage() {
   }, [
     filteredCachedRows,
     filteredLocalRows,
+    decisions.length,
     allModelsView,
     setAllModelsView,
   ]);
@@ -2375,7 +2432,10 @@ export function ModelsPage() {
   const topBar = (
     <HubTopBar>
       <ModelsHeader
-        cachedCount={visibleCachedCount}
+        cachedCount={
+          visibleCachedCount +
+          decisionVariants.filter((row) => row.cached).length
+        }
         localCount={visibleLocalCount}
         isDataset={isDatasetMode}
         gpuMemory={gpuMemory}
@@ -2462,6 +2522,8 @@ export function ModelsPage() {
           {showNpuCatalog ? (
             <NpuCatalogList
               scrollHeader={scrollHeader}
+              decisions={decisionList}
+              capabilities={picks}
               catalog={npuCatalog}
               query={query}
               onDevice={!isDiscoverTab}
@@ -2475,8 +2537,19 @@ export function ModelsPage() {
               state={catalogState}
               pagination={catalogPagination}
               handlers={catalogHandlers}
-              header={catalogHeader}
-              downloadedHeader={downloadedHeader}
+              suppressEmptyState={!!decisionList}
+              header={
+                <>
+                  {catalogHeader}
+                  {decisionList}
+                </>
+              }
+              downloadedHeader={
+                <>
+                  {downloadedHeader}
+                  {decisionList}
+                </>
+              }
               resetScrollKey={filterResetSignature}
               discoverView={allModelsView}
               inventorySort={inventorySort}

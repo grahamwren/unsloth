@@ -45,6 +45,7 @@ export const CAPABILITY_FILTER_OPTIONS: ReadonlyArray<{
 }> = [
   // Models with none of the others, so ticking every box lists every model.
   { value: "text", label: "Text only" },
+  { value: "decision", label: "Decision" },
   { value: "reasoning", label: "Reasoning" },
   { value: "vision", label: "Vision" },
   { value: "audio", label: "Audio" },
@@ -306,6 +307,7 @@ export function matchesHubCapability(
   },
   key: HubCapabilityFilter,
 ): boolean {
+  if (key === "decision") return false; // Only the Decision API catalog supplies these.
   if (key === "text") {
     return (
       !HUB_CAPABILITY_FILTERS.some(

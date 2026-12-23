@@ -23,10 +23,14 @@ import {
 } from "@/features/npu";
 import { toast } from "@/lib/toast";
 import { type ReactNode, useState } from "react";
+import { matchesNpuChat } from "../lib/decision-variants";
+import type { HubCapabilityFilter } from "../lib/model-capabilities";
 import { DeleteConfirmDialog } from "./download-card";
 
 export function NpuCatalogList({
   scrollHeader,
+  decisions,
+  capabilities = [],
   catalog,
   query,
   onDevice,
@@ -35,6 +39,8 @@ export function NpuCatalogList({
   onRun,
 }: {
   scrollHeader?: ReactNode;
+  decisions?: ReactNode;
+  capabilities?: readonly HubCapabilityFilter[];
   catalog: NpuCatalog | null;
   query: string;
   onDevice: boolean;
@@ -43,6 +49,13 @@ export function NpuCatalogList({
   onRun: (model: NpuModel) => void;
 }) {
   const body = () => {
+    if (capabilities.length === 1 && capabilities[0] === "decision") {
+      return decisions ? null : (
+        <p className="px-3 text-ui-13 text-muted-foreground">
+          No matching Decision models.
+        </p>
+      );
+    }
     if (!catalog) return null;
     if (!catalog.ready) return <NpuSetupNotice catalog={catalog} />;
     if (catalog.listError) {
@@ -52,8 +65,11 @@ export function NpuCatalogList({
     }
     if (catalog.models === null)
       return <Spinner className="mx-auto mt-6 size-5" />;
-    const rows = npuRowsFor(catalog.models, { onDevice, query });
+    const rows = npuRowsFor(catalog.models, { onDevice, query }).filter(
+      (model) => matchesNpuChat(model, capabilities),
+    );
     if (rows.length === 0) {
+      if (decisions) return null;
       return (
         <p className="px-3 pt-6 text-center text-ui-13 text-muted-foreground">
           {onDevice
@@ -80,6 +96,7 @@ export function NpuCatalogList({
       className="mx-auto flex min-h-0 w-full max-w-[var(--hub-measure)] flex-1 flex-col overflow-y-auto"
     >
       {scrollHeader}
+      {decisions}
       <div className="flex flex-col gap-0.5 px-3 py-3">{body()}</div>
     </div>
   );
