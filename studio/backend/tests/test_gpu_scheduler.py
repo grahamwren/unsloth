@@ -1024,3 +1024,35 @@ async def test_queued_reload_retries_only_generation_conflicts(arbiter, monkeypa
     ready.set()
     await asyncio.wait_for(task, 2)
     assert registered.is_set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_passthrough_admission_always_finishes_monitor(arbiter, monkeypatch, disconnect):
+    from types import SimpleNamespace
+    from routes import inference
+    from core.inference.api_monitor import ApiMonitor
+    from core.inference.gpu_scheduler import scheduler
+
+    monitor = ApiMonitor(max_entries = 2)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    mid = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "x")
+    arbiter.acquire_for(arbiter.CHAT)
+    payload = SimpleNamespace(cancel_id = None, session_id = None, model = "m")
+    stream = inference._openai_passthrough_stream(
+        None, threading.Event(), None, payload, "m", "completion", monitor_id = mid
+    )
+    if disconnect:
+        waiting = threading.Event()
+        monkeypatch.setattr(scheduler, "chat_should_yield", lambda: waiting.set() or True)
+        task = asyncio.create_task(stream)
+        await until(waiting.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with arbiter.drain([arbiter.CHAT]), pytest.raises(HTTPException) as exc:
+            await stream
+        assert exc.value.status_code == 409
+    assert monitor.active_count() == 0
+    assert monitor.snapshot()[0]["status"] == ("cancelled" if disconnect else "error")

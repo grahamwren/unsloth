@@ -5963,11 +5963,14 @@ class _TrackedCancel:
                 if not holds(CHAT):
                     raise HTTPException(409, "Chat model unloaded during GPU handoff.")
             return self.__enter__()
-        except BaseException:
+        except BaseException as exc:
             if reservation is not None:
                 reservation.cancel()
             if monitor_id is not None:
-                api_monitor.fail(monitor_id, "Generation admission interrupted.")
+                if isinstance(exc, asyncio.CancelledError):
+                    api_monitor.finish(monitor_id, "cancelled")
+                else:
+                    api_monitor.fail(monitor_id, "Generation admission interrupted.")
             raise
 
     def __enter__(self):
@@ -39541,7 +39544,7 @@ async def produce_openai_chat_completions(
             if payload.stream:
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                await _tracker.admit()
+                await _tracker.admit(monitor_id = monitor_id)
 
                 async def audio_input_stream():
                     disconnect_watcher = asyncio.create_task(
@@ -39714,7 +39717,7 @@ async def produce_openai_chat_completions(
                 # Register even non-streaming: an unregistered request lets a swap cancel it instead of 409.
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                await _tracker.admit()
+                await _tracker.admit(monitor_id = monitor_id)
                 try:
                     _speech_reply = {}
 
@@ -40013,7 +40016,7 @@ async def produce_openai_chat_completions(
             )
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        await _tracker.admit()
+        await _tracker.admit(monitor_id = monitor_id)
         try:
             return await _openai_passthrough_non_streaming(
                 llama_backend,
@@ -40564,7 +40567,7 @@ async def produce_openai_chat_completions(
 
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            await _tracker.admit(reservation)
+            await _tracker.admit(reservation, monitor_id = monitor_id)
 
             async def gguf_tool_stream():
                 nonlocal _tool_decode_finished
@@ -41496,7 +41499,7 @@ async def produce_openai_chat_completions(
                 raise _reject_unsupported_n("streaming GGUF chat completions")
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            await _tracker.admit()
+            await _tracker.admit(monitor_id = monitor_id)
             try:
                 reservation, admission_config = await _reserve_counted_gguf_chat(
                     messages = gguf_messages,
@@ -41854,7 +41857,7 @@ async def produce_openai_chat_completions(
 
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            await _tracker.admit(reservation)
+            await _tracker.admit(reservation, monitor_id = monitor_id)
             admission_lease = None
             admission_wait_started_at = None
             try:
@@ -42826,7 +42829,7 @@ async def produce_openai_chat_completions(
         _sf_tool_sentinel = object()
         _sf_cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _sf_tracker = _TrackedCancel.for_payload(cancel_event, payload, *_sf_cancel_keys)
-        await _sf_tracker.admit()
+        await _sf_tracker.admit(monitor_id = monitor_id)
 
         async def sf_tool_stream():
             gen = None
@@ -43680,7 +43683,7 @@ async def produce_openai_chat_completions(
     if payload.stream:
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        await _tracker.admit()
+        await _tracker.admit(monitor_id = monitor_id)
 
         async def stream_chunks():
             gen = None
@@ -43941,7 +43944,7 @@ async def produce_openai_chat_completions(
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        await _tracker.admit()
+        await _tracker.admit(monitor_id = monitor_id)
         try:
             _n = payload.n or 1
             _choices = []
@@ -57211,7 +57214,7 @@ async def _openai_passthrough_stream(
 ):
     _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
     _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-    await _tracker.admit()
+    await _tracker.admit(monitor_id = monitor_id)
     try:
         reservation, admission_config, prepared_body = await _reserve_counted_gguf_passthrough(
             request = request,
