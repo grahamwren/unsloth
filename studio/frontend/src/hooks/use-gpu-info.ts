@@ -23,6 +23,7 @@ import {
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
+  unifiedHostLimitGb,
 } from "./gpu-vram";
 import {
   type GpuDevice,
@@ -85,6 +86,8 @@ export interface GpuInfo {
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
+  /** Capacity for GGUF fit when a host limit is smaller than a measured GTT heap. */
+  unifiedHostLimitGb?: number;
   /** Apple: `min(working set, free) * 0.85` (`_apple_metal_memory_budget_bytes`). Other host-shared pools: the pool less the OS reserve; null otherwise. */
   unifiedLoadBudgetGb?: number | null;
   /** `min(working set, free + AGX in use) * 0.85`: the budget once the loader has freed a resident model. */
@@ -151,15 +154,19 @@ function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
   allowHostSpill: boolean,
+  hostLimitGb?: number,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
     SHARED_POOL_OS_RESERVE_MIN_GB,
-    totals.total * SHARED_POOL_OS_RESERVE_FRACTION,
+    (hostLimitGb ?? totals.total) * SHARED_POOL_OS_RESERVE_FRACTION,
   );
   // A GGUF can spill beyond a capped HIP heap. The loader still needs its
   // OS reserve, and the GPU's host-backed segment is already in freeGb.
-  const combined = totals.dedicated + (freeGb ?? totals.shared) - reserveGb;
+  const available = hostLimitGb === undefined
+    ? freeGb ?? totals.shared
+    : Math.min(hostLimitGb, freeGb ?? 0);
+  const combined = totals.dedicated + available - reserveGb;
   const usableGb = allowHostSpill ? combined : Math.min(totals.total, combined);
   return Math.max(0, Math.floor(usableGb * 4) / 4);
 }
@@ -244,11 +251,14 @@ function toGpuInfo(
     !appleHost &&
     memoryTotals.shared > 0 &&
     runnable.every(sharesHostMemoryDevice);
+  const hostLimitGb = sharedPool && gpuData.backend === "rocm"
+    ? unifiedHostLimitGb(runnable, base.systemRamTotalGb)
+    : undefined;
   const loadBudgetGb = (afterUnload: boolean) =>
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals, gpuData.backend === "rocm")
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, gpuData.backend === "rocm", hostLimitGb)
         : null;
   return {
     ...base,
@@ -278,6 +288,7 @@ function toGpuInfo(
       unifiedMemory: loadDevice?.unified_memory === true,
     }),
     deviceCount: runnable.length,
+    unifiedHostLimitGb: hostLimitGb,
     unifiedLoadBudgetGb: loadBudgetGb(false),
     unifiedLoadCeilingGb: loadBudgetGb(true),
   };

@@ -2005,7 +2005,9 @@ export function ModelsPage() {
       activeGgufVariant,
       isLoadingThisModel,
       vramInfo,
-      gpuGb: inferenceGpu.available ? inferenceGpu.memoryTotalGb : undefined,
+      gpuGb: inferenceGpu.available
+        ? inferenceGpu.unifiedHostLimitGb ?? inferenceGpu.memoryTotalGb
+        : undefined,
       gpuCount: inferenceGpu.deviceCount,
       audioCppCardGb: hubAudioCardGb,
       systemRamGb:
@@ -2024,6 +2026,7 @@ export function ModelsPage() {
       vramInfo,
       inferenceGpu.available,
       inferenceGpu.memoryTotalGb,
+      inferenceGpu.unifiedHostLimitGb,
       inferenceGpu.deviceCount,
       hubAudioCardGb,
       inferenceGpu.systemRamAvailableGb,

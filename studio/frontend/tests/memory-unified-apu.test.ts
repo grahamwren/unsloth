@@ -511,6 +511,26 @@ test("the 8060S with a 512 MiB framebuffer and 112 GiB GTT stays within Linux RA
   }
 });
 
+test("the 8060S pod's GPU view cannot exceed the 16 GiB host limit", () => {
+  const devices = [{
+    ...APU_POOL.devices[0], memoryTotalGb: 112, memoryFreeGb: 103.57,
+    sharedMemory: true, sharedMemoryHostBackedGb: 112,
+  }];
+  for (const pinnedDevices of [[], devices]) {
+    const capacity = resolveMemoryCapacityGb({
+      ...APU_HOST, hostDevices: devices, pinnedDevices,
+      hostGpuTotalGb: 112, hostDedicatedGpuTotalGb: 0, systemRamTotalGb: 16,
+      unifiedMemory: true, unifiedPoolReportedAsGpuMemory: false, gpuBudgetFraction: 0.97,
+    });
+    assert.equal(capacity.singleMemoryPool, true);
+    assert.equal(capacity.totalCapacityGb, 16);
+    assert.ok(capacity.gpuCapacityGb <= 16);
+    const usableSystemRamGb = 9.01 - 2;
+    const free = resolveFreeGpuCapacityGb({ ...APU_POOL, devices, usableSystemRamGb });
+    assert.equal(free.gb, usableSystemRamGb);
+  }
+});
+
 test("the 8060S load panel checks GPU and CPU placement against their own free bytes", () => {
   // Linux 7.4, 96 GiB reserved. GTT (16,704,925,696 bytes) maps host RAM.
   const device = {

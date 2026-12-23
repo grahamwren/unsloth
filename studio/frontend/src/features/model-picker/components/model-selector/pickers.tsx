@@ -8285,7 +8285,7 @@ export function HubModelPicker({
                               loraModelList={hubModelList}
                               expandedGguf={expandedGguf}
                               setExpandedGguf={setExpandedGguf}
-                              gpu={inferenceGpu}
+                              gpu={loadScopedGpu(inferenceGpu, false)}
                             />
                           ),
                         ),
@@ -8473,7 +8473,7 @@ export function HubModelPicker({
                         loraModelList={hubModelList}
                         expandedGguf={expandedGguf}
                         setExpandedGguf={setExpandedGguf}
-                        gpu={inferenceGpu}
+                        gpu={loadScopedGpu(inferenceGpu, false)}
                       />
                     )}
                   </>

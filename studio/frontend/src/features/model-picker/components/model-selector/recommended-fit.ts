@@ -329,6 +329,7 @@ export function loadScopedGpu<
   T extends {
     available: boolean;
     memoryTotalGb: number;
+    unifiedHostLimitGb?: number;
     maxDeviceMemoryGb: number;
     loadDeviceMemoryGb: number;
     loadDeviceSharedMemory?: boolean;
@@ -338,7 +339,12 @@ export function loadScopedGpu<
     deviceCount?: number;
   },
 >(gpu: T, taskScoped: boolean): T & { deviceCount?: number } {
-  if (!taskScoped || !gpu.available) return gpu;
+  if (!gpu.available) return gpu;
+  if (!taskScoped) {
+    return gpu.unifiedHostLimitGb === undefined
+      ? gpu
+      : { ...gpu, memoryTotalGb: gpu.unifiedHostLimitGb };
+  }
   const deviceGb = gpu.loadDeviceMemoryGb || gpu.maxDeviceMemoryGb;
   if (deviceGb <= 0) return gpu;
   return {
@@ -607,6 +613,7 @@ export function chatGgufFit(
   sizeBytes: number | undefined,
   gpu: {
     memoryTotalGb: number;
+    unifiedHostLimitGb?: number;
     systemRamAvailableGb: number;
     budgetKnown: boolean;
     deviceCount: number;
@@ -623,7 +630,7 @@ export function chatGgufFit(
   if (sizeBytes == null) return null;
   if (!anyBudget) return "oom";
   const fit = classifyGgufFit(sizeBytes, {
-    gpuGb: gpu.memoryTotalGb,
+    gpuGb: gpu.unifiedHostLimitGb ?? gpu.memoryTotalGb,
     systemRamGb: gpu.systemRamAvailableGb,
     budgetFraction,
     gpuCount: gpu.deviceCount,

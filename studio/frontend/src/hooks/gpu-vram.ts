@@ -22,6 +22,23 @@ export interface GpuMemoryTotalsGb {
   total: number;
 }
 
+/** A container can see the whole GTT heap while only being allowed to charge part of it. */
+export function unifiedHostLimitGb(
+  devices: readonly MemoryTotalDevice[],
+  hostGb: number,
+): number | undefined {
+  const device = devices[0];
+  return devices.length === 1 &&
+    device.unified_memory === true &&
+    Number.isFinite(device.memory_total_gb) &&
+    device.shared_memory_host_backed_gb === device.memory_total_gb &&
+    Number.isFinite(hostGb) &&
+    hostGb > 0 &&
+    hostGb < (device.memory_total_gb ?? 0)
+    ? hostGb
+    : undefined;
+}
+
 export interface VramReportingGpu {
   devices?: VramReportingDevice[];
   /** Windows ROCm only, when no single device's usage could be attributed (#7452). */
@@ -338,23 +355,26 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   const capacityDevices = pinGoverns
     ? input.pinnedDevices
     : (input.hostDevices ?? []);
-  const capacityDeviceTotals = gpuMemoryTotalsGb(
-    capacityDevices.map((device) => ({
-      memory_total_gb: device.memoryTotalGb,
-      shared_memory: device.sharedMemory === true,
-      unified_memory: device.unifiedMemory === true,
-      shared_memory_host_backed_gb: device.sharedMemoryHostBackedGb,
-    })),
-  );
+  const capacityRows = capacityDevices.map((device) => ({
+    memory_total_gb: device.memoryTotalGb,
+    shared_memory: device.sharedMemory === true,
+    unified_memory: device.unifiedMemory === true,
+    shared_memory_host_backed_gb: device.sharedMemoryHostBackedGb,
+  }));
+  const capacityDeviceTotals = gpuMemoryTotalsGb(capacityRows);
   const canBudgetByDevice =
     capacityDevices.length > 0 &&
     Math.abs(capacityDeviceTotals.total - rawGpuCapacityGb) <= 0.01;
   const budgetedGpuMemory = canBudgetByDevice
     ? budgetedGpuMemoryGb(capacityDevices, budget)
     : null;
+  const hostLimit = canBudgetByDevice && input.unifiedPoolReportedAsGpuMemory === false
+    ? unifiedHostLimitGb(capacityRows, input.systemRamTotalGb)
+    : undefined;
   const gpuCapacityGb =
-    budgetedGpuMemory?.total ??
-    Math.round(rawGpuCapacityGb * budget * 100) / 100;
+    hostLimit !== undefined
+      ? roundToDevicePrecision(hostLimit * budget)
+      : budgetedGpuMemory?.total ?? roundToDevicePrecision(rawGpuCapacityGb * budget);
   const dedicatedCapacityGb =
     budgetedGpuMemory?.independent ??
     Math.round(rawDedicatedCapacityGb * budget * 100) / 100;

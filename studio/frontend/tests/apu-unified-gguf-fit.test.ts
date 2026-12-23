@@ -112,6 +112,48 @@ test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
   assert.notEqual(fitOn(gpu, 130), "marginal");
 });
 
+test("the 8060S pod keeps physical GTT telemetry but prices GGUF loads within its 16 GiB limit", async () => {
+  const { chatGgufFit, loadScopedGpu } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  for (const [availableGb, vramFreeGb, expected] of [
+    [15.25, 108.66, 12],
+    [9.01, 103.57, 5.75],
+    [3, 103.57, 0],
+    [0, 103.57, 0],
+    [NaN, 103.57, 0],
+  ]) {
+    const gpu = inferenceOn({
+      available: true,
+      backend: "rocm",
+      devices: [{
+        index: 0, name: "AMD Radeon 8060S Graphics", memory_total_gb: 112,
+        vram_free_gb: vramFreeGb, shared_memory: true, unified_memory: true,
+        shared_memory_host_backed_gb: 112,
+      }],
+    }, { totalGb: 16, availableGb });
+    assert.equal(gpu.memoryTotalGb, 112);
+    assert.equal(gpu.systemRamAvailableGb, 0);
+    assert.equal(gpu.unifiedLoadBudgetGb, expected);
+    assert.equal(gpu.unifiedLoadCeilingGb, expected);
+    const picker = loadScopedGpu(gpu, false);
+    assert.equal(picker.memoryTotalGb, 16);
+    for (const loadFreesResident of [false, true]) {
+      for (const [size, verdict] of [
+        [2, expected > 0 ? "fits" : "marginal"],
+        [8, expected === 12 ? "fits" : "marginal"],
+        [18, "oom"],
+      ] as const) {
+        assert.equal(
+          chatGgufFit(size * GiB, gpu, { loadFreesResident }),
+          verdict === "fits" ? null : verdict,
+        );
+        assert.equal(fitOn(picker, size * 1.15 + 1, loadFreesResident), verdict);
+      }
+    }
+  }
+});
+
 test("the Vulkan iGPU row the reporter loads through gets the same reserve", () => {
   const gpu = strixHaloVulkan();
   assert.equal(gpu.unifiedLoadBudgetGb, 94.5);

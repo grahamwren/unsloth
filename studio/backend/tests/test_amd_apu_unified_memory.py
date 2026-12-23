@@ -385,6 +385,25 @@ class TestTheApuBudgetIsCappedByHostRam:
         )
         return LlamaCppBackend._get_gpu_memory()
 
+    @pytest.mark.parametrize("available, hip_free", [(15.25, 108.66), (9.01, 103.57)])
+    def test_the_8060s_gtt_pool_obeys_the_pods_remaining_ram(self, monkeypatch, available, hip_free):
+        gib = 1024**3
+        torch = _fake_torch("7.2", ["gfx1151"])
+        torch.cuda.mem_get_info = lambda i: (int(hip_free * gib), 112 * gib)
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        monkeypatch.setattr("core.inference.llama_cpp.sys.platform", "linux")
+        monkeypatch.setattr("utils.host_memory.system_available_mib", lambda: 118_410_952 // 1024)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_cgroup_memory_budgets",
+            staticmethod(lambda: [(int(available * gib), 16 * gib)]),
+        )
+        rows = LlamaCppBackend._get_gpu_memory_torch(None, False)
+        assert rows == [(0, int(available * 1024) - 1024, 0)]
+        free = LlamaCppBackend._available_system_memory_mib()
+        assert LlamaCppBackend._apu_ram_shortfall_message(2 * gib, free) is None
+        assert LlamaCppBackend._apu_ram_shortfall_message(18 * gib, free)
+
     def test_the_sentinel_is_capped(self, monkeypatch):
         assert self._probe(monkeypatch, "gfx1151", 100_000, 12_000) == [(0, 12_000 - 1024, 0)]
 
