@@ -5919,6 +5919,7 @@ class _TrackedCancel:
         )
         self._slot = None
         self._routed = None
+        self._gpu_generation = None
 
     @classmethod
     def for_payload(
@@ -5938,6 +5939,11 @@ class _TrackedCancel:
         )
 
     def __enter__(self):
+        if self._active is not None and not self._active.external:
+            from core.inference.gpu_arbiter import CHAT, generation
+            lease = generation(CHAT)
+            lease.__enter__()
+            self._gpu_generation = lease
         # keep registration and pending-cancel consumption atomic with concurrent cancellation.
         should_cancel = False
         with _CANCEL_LOCK:
@@ -5977,6 +5983,9 @@ class _TrackedCancel:
                 bucket.discard(self.event)
                 if not bucket:
                     _CANCEL_REGISTRY.pop(k, None)
+        if self._gpu_generation is not None:
+            lease, self._gpu_generation = self._gpu_generation, None
+            lease.__exit__(*exc)
         if self._active is not None:
             self._active.__exit__(*exc)
         if self._slot is not None:
@@ -15253,15 +15262,17 @@ async def _free_for_chat(
     sink = gpu_arbiter.eviction_sink.get()
     slots: list = sink if sink is not None else []
     before = len(slots)
-    freed = await asyncio.to_thread(
-        gpu_residency.free_for,
-        gpu_arbiter.CHAT,
-        exc.gpu_indices,
-        "a chat model",
-        slots,
-        short_mib = exc.short_mib,
-        media_only = media_only,
-    )
+    def make_room():
+        return gpu_residency.free_for(
+            gpu_arbiter.CHAT,
+            exc.gpu_indices,
+            "a chat model",
+            slots,
+            short_mib = exc.short_mib,
+            media_only = media_only,
+        )
+
+    freed = await gpu_arbiter.schedule_load(gpu_arbiter.CHAT, make_room, {})
     if sink is None:
         evicted += [s["model"] for s in slots[before:] if s.get("model")]
     return freed
@@ -21050,6 +21061,14 @@ def _unload_may_evict(model_path: str) -> bool:
     return _unload_evicts_standard_backend(backend, model_path)
 
 
+@studio_router.get("/gpu-queue")
+async def gpu_queue(current_subject: str = Depends(get_current_subject)):
+    """Only this account's handoffs, without model, device, request or account identifiers."""
+    from core.inference.gpu_scheduler import scheduler
+
+    return {"jobs": scheduler.snapshot(current_account_id())}
+
+
 @studio_router.get("/active-generations")
 async def get_active_generations(
     fastapi_request: Request,
@@ -23861,12 +23880,35 @@ async def _load_model_impl(
                         restoring_chat_swap = restoring_chat_swap,
                     )
                 )
-                await asyncio.to_thread(
-                    acquire_for_request,
-                    CHAT,
-                    lambda: gguf_load_stack.enter_context(chat_load_in_flight()),
-                    **handoff_kwargs,
-                )
+                from core.inference.gpu_arbiter import schedule_load
+
+                # Disconnect can close the route stack while a worker is still
+                # evicting. Never leave a late registration on a closed stack.
+                marker_lock = threading.Lock()
+                abandoned = False
+
+                def register_chat():
+                    with marker_lock:
+                        if abandoned:
+                            raise HTTPException(409, "Model load cancelled")
+                        gguf_load_stack.enter_context(chat_load_in_flight())
+
+                def claim_chat():
+                    _raise_if_scoped_load_cancelled()
+                    return acquire_for_request(
+                        CHAT,
+                        register_chat,
+                        **handoff_kwargs,
+                    )
+
+                try:
+                    await schedule_load(
+                        CHAT, claim_chat, handoff_kwargs,
+                        kind = "audio" if getattr(config, "audio_type", None) else CHAT,
+                    )
+                finally:
+                    with marker_lock:
+                        abandoned = True
             except Exception as exc:
                 from core.inference.gpu_arbiter import OwnerChangedError
                 if isinstance(exc, OwnerChangedError):
@@ -59477,7 +59519,8 @@ async def load_diffusion_model_gated(
                         preflight.lock.release()
                     eviction_sink.reset(sink_token)
 
-            from core.inference.chat_swap_kv import acquire_then_close, save_chat_kv_before_swap
+            from core.inference.chat_swap_kv import save_chat_kv_before_swap
+            from core.inference.gpu_arbiter import schedule_load
 
             swap = await save_chat_kv_before_swap(DIFFUSION, "image", **fit_kwargs)
             try:
@@ -59485,7 +59528,11 @@ async def load_diffusion_model_gated(
             except BaseException:
                 swap.close()
                 raise
-            status_dict = await acquire_then_close(swap, _acquire_and_begin)
+            status_dict = await schedule_load(
+                DIFFUSION, _acquire_and_begin, fit_kwargs,
+                check = lambda: raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED),
+                cleanup = swap.close,
+            )
         else:
             # A CPU-only native load never touches the GPU, but switching FROM a previous GPU load leaves DIFFUSION marked as owner, so release (owner-guarded).
             await asyncio.to_thread(release, DIFFUSION)

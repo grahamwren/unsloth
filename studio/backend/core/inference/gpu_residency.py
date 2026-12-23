@@ -1310,8 +1310,7 @@ def _evict_resident(
         raise arb.GpuBusyForAnotherAccountError(name, busy)
     slots = arb.resident_slots(name) or [{"kind": _MEDIA_KIND.get(name, "chat"), "model": ""}]
     logger.info("gpu_arbiter: evicting %s to make room", name)
-    arb._EVICTORS[name]()
-    arb._drop_resident(name)
+    arb.evict_idle(name)
     _record_evicted(slots, evicted, freed)
 
 

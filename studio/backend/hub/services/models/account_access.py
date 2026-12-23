@@ -167,6 +167,14 @@ def _holders_locked(modality: str) -> list[str]:
 @contextmanager
 def media_generation_slot(modality: str):
     """Entered only with the slot held, so a queued request is not the running one."""
+    from core.inference.gpu_arbiter import generation
+
+    with generation(modality), _track_slot(modality):
+        yield
+
+
+@contextmanager
+def _track_slot(modality):
     account_id = current_account_id()
     riders = []
     if os.environ.get("UNSLOTH_IMAGE_BATCH_RIDER_GUARD", "1") != "0":

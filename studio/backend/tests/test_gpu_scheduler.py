@@ -11,9 +11,10 @@ from core.inference.gpu_scheduler import Busy, Scheduler
 
 
 async def until(predicate):
-    async with asyncio.timeout(3):
+    async def poll():
         while not predicate():
             await asyncio.sleep(0.001)
+    await asyncio.wait_for(poll(), 3)
 
 
 @pytest.mark.anyio
@@ -106,3 +107,152 @@ async def test_failed_work_never_replayed():
         await queue.run("chat", fail)
     assert calls == [1]
     await queue.run("video", lambda: None)
+
+
+@pytest.fixture
+def arbiter(monkeypatch):
+    from core.inference import gpu_arbiter as arb
+
+    monkeypatch.setattr(arb, "_owner", None)
+    for attr in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
+        monkeypatch.setattr(arb, attr, {})
+    for attr in ("_owner_account", "_prior_account"):
+        monkeypatch.setattr(arb, attr, None)
+    monkeypatch.setattr(arb, "other_accounts_active", lambda account: 0)
+    for owner in arb._EVICTORS:
+        monkeypatch.setitem(arb._EVICTORS, owner, lambda: None)
+    return arb
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("owner", ["chat", "diffusion", "video"])
+async def test_active_resident_drains_before_off_handoff(arbiter, owner):
+    arb = arbiter
+    incoming = arb.VIDEO if owner == arb.CHAT else arb.CHAT
+    arb.acquire_for(owner)
+    attempted, registered = threading.Event(), threading.Event()
+
+    def load():
+        attempted.set()
+        arb.acquire_for_request(incoming, registered.set)
+
+    with arb.generation(owner), arb.generation(owner):
+        task = asyncio.create_task(arb.schedule_load(incoming, load, {}))
+        await until(attempted.is_set)
+        await asyncio.sleep(0.06)
+        assert arb.holds(owner) and not registered.is_set()
+        assert arb._lock.acquire(blocking = False)
+        arb._lock.release()
+    await asyncio.wait_for(task, 2)
+    assert registered.is_set() and arb.holds(incoming)
+
+
+def test_fit_only_fences_actual_victim(arbiter, monkeypatch):
+    arb = arbiter
+    from core.inference import gpu_residency as res
+    monkeypatch.setattr(arb, "physical_gpu_ids", lambda ids: frozenset(ids) if ids else None)
+    monkeypatch.setattr(res, "foreign_on", lambda *args: 0)
+    arb.acquire_for(arb.DIFFUSION, gpu_ids = [0])
+    with arb.generation(arb.DIFFUSION):
+        arb.acquire_for(arb.VIDEO, policy = "fit", gpu_ids = [1])
+        with pytest.raises(Busy):
+            arb.acquire_for(arb.CHAT, policy = "fit", gpu_ids = [0], evict_first = True)
+        assert set(arb.residents()) == {arb.DIFFUSION, arb.VIDEO}
+
+
+def test_generation_cannot_slip_into_eviction(arbiter, monkeypatch):
+    arb = arbiter
+    arb.acquire_for(arb.VIDEO)
+
+    def evict():
+        with pytest.raises(HTTPException) as refused:
+            with arb.generation(arb.VIDEO):
+                pytest.fail("late generation admitted")
+        assert refused.value.status_code == 409
+
+    monkeypatch.setitem(arb._EVICTORS, arb.VIDEO, evict)
+    arb.acquire_for(arb.CHAT)
+
+
+def test_shutdown_does_not_release_in_flight_worker():
+    queue = Scheduler()
+    started, release, cleaned = threading.Event(), threading.Event(), threading.Event()
+
+    def work():
+        started.set()
+        release.wait(4)
+
+    async def request():
+        task = asyncio.create_task(queue.run("export", work, account = "me", cleanup = cleaned.set))
+        await until(started.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # asyncio.run cancels all remaining tasks before joining its executor.
+        remaining = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in remaining:
+            task.cancel()
+        await asyncio.gather(*remaining, return_exceptions = True)
+        await asyncio.sleep(0)
+        assert queue.snapshot("me") == [{"kind": "export", "state": "running"}]
+        assert not cleaned.is_set()
+        release.set()
+
+    asyncio.run(request())
+    assert cleaned.is_set() and not queue.snapshot("me")
+
+
+@pytest.mark.anyio
+async def test_busy_handoff_does_not_block_compatible_work():
+    queue = Scheduler()
+    ready = threading.Event()
+
+    def attempt():
+        if not ready.is_set():
+            raise Busy()
+
+    pending = asyncio.create_task(queue.run("training", attempt, account = "one"))
+    await until(lambda: queue.snapshot("one"))
+    await asyncio.wait_for(queue.run("audio", ready.set, account = "two"), 1)
+    await pending
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["chat", "audio"])
+async def test_actual_route_tracker_keeps_stream_alive_during_media_load(arbiter, kind):
+    from routes import inference
+
+    arb = arbiter
+    arb.acquire_for(arb.CHAT)
+    cancelled, registered, attempted = threading.Event(), threading.Event(), threading.Event()
+
+    def claim():
+        attempted.set()
+        arb.acquire_for_request(arb.VIDEO, registered.set)
+
+    with inference._TrackedCancel(cancelled, kind = kind):
+        pending = asyncio.create_task(arb.schedule_load(arb.VIDEO, claim, {}))
+        await until(attempted.is_set)
+        await asyncio.sleep(0.06)
+        assert not registered.is_set() and not cancelled.is_set()
+        assert (await inference.gpu_queue("me"))["jobs"][0]["kind"] == arb.VIDEO
+    await asyncio.wait_for(pending, 2)
+    assert registered.is_set() and not (await inference.gpu_queue("me"))["jobs"]
+
+
+@pytest.mark.anyio
+async def test_decision_eviction_retries_only_before_registration(arbiter, monkeypatch):
+    arb = arbiter
+    arb.acquire_for(arb.DECISIONS)
+    calls = []
+
+    def evict():
+        calls.append("evict")
+        if len(calls) == 1:
+            raise arb.GpuOwnerBusyError(arb.DECISIONS)
+
+    monkeypatch.setitem(arb._EVICTORS, arb.DECISIONS, evict)
+    await arb.schedule_load(
+        arb.CHAT, lambda: arb.acquire_for_request(arb.CHAT, lambda: calls.append("load")), {}
+    )
+    assert calls == ["evict", "evict", "load"]

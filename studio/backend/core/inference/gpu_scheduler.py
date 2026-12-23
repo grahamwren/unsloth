@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from contextvars import copy_context
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -27,6 +28,8 @@ class _Job:
     background: bool
     submitted: float
     running: bool = False
+    abandoned: bool = False
+    retry_at: float = 0
 
     def overlaps(self, other):
         return (
@@ -55,7 +58,14 @@ class Scheduler:
         with self._lock:
             now = self._clock()
             # Stable minimum gives FIFO within a class. Promote after 30s, even under steady chat traffic.
-            contenders = [other for other in self._jobs if job.overlaps(other)]
+            # A blocked transition yields until its next probe. Work that
+            # finishes a suspended chat or frees a resident can run meanwhile.
+            contenders = [
+                other for other in self._jobs
+                if job.overlaps(other) and (other.running or other.retry_at <= now)
+            ]
+            if job not in contenders:
+                return False
             if any(other.running for other in contenders):
                 return False
             first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
@@ -64,25 +74,49 @@ class Scheduler:
             job.running = True
             return True
 
-    def _remove(self, job):
-        with self._lock:
-            self._jobs.remove(job)
-
     async def run(
-        self, kind, work, *, devices = None, account = None, background = False,
-        timeout = 120, check = None,
+        self,
+        kind,
+        work,
+        *,
+        devices = None,
+        account = None,
+        background = False,
+        timeout = 120,
+        check = None,
+        cleanup = None,
     ):
         """Run synchronous work off-loop. A cancelled caller cannot release a live worker's claim."""
         account = account or current_account_id()
-        job = _Job(kind, account, None if devices is None else frozenset(devices), background, self._clock())
-        with self._lock:
-            if len(self._jobs) >= self._limit or sum(
-                j.account == account for j in self._jobs
-            ) >= self._per_account:
-                raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
-            self._jobs.append(job)
-        detached = False
+        devices = None if devices is None else frozenset(devices)
+        job = _Job(kind, account, devices, background, self._clock())
+
+        def attempt():
+            # Release from the thread itself. During loop shutdown even a
+            # shielded asyncio Task can finish before its executor thread.
+            try:
+                if not job.abandoned:
+                    return work()
+            finally:
+                with self._lock:
+                    job.running = False
+                    abandoned = job.abandoned
+                    if abandoned:
+                        self._jobs.remove(job)
+                if abandoned and cleanup:
+                    cleanup()
+
+        loop = asyncio.get_running_loop()
+        admitted = False
         try:
+            with self._lock:
+                admitted = len(self._jobs) < self._limit and sum(
+                    j.account == account for j in self._jobs
+                ) < self._per_account
+                if admitted:
+                    self._jobs.append(job)
+            if not admitted:
+                raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
             while True:
                 if check is not None:
                     check()
@@ -90,26 +124,29 @@ class Scheduler:
                 if remaining <= 0:
                     raise HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
                 if self._claim(job):
-                    task = asyncio.create_task(asyncio.to_thread(work))
                     try:
-                        return await asyncio.shield(task)
+                        future = loop.run_in_executor(None, copy_context().run, attempt)
+                    except BaseException:
+                        with self._lock:
+                            job.running = False
+                        raise
+                    try:
+                        return await asyncio.shield(future)
                     except asyncio.CancelledError:
-                        detached = True
-
-                        def finished(done):
-                            self._remove(job)
-                            if not done.cancelled():
-                                done.exception()
-
-                        task.add_done_callback(finished)
+                        future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
                         raise
                     except Busy:
                         with self._lock:
-                            job.running = False
+                            job.retry_at = self._clock() + 0.05
                 await asyncio.sleep(min(0.05, remaining))
         finally:
-            if not detached:
-                self._remove(job)
+            with self._lock:
+                job.abandoned = True
+                deferred = job.running
+                if admitted and not deferred:
+                    self._jobs.remove(job)
+            if not deferred and cleanup:
+                cleanup()
 
 
 scheduler = Scheduler()

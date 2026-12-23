@@ -669,14 +669,125 @@ def require_no_foreign_generations(
         raise exc.as_http_exception(path) from exc
 
 
+# Separate from _lock: a generation can start under a backend lock, while an
+# evictor takes backend locks under _lock. Neither side waits on the other.
+_activity_lock = threading.Lock()
+_running: dict[str, int] = {}
+_draining: set[str] = set()
+_scheduled = ContextVar("scheduled_gpu_handoff", default = False)
+
+
+@contextmanager
+def generation(owner: str):
+    """Share the resident across batches. CPU-only backends have no GPU claim."""
+    with _activity_lock:
+        tracked = holds(owner)
+        if tracked and owner in _draining:
+            from fastapi import HTTPException
+            raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
+        if tracked:
+            _running[owner] = _running.get(owner, 0) + 1
+    try:
+        yield
+    finally:
+        if tracked:
+            with _activity_lock:
+                _running[owner] -= 1
+                if not _running[owner]:
+                    del _running[owner]
+
+
+@contextmanager
+def drain(owners):
+    """Reserve victims before teardown, without holding a lock during teardown."""
+    from core.inference.gpu_scheduler import Busy
+
+    owners = set(owners)
+    with _activity_lock:
+        if owners.intersection(_running) or owners.intersection(_draining):
+            raise Busy("GPU work is still running.")
+        _draining.update(owners)
+    try:
+        yield
+    finally:
+        with _activity_lock:
+            _draining.difference_update(owners)
+
+
+def _check_loading(owner):
+    # Only physical loads, not pending requests waiting to acquire this same gate.
+    from core.inference.gpu_scheduler import Busy
+
+    if owner == CHAT:
+        from core.inference.llama_cpp import chat_load_active
+        loading = chat_load_active()
+    elif owner in (DIFFUSION, VIDEO):
+        from core.inference.media_keepwarm import engine_if_imported
+        engine = engine_if_imported(owner)
+        loading = engine is not None and engine.loading_repo_ids()
+    else:
+        return
+    if loading:
+        raise Busy("GPU model is loading.")
+
+
+def evict_idle(owner):
+    """Called under _lock after the existing account and placement checks."""
+    from core.inference.gpu_residency import image_swap_owns_chat_load_gate
+    from core.inference.gpu_scheduler import Busy
+
+    # Explicit chat tool swaps suspend their own chat under the lifecycle gates.
+    swap = owner == CHAT and image_swap_owns_chat_load_gate.get()
+    with nullcontext() if swap else drain([owner]):
+        if _scheduled.get():
+            _check_loading(owner)
+        try:
+            _EVICTORS[owner]()
+        except GpuOwnerBusyError as exc:
+            # Only the Decision evictor has a non-blocking load/decide interlock.
+            if owner == DECISIONS and _scheduled.get():
+                raise Busy() from exc
+            raise
+        _drop_resident(owner)
+
+
+async def schedule_load(owner, work, placement, *, check = None, kind = None, cleanup = None):
+    """Queue before acquiring any training, registration or arbiter locks."""
+    from core.inference.gpu_scheduler import scheduler
+    from hub.services.models.account_access import require_live_account
+
+    def attempt():
+        require_live_account()
+        if check is not None:
+            check()
+        token = _scheduled.set(True)
+        try:
+            return work()
+        finally:
+            _scheduled.reset(token)
+
+    devices = None
+    if placement.get("policy", "off") != "off":
+        devices = physical_gpu_ids(placement.get("gpu_ids")) or placement.get("need_mib")
+    return await scheduler.run(
+        kind or owner, attempt, devices = devices, check = check, cleanup = cleanup
+    )
+
+
 def acquire_for_request(
     owner: str,
     register = None,
     **kwargs,
 ) -> Any:
+    from core.inference.gpu_scheduler import Busy
     from core.inference.gpu_residency import ChatLoadInFlightRefusal
     try:
         return acquire_for(owner, register, **kwargs)
+    except Busy as exc:
+        if _scheduled.get():
+            raise
+        from fastapi import HTTPException
+        raise HTTPException(409, str(exc), headers = {"Retry-After": "2"}) from exc
     except (GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError) as exc:
         raise exc.as_http_exception() from exc
 
@@ -724,7 +835,12 @@ def acquire_for(
     acting = account_id or current_account_id()
     # The segmenter's VRAM goes to this owner: a mask call arriving before its register returns stays off the card.
     handover = owner != DIFFUSION or register is not None or replacing
-    with _lock, _handover_fence() if handover else nullcontext():
+    reload_media = owner in (DIFFUSION, VIDEO) and (register is not None or replacing)
+    with (
+        _lock,
+        _handover_fence() if handover else nullcontext(),
+        drain([owner]) if reload_media else nullcontext(),
+    ):
         if admit is not None:
             admit()
         if expected_current is not None and (_owner, _owner_epoch) != expected_current:
@@ -781,9 +897,8 @@ def acquire_for(
             for name in others:
                 logger.info("gpu_arbiter: evicting %s for %s", name, owner)
                 unloading = resident_slots(name) if sink is not None else []
-                _EVICTORS[name]()
+                evict_idle(name)
                 note_evictions(unloading, sink)
-                _drop_resident(name)
         _release_idle_restyle_server()
         if owner != VIDEO and not (coreside and VIDEO in _residents):
             # A resident H3 sd-server sits outside every owner's teardown.

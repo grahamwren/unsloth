@@ -725,7 +725,8 @@ async def load_video_model_gated(
                         preflight.lock.release()
                     eviction_sink.reset(token)
 
-            from core.inference.chat_swap_kv import acquire_then_close, save_chat_kv_before_swap
+            from core.inference.chat_swap_kv import save_chat_kv_before_swap
+            from core.inference.gpu_arbiter import schedule_load
 
             swap = await save_chat_kv_before_swap(VIDEO, "video", **fit_kwargs)
             try:
@@ -733,7 +734,11 @@ async def load_video_model_gated(
             except BaseException:
                 swap.close()
                 raise
-            status_dict = await acquire_then_close(swap, _acquire_and_begin)
+            status_dict = await schedule_load(
+                VIDEO, _acquire_and_begin, fit_kwargs,
+                check = lambda: raise_if_load_cancelled(_VIDEO_LOAD_CANCELLED),
+                cleanup = swap.close,
+            )
         else:
             await asyncio.to_thread(release, VIDEO)
             status_dict = await asyncio.to_thread(begin)

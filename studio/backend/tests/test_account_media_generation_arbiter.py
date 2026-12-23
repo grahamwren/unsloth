@@ -7,6 +7,7 @@ import pytest
 
 import core.inference.gpu_arbiter as arb
 from auth import policy
+from core.inference.gpu_scheduler import Busy
 from hub.services.models import account_access
 from utils.account_context import AccountContext, bind_account, reset_account, run_as
 
@@ -53,21 +54,27 @@ def test_video_generation_blocks_foreign_chat_load(calls, monkeypatch):
     assert calls == []
 
 
-def test_own_image_generation_does_not_block_own_load(calls):
+def test_own_image_generation_delays_own_load(calls):
     run_as(ALICE, arb.acquire_for, arb.DIFFUSION, lambda: None)
     token = bind_account(ALICE)
     try:
         with account_access.media_generation_slot("diffusion"):
-            run_as(ALICE, arb.acquire_for, arb.CHAT, lambda: None)
+            with pytest.raises(Busy):
+                run_as(ALICE, arb.acquire_for, arb.CHAT, lambda: None)
+        assert calls == []
+        run_as(ALICE, arb.acquire_for, arb.CHAT, lambda: None)
     finally:
         reset_account(token)
     assert calls == ["evict-diffusion"]
     assert arb.current_owner() == arb.CHAT
 
 
-def test_single_user_install_still_evicts_during_a_generation(calls, monkeypatch):
+def test_single_user_install_does_not_evict_during_a_generation(calls, monkeypatch):
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: False)
     arb.acquire_for(arb.DIFFUSION, lambda: None)
     with account_access.media_generation_slot("diffusion"):
-        arb.acquire_for(arb.CHAT, lambda: None)
+        with pytest.raises(Busy):
+            arb.acquire_for(arb.CHAT, lambda: None)
+    assert calls == []
+    arb.acquire_for(arb.CHAT, lambda: None)
     assert calls == ["evict-diffusion"]
