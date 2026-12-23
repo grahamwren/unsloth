@@ -75,3 +75,57 @@ test("the breakdown preserves free space even when an inventory is stale", () =>
   });
   assert.equal(volumeBreakdown({ ...volume, freeBytes: null }), null);
 });
+
+test("live capacity follows the system and download roles without overriding unknown drives", () => {
+  const { liveVolume } = loadWithStubs<{
+    liveVolume: (
+      volume: unknown,
+      info: unknown,
+    ) => { freeBytes: number | null };
+  }>(
+    new URL(
+      "../src/features/settings/components/storage-overview.tsx",
+      import.meta.url,
+    ),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/ui/tooltip": {},
+      "@/lib/utils": {},
+      "@hugeicons/core-free-icons": {},
+      "@hugeicons/react": {},
+    },
+  );
+  const volume = {
+    system: false,
+    downloads: true,
+    totalBytes: 201.803e9,
+    freeBytes: 50e9,
+  };
+  const info = {
+    status: "ready",
+    disk: { total_gb: 201.8, free_gb: 100 },
+    models_disk: { total_gb: 201.8, free_gb: 4 },
+  };
+  assert.equal(liveVolume(volume, info).freeBytes, 4e9);
+  assert.equal(liveVolume({ ...volume, system: true }, info).freeBytes, 100e9);
+  assert.equal(
+    liveVolume({ ...volume, downloads: false }, info).freeBytes,
+    50e9,
+  );
+  assert.equal(
+    liveVolume({ ...volume, totalBytes: 500e9 }, info).freeBytes,
+    50e9,
+  );
+  assert.equal(
+    liveVolume({ ...volume, freeBytes: null }, info).freeBytes,
+    null,
+  );
+  assert.equal(
+    liveVolume(volume, { ...info, models_disk: null }).freeBytes,
+    50e9,
+  );
+  assert.equal(
+    liveVolume(volume, { ...info, status: "error" }).freeBytes,
+    50e9,
+  );
+});

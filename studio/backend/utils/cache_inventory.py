@@ -8,11 +8,14 @@ import fnmatch
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
+import weakref
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -703,16 +706,21 @@ class LinkLedger:
         return self._single + sum(size for size, links, met in self._multi.values() if met >= links)
 
 
+_FILE_RECORD = struct.Struct("=QQ")
+
+
 class _OccupancyLedger:
     def __init__(self) -> None:
-        self.files: dict[int, dict[int | str, int]] = {}
+        self._seen: dict[int, dict[int | str, int]] = {}
+        self.files: dict[int, bytearray] = {}
+        self.exceptions: dict[int, dict[int | str, int]] = {}
         self.bytes = 0
         self.by_device: dict[int, int] = {}
         self.device_paths: dict[int, Path] = {}
 
     def add(self, info, path: Path | str) -> None:
         # Some network filesystems report st_ino 0: identify by path instead.
-        files = self.files.setdefault(info.st_dev, {})
+        files = self._seen.setdefault(info.st_dev, {})
         identity = info.st_ino or str(path)
         if identity in files:
             return
@@ -722,6 +730,23 @@ class _OccupancyLedger:
         self.by_device[info.st_dev] = self.by_device.get(info.st_dev, 0) + size
         if info.st_dev not in self.device_paths:
             self.device_paths[info.st_dev] = Path(path).parent
+
+    def compact(self) -> None:
+        # Even single-link files can recur under bind mounts. Keep exact
+        # identities, but release Python dicts and boxed ints after the scan.
+        while self._seen:
+            device, files = self._seen.popitem()
+            packed = self.files[device] = bytearray()
+            for inode, size in files.items():
+                if isinstance(inode, int) and 0 < inode < (1 << 64):
+                    packed.extend(_FILE_RECORD.pack(inode, size))
+                else:
+                    # Path fallback and Windows filesystems with wider IDs.
+                    self.exceptions.setdefault(device, {})[inode] = size
+
+    def records(self, device: int):
+        yield from _FILE_RECORD.iter_unpack(self.files[device])
+        yield from self.exceptions.get(device, {}).items()
 
 
 def _record_entry(
@@ -915,7 +940,7 @@ def _system_disk_device():
 
 
 def _system_disk_occupancy(occupancy: _OccupancyLedger) -> int:
-    from utils.system_disk import _SAME_POOL_SLACK
+    from utils.system_disk import same_storage_pool
 
     device = _system_disk_device()
     total = occupancy.by_device.get(device, 0)
@@ -933,7 +958,7 @@ def _system_disk_occupancy(occupancy: _OccupancyLedger) -> int:
             usage = shutil.disk_usage(occupancy.device_paths[other])
         except (OSError, ValueError):
             continue
-        if usage.total == system.total and abs(usage.free - system.free) < _SAME_POOL_SLACK:
+        if same_storage_pool(usage, system):
             total += size
     return total
 
@@ -1164,6 +1189,8 @@ def _flight_for(key: str) -> threading.Lock:
 def _walk_and_remember(definition: CacheDefinition, epoch: int) -> dict:
     begun = time.monotonic()
     entry = describe_cache(definition)
+    if "_occupancy" in entry:
+        entry["_occupancy"].compact()
     finished = time.monotonic()
     with _size_cache_lock:
         if _size_epochs.get(definition.key, 0) == epoch:
@@ -1252,6 +1279,36 @@ def _described(
         return _walk_and_remember(definition, epoch)
 
 
+@lru_cache(maxsize = 1)
+def _device_totals(snapshot: tuple) -> dict:
+    """Recompute only when a scan changes. Weak keys never pin invalidated scans."""
+    devices = {}
+    for key, reference in snapshot:
+        occupancy = reference()
+        category = "model_bytes" if key in {"hf_hub", "npu_models"} else "cache_bytes"
+        for device in occupancy.by_device:
+            devices.setdefault(device, []).append((category, occupancy))
+
+    totals = {}
+    for device, ledgers in devices.items():
+        row = totals[device] = {"model_bytes": 0, "cache_bytes": 0}
+        # Weights win over caches. Process the largest cache last so its
+        # single-scan identities need no second set during aggregation.
+        ledgers.sort(key = lambda pair: (pair[0] == "cache_bytes", len(pair[1].files[device])))
+        seen = set()
+        for index, (category, ledger) in enumerate(ledgers):
+            last = index == len(ledgers) - 1
+            if last and not seen:
+                row[category] += ledger.by_device[device]
+                continue
+            for identity, size in ledger.records(device):
+                if identity not in seen:
+                    row[category] += size
+                    if not last:
+                        seen.add(identity)
+    return totals
+
+
 def _storage_volumes(entries: list[dict]) -> list[dict]:
     """One row per device. A path identifies a probe location, never a volume."""
     system = _system_disk_device()
@@ -1274,42 +1331,44 @@ def _storage_volumes(entries: list[dict]) -> list[dict]:
     downloads = target_device(active.hub_cache) if active else None
     transfers = target_device(active.xet_cache) if active else None
 
-    # Prefer weights when a file is shared with a transfer cache. Compare the
-    # smaller key sets, without copying a potentially huge package index.
-    models = {"hf_hub", "npu_models"}
-    volumes = {}
-    counted = {}
-    for entry in sorted(entries, key = lambda item: item["key"] not in models):
+    snapshot = []
+    for entry in entries:
         occupancy = entry.get("_occupancy")
-        if occupancy is None:
-            continue
-        category = "model_bytes" if entry["key"] in models else "cache_bytes"
-        for device, files in occupancy.files.items():
-            paths.setdefault(device, occupancy.device_paths[device])
-            row = volumes.setdefault(device, {"model_bytes": 0, "cache_bytes": 0})
-            previous = counted.setdefault(device, [])
-            duplicates = set()
-            for index in previous:
-                duplicates.update(files.keys() & index.keys())
-            row[category] += occupancy.by_device[device] - sum(files[key] for key in duplicates)
-            previous.append(files)
+        if occupancy is not None:
+            snapshot.append((entry["key"], weakref.ref(occupancy)))
+            for device, path in occupancy.device_paths.items():
+                paths.setdefault(device, path)
+    volumes = _device_totals(tuple(snapshot))
 
-    result = []
+    from utils.system_disk import _locate, same_storage_pool
+
+    pools = []
     for device, path in paths.items():
         try:
-            # Cached measurements can outlive a mount.
-            usage = shutil.disk_usage(path) if device == system or path.stat().st_dev == device else None
+            # A download can remove the sampled directory between walks.
+            # Never use an ancestor on another device after an unmount.
+            probe, found = (path, system) if device == system else _locate(path)
+            usage = shutil.disk_usage(probe) if found == device else None
         except (OSError, ValueError):
             usage = None
-        result.append({
-            "system": device == system,
-            "downloads": device == downloads,
-            "transfers": device == transfers,
-            "total_bytes": usage.total if usage else None,
-            "free_bytes": usage.free if usage else None,
-            **volumes.get(device, {"model_bytes": 0, "cache_bytes": 0}),
-        })
-    return result
+        row = next((
+            row for reading, row in pools
+            if usage and reading and same_storage_pool(usage, reading)
+        ), None)
+        if row is None:
+            row = {
+                "system": False, "downloads": False, "transfers": False,
+                "total_bytes": usage.total if usage else None,
+                "free_bytes": usage.free if usage else None,
+                "model_bytes": 0, "cache_bytes": 0,
+            }
+            pools.append((usage, row))
+        row["system"] |= device == system
+        row["downloads"] |= device == downloads
+        row["transfers"] |= device == transfers
+        for category, size in volumes.get(device, {}).items():
+            row[category] += size
+    return [row for _, row in pools]
 
 
 def cache_inventory(*, refresh: bool = False) -> dict:

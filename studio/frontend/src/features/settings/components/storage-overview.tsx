@@ -6,6 +6,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import type { SystemInfoResponse } from "@/hooks/use-system";
+import type { StorageVolume } from "../api/caches";
 import { cn } from "@/lib/utils";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -227,4 +229,39 @@ export function volumeBreakdown(volume: {
   const models = Math.min(used, volume.modelBytes);
   const caches = Math.min(used - models, volume.cacheBytes);
   return { models, caches, other: used - models - caches, free: freeBytes };
+}
+
+// The system poll reports decimal GB rounded to hundredths. Only substitute
+// capacity for a matching role and size, never infer a role from capacity.
+export function liveVolume(
+  volume: StorageVolume,
+  info: SystemInfoResponse,
+): StorageVolume {
+  if (
+    info.status !== "ready" ||
+    volume.totalBytes === null ||
+    volume.freeBytes === null
+  ) {
+    return volume;
+  }
+  const reading = volume.system
+    ? info.disk
+    : volume.downloads
+      ? info.models_disk
+      : null;
+  if (
+    !reading ||
+    !Number.isFinite(reading.total_gb) ||
+    reading.total_gb <= 0 ||
+    Math.abs(reading.total_gb * 1e9 - volume.totalBytes) > 5e6 ||
+    !Number.isFinite(reading.free_gb) ||
+    reading.free_gb < 0 ||
+    reading.free_gb > reading.total_gb
+  ) {
+    return volume;
+  }
+  return {
+    ...volume,
+    freeBytes: Math.min(volume.totalBytes, Math.round(reading.free_gb * 1e9)),
+  };
 }

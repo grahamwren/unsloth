@@ -2074,3 +2074,95 @@ def test_unreadable_download_capacity_keeps_weights_off_system(
     assert system["model_bytes"] == 0
     assert target["downloads"] and target["model_bytes"] == 7
     assert target["total_bytes"] is target["free_bytes"] is None
+
+
+@pytest.mark.parametrize("gap, expected", [(1024, 1), (2 << 30, 2)])
+def test_volume_pooling_matches_system_poll_for_equal_size_devices(
+    monkeypatch, isolated_caches, gap, expected
+):
+    from types import SimpleNamespace
+
+    _write(isolated_caches / "hub/model", "weights")
+    _write(isolated_caches / "xet/chunk", "abc")
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", (
+        definition_for("hf_hub"), definition_for("hf_xet"),
+    ))
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: -1)
+    monkeypatch.setattr(
+        cache_inventory.shutil, "disk_usage",
+        lambda path: SimpleNamespace(
+            total = 20 << 30, free = (5 << 30) + (0 if Path(path) == Path(os.sep) else gap)
+        ),
+    )
+    rows = build_inventory()["volumes"]
+    assert len(rows) == expected
+    assert rows[0]["system"]
+    assert rows[-1]["downloads"] and rows[-1]["transfers"]
+    assert rows[-1]["model_bytes"] == 7 and rows[-1]["cache_bytes"] == 3
+
+
+def test_cached_volume_probes_surviving_parent_on_same_device(tmp_path, monkeypatch, isolated_caches):
+    from types import SimpleNamespace
+
+    file = _write(tmp_path / "uv/version/file")
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", (definition_for("uv"),))
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: -1)
+    monkeypatch.setattr(cache_inventory, "_hf_paths", lambda: SimpleNamespace(
+        hub_cache = tmp_path / "missing-hub", xet_cache = tmp_path / "missing-xet",
+        cache_home = isolated_caches,
+    ))
+    monkeypatch.setattr(
+        cache_inventory.shutil, "disk_usage",
+        lambda path: SimpleNamespace(total = 1000 if Path(path) == Path(os.sep) else 2000, free = 500),
+    )
+    assert build_inventory()["volumes"][-1]["total_bytes"] == 2000
+    file.unlink()
+    file.parent.rmdir()
+    assert build_inventory()["volumes"][-1]["total_bytes"] == 2000
+
+
+def test_size_memo_keeps_compact_file_identities_across_repeated_reads(monkeypatch, isolated_caches):
+    from types import SimpleNamespace
+
+    def describe(definition):
+        ledger = cache_inventory._OccupancyLedger()
+        for inode in range(1, 10001):
+            ledger.add(SimpleNamespace(st_dev = 1, st_ino = inode, st_size = 3000), "/cache/file")
+        return {"_occupancy": ledger, "key": definition.key}
+
+    monkeypatch.setattr(cache_inventory, "_size_cache", {})
+    monkeypatch.setattr(cache_inventory, "describe_cache", describe)
+    entry = cache_inventory._described(definition_for("uv"), refresh = False)
+    ledger = entry["_occupancy"]
+    assert ledger.bytes == 30_000_000
+    assert sys.getsizeof(ledger.files[1]) < 20 * 10000
+    assert not ledger._seen
+    duplicate = cache_inventory._described(definition_for("pip"), refresh = False)
+    rows = cache_inventory._storage_volumes([entry, duplicate])
+    assert sum(row["cache_bytes"] for row in rows) == ledger.bytes
+    monkeypatch.setattr(ledger, "records", lambda device: pytest.fail("re-read unchanged ledger"))
+    repeated = cache_inventory._storage_volumes([entry, duplicate])
+    assert sum(row["cache_bytes"] for row in repeated) == ledger.bytes
+
+
+def test_pool_retains_same_inode_number_on_distinct_devices(monkeypatch):
+    from types import SimpleNamespace
+    from utils import system_disk
+
+    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: 1)
+    monkeypatch.setattr(cache_inventory, "_hf_paths", lambda: None)
+    monkeypatch.setattr(system_disk, "_locate", lambda path: (path, 2))
+    monkeypatch.setattr(cache_inventory.shutil, "disk_usage", lambda path: SimpleNamespace(
+        total = 10000, free = 5000,
+    ))
+    ledger = cache_inventory._OccupancyLedger()
+    for device in (1, 2):
+        ledger.add(SimpleNamespace(st_dev = device, st_ino = 42, st_size = 100), "/models/file")
+    ledger.compact()
+    entries = [{"key": "npu_models", "_occupancy": ledger}]
+    pooled, = cache_inventory._storage_volumes(entries)
+    assert pooled["system"] and pooled["model_bytes"] == 200
+    # A lost mount must not pick up the live root capacity.
+    monkeypatch.setattr(system_disk, "_locate", lambda path: (Path(os.sep), 1))
+    rows = cache_inventory._storage_volumes(entries)
+    assert any(row["model_bytes"] == 100 and row["total_bytes"] is None for row in rows)

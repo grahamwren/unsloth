@@ -78,6 +78,7 @@ import {
   StorageBar,
   type StorageSegment,
   StorageOverview,
+  liveVolume,
   volumeBreakdown,
 } from "../components/storage-overview";
 import {
@@ -1322,7 +1323,8 @@ export function ResourcesTab() {
         title={t("settings.resources.storage.title")}
       >
         {volumes?.length ? (
-          volumes.map((volume, index) => {
+          volumes.map((measured, index) => {
+            const volume = liveVolume(measured, systemInfo);
             const parts = volumeBreakdown(volume);
             const { totalBytes, freeBytes } = volume;
             const label = volume.system

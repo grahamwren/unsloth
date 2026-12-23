@@ -43,6 +43,11 @@ def _locate(path: Path) -> tuple[Path, int]:
     raise FileNotFoundError(path)
 
 
+def same_storage_pool(first, second) -> bool:
+    """APFS Data and btrfs subvolumes can share capacity across device IDs."""
+    return first.total == second.total and abs(first.free - second.free) < _SAME_POOL_SLACK
+
+
 def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
     """Resolve symlinks first: a missing cache behind a symlink would climb the target's parents."""
     cache = _hub_cache() if cache is None else cache
@@ -58,7 +63,7 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
     except (OSError, ValueError):
         return None
     # APFS Data volumes (macOS) and btrfs subvolumes (Fedora /home) have their own st_dev but share `/`'s pool.
-    if usage.total == system.total and abs(usage.free - system.free) < _SAME_POOL_SLACK:
+    if same_storage_pool(usage, system):
         return None
     # psutil's percent formula, matching the system disk reading.
     seen = usage.used + usage.free
