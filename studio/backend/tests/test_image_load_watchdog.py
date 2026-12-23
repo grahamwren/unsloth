@@ -42,6 +42,15 @@ class ImageLoadWatchdogTests(unittest.TestCase):
         self.finish(watch)
         self.assertTrue(self.records.empty())
 
+    def test_long_prefetch_is_sampled_only_on_cancellation(self):
+        watch = self.start_watch(0.05)
+        watch.progress("prefetching")
+        with self.assertRaises(queue.Empty):
+            self.records.get(timeout = 0.15)
+        watch.before_cancel()
+        self.finish(watch)
+        self.assertIn("reason=before_cancel phase=prefetching", self.records.get_nowait())
+
     def test_stalls_once_per_transition_with_a_load_wide_cap(self):
         watch = self.start_watch(0.05)
         for phase in ("finalizing", "placement", "cleanup"):

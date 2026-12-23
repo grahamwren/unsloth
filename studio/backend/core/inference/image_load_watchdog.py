@@ -156,7 +156,9 @@ class ImageLoadWatchdog:
                 if self._closed or self._cancelled:
                     self._changed.wait_for(lambda: self._closed or self._cancel_record is not None)
                     break
-                if not remaining or reported == self._generation:
+                # Network transfers may advance for hours without a stage change.
+                # Explicit cancellation still samples the worker during prefetch.
+                if self._phase == "prefetching" or not remaining or reported == self._generation:
                     self._changed.wait()
                     continue
                 delay = self._timeout - (time.monotonic() - self._since)
