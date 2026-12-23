@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""FastFlowLM's manifest, CLI and System One wire contract without an NPU."""
+
+import base64
+import hashlib
+import json
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from auth.authentication import get_current_subject
+from core.inference import load_policy, npu_backend
+from core.systemone import catalog, fastflowlm, laya_runtime as runtime
+from routes import settings, systemone
+from utils import systemone_settings as prefs
+from utils.account_context import AccountContext, run_as
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX flm stub")
+D1 = catalog.CHECKPOINTS["d1:2b"]
+OMNI = catalog.CHECKPOINTS["d1-omni:2b"]
+QUESTIONS = {"refund": {"type": "noul", "instructions": "Is a refund requested?"}}
+PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+AUDIO = (
+    "data:audio/wav;base64,"
+    + base64.b64encode(
+        b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\1\0\1\0\x80>\0\0\0}\0\0\2\0\x10\0data\2\0\0\0\0\0"
+    ).decode()
+)
+STUB = r"""
+import json, os, sys
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+args = sys.argv[1:]
+if args == ["version", "--json"]:
+    print(json.dumps({"version": os.environ.get("TEST_VERSION", "v1.0.17")}))
+    sys.exit()
+assert args[:2] == ["serve", "--decision"]
+tag = args[2]
+assert args[3:6] == ["--host", "127.0.0.1", "--port"]
+assert "FLM_CONFIG_PATH" not in os.environ
+assert os.environ["FLM_DISABLE_UPDATE_CHECK"] == "1"
+root = Path(os.environ["FLM_MODEL_PATH"])
+mode = os.environ.get("TEST_MODE")
+(root / "started").write_text(tag)
+if mode == "wait":
+    import time
+    time.sleep(30)
+if mode == "crash":
+    sys.exit(1)
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, status, body):
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_GET(self):
+        assert self.path == "/v1/systemone/models"
+        self.send(200, {"object":"list", "data":[{
+            "id":"wrong" if mode == "wrong" else tag, "object":"model", "api":"systemone",
+            "modalities":["text","image"] + (["audio"] if "omni" in tag else []),
+            "question_types":["choice","noul","score"], "max_input_tokens":32768}]})
+
+    def do_POST(self):
+        assert self.path == "/v1/systemone"
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        (root / "request").write_text(json.dumps(body))
+        if body["state"] == "long":
+            self.send(422, {"detail":"too many tokens"})
+            return
+        self.send(200, {"answers":{"refund":{"type":"noul",
+            "noul":2 if body["state"] == "bad" else 0.946}},
+            "usage":{"input_tokens":190,"output_tokens":0}})
+
+HTTPServer(("127.0.0.1", int(args[6])), Handler).serve_forever()
+"""
+
+
+@pytest.fixture
+def studio(tmp_path, monkeypatch):
+    import storage.studio_db as db
+
+    binary = tmp_path / "flm-bin"
+    binary.write_text(f"#!{sys.executable}\n" + STUB)
+    binary.chmod(0o755)
+    monkeypatch.setenv("UNSLOTH_FLM_NPU_BIN", str(binary))
+    monkeypatch.setenv("FLM_CONFIG_PATH", "other.json")
+    monkeypatch.setattr(fastflowlm, "sys", SimpleNamespace(platform = "linux"))
+    backend = npu_backend.LemonadeNpuBackend(tmp_path)
+    backend._hardware = {"family": "XDNA2", "supported": True}
+    monkeypatch.setattr(npu_backend, "get_npu_backend", lambda: backend)
+    root = tmp_path / "flm"
+    models, info = {}, {}
+    for checkpoint in (D1, OMNI):
+        tag = checkpoint.name
+        family, size = tag.split(":")
+        name = checkpoint.source.split("/")[1]
+        names = [
+            "config.json",
+            "model.q4nx",
+            "vision_weight.q4nx",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "chat_template.jinja",
+            "processor_config.json",
+            "calibration.json",
+        ]
+        if checkpoint.audio:
+            names.append("audio_weight.q4nx")
+        models[family] = {
+            size: {
+                "name": name,
+                "label": ["decision"],
+                "files": names,
+                "url": f"https://huggingface.co/{checkpoint.source}",
+            }
+        }
+        info[tag] = []
+        folder = root / "models" / name
+        folder.mkdir(parents = True)
+        for filename in names:
+            data = b'{"flm_version":"1.0.17"}' if filename == "config.json" else b"abc"
+            info[tag].append(
+                {
+                    "path": filename,
+                    "size": len(data),
+                    "lfs": {"oid": hashlib.sha256(data).hexdigest()},
+                }
+            )
+            (folder / filename).write_bytes(data)
+    (tmp_path / "model_list.json").write_text(
+        json.dumps({"model_path": "models", "models": models})
+    )
+    (tmp_path / "model_info.json").write_text(json.dumps(info))
+    values = {
+        prefs.ENABLED_KEY: True,
+        prefs.MODEL_KEY: D1.name,
+        prefs.DEVICE_KEY: "npu",
+        prefs.BACKEND_KEY: "fastflowlm",
+    }
+    monkeypatch.setattr(prefs, "_owner_setting", values.get)
+    monkeypatch.setattr(db, "upsert_app_settings", values.update)
+    for key in (prefs.ENV_MODEL, prefs.ENV_DEVICE, prefs.ENV_DISABLE):
+        monkeypatch.delenv(key, raising = False)
+    for name in (
+        "_agent",
+        "_loaded",
+        "_loading",
+        "_loader",
+        "_device_name",
+        "_failure",
+        "_idle_timer",
+    ):
+        monkeypatch.setattr(runtime, name, None)
+    monkeypatch.setattr(runtime, "_release_memory", lambda: None)
+    app = FastAPI()
+    app.include_router(systemone.router, prefix = "/v1")
+    app.include_router(settings.router, prefix = "/api/settings")
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    yield SimpleNamespace(client = TestClient(app), root = root, backend = backend, values = values)
+    runtime.shutdown()
+    if runtime._loader:
+        runtime._loader.join(5)
+
+
+def decide(checkpoint = D1, state = "refund"):
+    return runtime.decide(checkpoint, state, QUESTIONS)
+
+
+def test_offline_discovery_and_owner_download(studio, monkeypatch):
+    path = "/api/settings/systemone"
+    plan = studio.client.get(path + "/resolve?model=d1:2b").json()
+    assert plan["cached"] and plan["fastflowlm"] == D1.name
+    assert runtime.effective_backend(OMNI) == ("fastflowlm", None)
+    assert runtime.input_modalities(D1) == ["text", "image"]
+    assert runtime.input_modalities(OMNI) == ["text", "image", "audio"]
+    assert not (studio.root / "started").exists()
+    weights = fastflowlm.package(D1).files.folder / "model.q4nx"
+    weights.rename(weights.with_suffix(".partial"))
+    assert not runtime.is_cached(D1)
+    assert runtime.effective_backend(D1)[0] is None
+    calls = []
+
+    def fetch(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, content = b"abc")
+
+    download = fastflowlm.download_files
+    client = httpx.Client(transport = httpx.MockTransport(fetch))
+    monkeypatch.setattr(fastflowlm, "download_files", lambda files: download(files, client))
+    url = path + "/fastflowlm/download?model="
+    assert studio.client.post(url + "d1:3b").status_code == 400
+    assert (
+        run_as(AccountContext("user", "test"), studio.client.post, url + D1.name).status_code == 403
+    )
+    assert not calls
+    assert studio.client.post(url + D1.name).status_code == 204
+    client.close()
+    assert calls == [f"https://huggingface.co/{D1.source}/resolve/main/model.q4nx?download=true"]
+    assert runtime.is_cached(D1)
+    assert weights.read_bytes() == b"abc"
+
+
+def test_incomplete_manifest_cannot_start_a_server(studio):
+    hashes = studio.root.parent / "model_info.json"
+    report = json.loads(hashes.read_text())
+    report[OMNI.name].pop()
+    hashes.write_text(json.dumps(report))
+    assert not runtime.is_cached(OMNI)
+    with pytest.raises(runtime.Unavailable, match = "manifest"):
+        decide(OMNI)
+    assert not (studio.root / "started").exists()
+
+
+def test_decision_tags_stay_out_of_chat(studio, monkeypatch):
+    rows = [
+        {"recipe": "flm", "checkpoint": tag, "id": tag, "labels": ["chat", "decision"]}
+        for tag in catalog.FLM_MINIMUM
+    ]
+    monkeypatch.setattr(studio.backend, "_rows", lambda: rows)
+    assert studio.backend.catalog() == []
+
+
+def test_versions_and_device(studio, monkeypatch):
+    monkeypatch.setenv("TEST_VERSION", "1.0.16")
+    assert not runtime.is_cached(D1)
+    assert runtime.is_cached(OMNI)
+    assert "1.0.17" in runtime.download_plan(D1)["error"]
+    assert prefs.validate(model = OMNI.name)[prefs.DEVICE_KEY] == "npu"
+    with pytest.raises(ValueError):
+        prefs.validate(model = OMNI.name, device = "gpu")
+    with pytest.raises(ValueError):
+        prefs.validate(model = "clef", backend = "fastflowlm")
+    studio.backend._hardware["family"] = "XDNA1"
+    assert not runtime.is_cached(OMNI)
+    with pytest.raises(fastflowlm.NativeError):
+        fastflowlm.package(replace(D1, name = "other"))
+
+
+@pytest.mark.parametrize("corrupt", [True, False])
+def test_no_pull_on_inference(studio, corrupt):
+    weights = fastflowlm.package(OMNI).files.folder / "model.q4nx"
+    weights.write_bytes(b"bad" if corrupt else b"")
+    with pytest.raises(runtime.Unavailable, match = "Download"):
+        decide(OMNI)
+    assert not (studio.root / "started").exists()
+
+
+@pytest.mark.parametrize("checkpoint", [D1, OMNI])
+def test_route_and_media(studio, checkpoint):
+    response = studio.client.put("/api/settings/systemone", json = {"model": checkpoint.name})
+    assert response.status_code == 200, response.text
+    assert response.json()["effective_backend"] == "fastflowlm"
+    assert response.json()["device"] == "npu"
+    body = dict(
+        model = checkpoint.name,
+        state = {"text": "Refund"},
+        questions = QUESTIONS,
+        images = [PNG],
+        audio = [AUDIO],
+    )
+    if checkpoint == D1:
+        assert studio.client.post("/v1/systemone", json = body).status_code == 400
+        body.pop("audio")
+    response = studio.client.post("/v1/systemone", json = body)
+    assert response.status_code == 200, response.text
+    assert response.headers["x-unsloth-decision-backend"] == "fastflowlm"
+    assert response.json() == {
+        "model": checkpoint.name,
+        "answers": {"refund": {"type": "noul", "noul": 0.946}},
+        "usage": {"input_tokens": 190, "output_tokens": 0},
+    }
+    expected = [{"type": "image", "data": PNG}]
+    if checkpoint.audio:
+        expected.append({"type": "audio", "data": AUDIO})
+    assert json.loads((studio.root / "request").read_text()) == {
+        "model": checkpoint.name,
+        "state": body["state"],
+        "questions": QUESTIONS,
+        "media": expected,
+    }
+    assert not runtime.status()["holds_gpu"]
+    process = runtime._agent.process
+    runtime.shutdown()
+    assert process.poll() is not None
+
+
+def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    with pytest.raises(runtime.Unavailable) as error:
+        decide()
+    assert error.value.status == 403
+    monkeypatch.setattr(
+        load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.BESIDE_ONLY
+    )
+    decide()
+    first = runtime._agent
+    started, release = threading.Event(), threading.Event()
+    original = first.decide
+
+    def blocked(*args):
+        started.set()
+        assert release.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(first, "decide", blocked)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(decide)
+        assert started.wait(5)
+        two = pool.submit(decide, OMNI)
+        assert not two.done() and first.process.poll() is None
+        release.set()
+        assert one.result()["model"] == D1.name
+        assert two.result()["model"] == OMNI.name
+    assert first.process.poll() is not None
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    assert decide(OMNI)["model"] == OMNI.name
+    with pytest.raises(runtime.Unavailable):
+        decide()
+    assert runtime.status()["loaded_model"] == OMNI.name
+    process = runtime._agent.process
+    assert runtime.unload()
+    assert process.poll() is not None
+
+
+@pytest.mark.parametrize("mode,reason", [("wrong", "different model"), ("crash", "memlock")])
+def test_startup_failure(studio, monkeypatch, mode, reason):
+    monkeypatch.setenv("TEST_MODE", mode)
+    with pytest.raises(runtime.Unavailable, match = reason):
+        decide()
+    assert runtime.status()["loaded_model"] is None
+
+
+def test_reject_local_files_and_retire_only_on_server_errors(studio):
+    questions = {
+        "refund": {"type": "noul", "instructions": {"type": "audio", "path": "/etc/passwd"}}
+    }
+    with pytest.raises(runtime.Unavailable, match = "text instructions"):
+        runtime.decide(OMNI, "", questions)
+    assert not (studio.root / "started").exists()
+    with pytest.raises(runtime.Unavailable) as error:
+        decide(OMNI, "long")
+    assert error.value.status == 422 and runtime._agent is not None
+    process = runtime._agent.process
+    with pytest.raises(runtime.Unavailable) as error:
+        decide(OMNI, "bad")
+    assert error.value.status == 503
+    process.wait(timeout = 5)
+
+
+def test_shutdown_reaps_a_server_still_starting(studio, monkeypatch):
+    monkeypatch.setenv("TEST_MODE", "wait")
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(decide)
+        deadline = time.monotonic() + 5
+        while not (studio.root / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (studio.root / "started").exists()
+        runtime.shutdown()
+        assert not runtime._loader.is_alive()
+        with pytest.raises(runtime.Unavailable):
+            pending.result(timeout = 2)
+    assert runtime.status()["loaded_model"] is None
+
+
+def test_unsupported_or_mismatched_mode_never_loads(studio, monkeypatch):
+    monkeypatch.setenv(prefs.ENV_DEVICE, "cpu")
+    with pytest.raises(runtime.Unavailable, match = "NPU"):
+        decide()
+    assert not (studio.root / "started").exists()
+    monkeypatch.setenv(prefs.ENV_DEVICE, "npu")
+    assert prefs.get_device() == "npu"
+    monkeypatch.delenv(prefs.ENV_DEVICE)
+    change = studio.client.put("/api/settings/systemone", json = {"model": "laya-english"})
+    assert change.status_code == 200
+    assert change.json()["backend"] == "auto"
+    assert change.json()["device"] in ("cpu", "gpu")

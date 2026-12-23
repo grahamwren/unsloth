@@ -1162,11 +1162,13 @@ def test_clef_serves_on_nvidia_and_amd_gpus(home, client, clef, monkeypatch, kin
     _spoof_device(monkeypatch, kind)
     assert _post(client).status_code == 200
     models = client.get("/api/settings/systemone").json()["models"]
-    # The GGUF-only entries depend on a llama-server, which this test does not install.
+    # This GPU does not supply a llama-server, an MLX engine or an AMD NPU.
     assert all(
         m["available"] and m["unavailable_reason"] is None
         for m in models
-        if not m["llama_cpp_only"] and m["name"] not in ("clef-omni", "decider-2b")
+        if not m["llama_cpp_only"]
+        and m["name"] not in ("clef-omni", "decider-2b")
+        and m["name"] not in catalog.FLM_MINIMUM
     )
 
 

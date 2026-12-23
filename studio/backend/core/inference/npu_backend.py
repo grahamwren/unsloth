@@ -547,6 +547,10 @@ class LemonadeNpuBackend:
         candidates = sorted(base.rglob(name)) if base.is_dir() else []
         return candidates[0] if candidates else None
 
+    def decision_runtime(self) -> tuple[Optional[Path], Path, Optional[str]]:
+        """Discover the same binary and store as chat, without starting or upgrading Lemonade."""
+        return self._flm_binary(), self._flm_model_dir, self._installed_flm_version()
+
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:
             self._hardware = detect_amd_npu()

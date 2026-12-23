@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .catalog import CHECKPOINTS, GGUF_COMPANIONS, LOCAL_NAME, MLX_COMPANIONS, Checkpoint
+from .catalog import CHECKPOINTS, FASTFLOWLM, GGUF_COMPANIONS, LOCAL_NAME, MLX_COMPANIONS, Checkpoint
 from .laya_worker import LayaWorker, LayaWorkerError
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,8 @@ _VENDORED_LAYA = Path(__file__).resolve().parent.parent.parent / "vendor" / "lay
 
 _state_lock = threading.Lock()
 _run_lock = threading.Lock()
+# Hold through the answer, including the gap between the loader publishing and _decide.
+_npu_transition = threading.Lock()
 _admission = threading.BoundedSemaphore(MAX_PENDING)
 _agent = None
 _loaded: Checkpoint | None = None
@@ -132,6 +134,10 @@ def _wanted(path: str, subfolder: str | None) -> bool:
 LLAMA_CPP = "llama.cpp"
 MLX = "mlx"
 GGUF = "gguf"
+
+
+def _is_flm(checkpoint) -> bool:
+    return getattr(checkpoint, "backend", None) == FASTFLOWLM
 
 
 def _is_native(checkpoint) -> bool:
@@ -484,12 +490,29 @@ def select(
 
     Auto takes llama.cpp when the entry has a GGUF and Studio's llama-server serves decisions, else PyTorch;
     on Apple Silicon it answers through unsloth-zoo's MLX engine first.
-    Images are read by llama.cpp, and by MLX for a Clef. Audio is heard only by MLX, for a Clef with an audio tower.
+    FastFlowLM reads images and its Omni model hears audio. MLX also hears a Clef with an audio tower.
     Laya is served by PyTorch unless llama.cpp is chosen for a folder with a current export, a GGUF entry otherwise by llama.cpp.
     """
     from utils.systemone_settings import get_backend
 
     from .native_worker import request_gap
+
+    if _is_flm(checkpoint):
+        from utils.systemone_settings import get_device
+
+        if get_device() != "npu" or (preference or get_backend()) not in ("auto", FASTFLOWLM):
+            raise Unavailable(400, "api_usage_error", "Select FastFlowLM on the NPU in Settings > API.")
+        if state_images:
+            raise Unavailable(400, "api_usage_error", "Send pictures in the images field.")
+        if audio and not checkpoint.audio:
+            raise Unavailable(400, "api_usage_error", "Audio on the NPU requires d1-omni:2b.")
+        if questions and any(
+            q.get("instructions") is not None and not isinstance(q["instructions"], str)
+            for q in questions.values()
+        ):
+            # FLM interprets audio instructions as local paths. Only accept route-validated media.
+            raise Unavailable(422, "invalid_request_error", "FastFlowLM requires text instructions.")
+        return checkpoint, None
 
     # Only route-checked images reach MLX: state images would be decoded unvalidated in this process.
     unread = bool(state_images or (images and not _mlx_reads_images(checkpoint)))
@@ -614,7 +637,7 @@ def _gpu_taken() -> bool:
 
 
 def _torch_gpu(checkpoint: Checkpoint) -> bool:
-    if _is_mlx(checkpoint) or _is_native(checkpoint):
+    if _is_flm(checkpoint) or _is_mlx(checkpoint) or _is_native(checkpoint):
         return False
     if checkpoint.layout == "clef":
         return True
@@ -668,6 +691,10 @@ def effective_backend(checkpoint) -> tuple[str | None, str | None]:
         target, reason = select(checkpoint)
     except Unavailable as exc:
         return None, exc.message
+    if _is_flm(target):
+        plan = download_plan(target)
+        if not plan["cached"]:
+            return None, plan.get("error") or f"Download {target.name} in Settings > API."
     return target.backend, reason
 
 
@@ -701,9 +728,12 @@ def native_ready(checkpoint) -> bool:
 
 
 def input_modalities(checkpoint) -> list[str]:
-    """What this entry reads here: images too when llama.cpp serves it with a vision projector, or MLX a Clef that has its tower; audio when MLX serves a Clef that hears."""
+    """The input modalities this checkpoint can serve here."""
     from core.systemone.catalog import Connection
 
+    if _is_flm(checkpoint):
+        from .fastflowlm import modalities
+        return modalities(checkpoint)
     if isinstance(checkpoint, Connection):
         from utils.systemone_settings import connection_input_modalities
         return connection_input_modalities(checkpoint.name)
@@ -860,6 +890,8 @@ def _utf8_open(
 
 
 def is_cached(checkpoint: Checkpoint) -> bool:
+    if _is_flm(checkpoint):
+        return download_plan(checkpoint)["cached"]
     if _is_mlx(checkpoint):
         try:
             _mlx_dirs(checkpoint, local_only = True)
@@ -898,6 +930,9 @@ def _mlx_plan(checkpoint: Checkpoint) -> dict[str, Any]:
 
 
 def download_plan(checkpoint: Checkpoint, preference: str | None = None) -> dict[str, Any]:
+    if _is_flm(checkpoint):
+        from .fastflowlm import plan
+        return plan(checkpoint)
     if not _is_mlx(checkpoint) and (checkpoint.layout == GGUF or not _is_native(checkpoint)):
         try:
             checkpoint = select(checkpoint, preference = preference)[0]
@@ -1158,6 +1193,15 @@ def _load_mlx(checkpoint: Checkpoint):
 def _load_checkpoint(checkpoint: Checkpoint):
     from utils.systemone_settings import get_device as preferred_device
 
+    if _is_flm(checkpoint):
+        from .fastflowlm import DecisionAgent, package
+
+        installed = package(checkpoint)
+        # flm serve pulls missing or corrupt files itself. Verify before evicting anything.
+        if not installed.files.complete(verify = True):
+            raise RuntimeError(f"Download {checkpoint.name} in Settings > API before serving it.")
+        _evict()
+        return DecisionAgent(checkpoint, installed, _unloaded), "npu"
     if _is_mlx(checkpoint):
         return _load_mlx(checkpoint)
     if _is_native(checkpoint):
@@ -1580,7 +1624,7 @@ def _place(agent, device, fp16_checkpoint: bool) -> None:
 
 def _hub_download_active(checkpoint: Checkpoint) -> bool:
     # A Hub download job writing the same repo would share blobs with our snapshot_download.
-    if checkpoint.is_local:
+    if _is_flm(checkpoint) or checkpoint.is_local:
         return False
     try:
         from hub.utils.download_registry import get_models_registry
@@ -1601,7 +1645,7 @@ def _sources(checkpoint: Checkpoint) -> tuple[str, ...]:
 
 def loading_repo_ids() -> tuple[str, ...]:
     with _state_lock:
-        if _loading is not None and not _loading.is_local:
+        if _loading is not None and not _is_flm(_loading) and not _loading.is_local:
             return _sources(_loading)
     return ()
 
@@ -1655,7 +1699,7 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
             with _state_lock:
                 _loading = None
         return
-    if _arbitrated(checkpoint):
+    if _arbitrated(checkpoint) or _is_flm(checkpoint):
         _schedule_idle_unload(generation)
     logger.info(
         "System One loaded %s on %s in %.1fs",
@@ -1685,7 +1729,7 @@ def _idle_unload(generation: int) -> None:
         _schedule_idle_unload(generation)
         return
     try:
-        if _generation != generation or not _arbitrated(_loaded):
+        if _generation != generation or not (_arbitrated(_loaded) or _is_flm(_loaded)):
             return
         idle = time.monotonic() - _last_used
         if idle < IDLE_UNLOAD_S:
@@ -1743,7 +1787,7 @@ def evict_idle_worker() -> None:
 
 def _holds_gpu() -> bool:
     # A worker that fell back to CPU still holds its CUDA or XPU context until it ends.
-    return _device_name not in (None, "cpu") or isinstance(_agent, LayaWorker)
+    return _device_name not in (None, "cpu", "npu") or isinstance(_agent, LayaWorker)
 
 
 def _misplaced() -> bool:
@@ -1769,7 +1813,7 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
     if (
         _loaded is not None
         and (_loaded.layout != "laya" or _is_laya_export(_loaded))
-        and _device_name not in (None, "cpu")
+        and _device_name not in (None, "cpu", "npu")
     ):
         _evict(external = True)
     raise Unavailable(
@@ -1783,8 +1827,9 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
 def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threading.Thread | None:
     global _loader, _loading
     # Asked before _state_lock: the training backend takes its own lock.
-    _clef_blocked_by_training(checkpoint)
-    misplaced = _misplaced()
+    if not _is_flm(checkpoint):
+        _clef_blocked_by_training(checkpoint)
+    misplaced = not _is_flm(checkpoint) and _misplaced()
     with _state_lock:
         if _loaded == checkpoint and _agent is not None and not misplaced:
             return None
@@ -2438,6 +2483,16 @@ def decide(
     if not _admission.acquire(blocking = False):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
+        if _is_flm(checkpoint):
+            if not _npu_transition.acquire(timeout = RUN_WAIT_S):
+                raise Unavailable(529, "overloaded", "The NPU is busy.", retry_after = 1)
+            try:
+                select(
+                    checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
+                )
+                return _decide(checkpoint, state, questions, images, audio)
+            finally:
+                _npu_transition.release()
         return _route(checkpoint, state, questions, images or None, audio or None)
     finally:
         _admission.release()
@@ -2515,7 +2570,16 @@ def _decide(
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
     global _last_used, _device_name
-    agent = _agent_for(checkpoint, LOAD_WAIT_S)
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    # The private decision process never unloads chat. NEVER must also bypass the loader
+    # entirely, even if an unload races this request after its route-level check.
+    if _is_flm(checkpoint) and current_load_policy() is LoadPolicy.NEVER:
+        agent = _agent
+        if _loaded != checkpoint or agent is None:
+            raise Unavailable(403, "permission_error", "This key cannot load an NPU model.")
+    else:
+        agent = _agent_for(checkpoint, LOAD_WAIT_S)
     if not _run_lock.acquire(timeout = RUN_WAIT_S):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
@@ -2523,8 +2587,8 @@ def _decide(
             raise Unavailable(
                 503, "model_loading", f"{checkpoint.name} is reloading", retry_after = 5
             )
-        if _is_native(checkpoint):
-            result = _decide_native(checkpoint, agent, state, questions, images)
+        if _is_native(checkpoint) or _is_flm(checkpoint):
+            result = _decide_native(checkpoint, agent, state, questions, images, audio)
             _last_used = time.monotonic()
             return result
         if _is_mlx(checkpoint):
@@ -2579,10 +2643,12 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
     }
 
 
-def _decide_native(checkpoint: Checkpoint, agent, state, questions, images) -> dict[str, Any]:
+def _decide_native(checkpoint: Checkpoint, agent, state, questions, images, audio = None) -> dict[str, Any]:
     from .native_worker import NativeContextOverflow, NativeError
     try:
-        result = agent.decide(state, questions, images, _state_has_images(state))
+        result = agent.decide(
+            state, questions, images, audio if _is_flm(checkpoint) else _state_has_images(state)
+        )
     except NativeContextOverflow:
         raise
     except NativeError as exc:
@@ -2597,7 +2663,7 @@ def _decide_native(checkpoint: Checkpoint, agent, state, questions, images) -> d
         "answers": {name: _wire_answer(result["answers"][name]) for name in questions},
         "usage": {"input_tokens": int(result["input_tokens"]), "output_tokens": 0},
         "truncated": bool(result["truncated"]),
-        "_backend": LLAMA_CPP,
+        "_backend": checkpoint.backend,
     }
 
 
@@ -2619,7 +2685,9 @@ def status() -> dict[str, Any]:
             "loaded_model": _loaded.name if _loaded else None,
             "loaded_backend": _loaded.backend if _loaded else None,
             # Laya never falls back, so a reason left by an earlier Clef is not its status.
-            "fallback_reason": _fallback_reason if _loaded and _loaded.layout != "laya" else None,
+            "fallback_reason": _fallback_reason
+            if _loaded and _loaded.layout != "laya" and not _is_flm(_loaded)
+            else None,
             "device": _device_name,
             "holds_gpu": _holds_gpu(),
             "loading_model": _loading.name if _loading else None,
@@ -2721,7 +2789,7 @@ def _reload_after_training(checkpoint: Checkpoint, unloads: int) -> None:
 
 
 def shutdown() -> None:
-    """Studio shutdown: end a llama.cpp decision server, Laya or Clef worker (in-process models go with the process)."""
+    """End the resident decision server or worker. In-process models exit with Studio."""
     global _agent, _loaded, _device_name, _generation, _unloads
     from .clef_runtime import ClefAgent
 
@@ -2729,10 +2797,16 @@ def shutdown() -> None:
         timer = _idle_timer
     if timer is not None:
         timer.cancel()
-    with _run_lock:
+    with _run_lock, _state_lock:
         _unloads += 1
-        if not _is_native(_loaded) and not isinstance(_agent, (LayaWorker, ClefAgent)):
-            return
-        agent, _agent, _loaded, _device_name = _agent, None, None, None
-        _generation += 1
-    _close(agent)
+        # A daemon loader may already own an unpublished flm process. Let its cancellation
+        # check reap the child before Studio exits, without holding the locks it needs.
+        starting = _loader if _is_flm(_loading) else None
+        agent = None
+        if _is_native(_loaded) or _is_flm(_loaded) or isinstance(_agent, (LayaWorker, ClefAgent)):
+            agent, _agent, _loaded, _device_name = _agent, None, None, None
+            _generation += 1
+    if agent is not None:
+        _close(agent)
+    if starting is not None and starting.is_alive():
+        starting.join(timeout = 7)

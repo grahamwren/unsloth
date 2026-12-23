@@ -19,8 +19,8 @@ NATIVE_CTX_KEY = "systemone_native_ctx"
 # {"name": <connection>, "input_modalities": [...]}: the owner's claim, Studio cannot probe a remote server.
 CONNECTION_MODALITIES_KEY = "systemone_connection_modalities"
 DEFAULT_MODEL = "laya-multilingual"
-DEVICES = ("cpu", "gpu")
-BACKENDS = ("auto", "llama.cpp", "mlx", "pytorch")
+DEVICES = ("cpu", "gpu", "npu")
+BACKENDS = ("auto", "llama.cpp", "mlx", "pytorch", "fastflowlm")
 DEFAULT_NATIVE_CTX = 16384
 INPUT_MODALITIES = ("text", "image")
 # -c / -b / -ub of the llama.cpp decision server; compute memory grows with it (~0.24 MiB GPU per token).
@@ -75,11 +75,13 @@ def runtime_unavailable_reason() -> str | None:
 
 
 def llama_cpp_only(name: Any) -> bool:
-    """A catalog entry served without PyTorch: a GGUF by llama.cpp, an MLX-only entry by unsloth-zoo's MLX engine."""
+    """A catalog entry that can run without PyTorch, including MLX and FastFlowLM."""
     from core.systemone.catalog import CHECKPOINTS
 
     entry = CHECKPOINTS.get(name)
-    return getattr(entry, "layout", None) == "gguf" or getattr(entry, "backend", None) == "mlx"
+    return getattr(entry, "layout", None) == "gguf" or getattr(entry, "backend", None) in (
+        "mlx", "fastflowlm"
+    )
 
 
 def get_enabled() -> bool:
@@ -103,6 +105,8 @@ def get_model() -> str:
 
 def get_device() -> str:
     if device_locked():
+        if _env(ENV_DEVICE).lower() == "npu":
+            return "npu"
         return "gpu" if _env(ENV_DEVICE).lower() in ("gpu", "auto") else "cpu"
     stored = _owner_setting(DEVICE_KEY)
     if stored in DEVICES:
@@ -172,6 +176,7 @@ def validate(
 ) -> dict[str, Any]:
     from core.systemone.catalog import (
         CHECKPOINTS,
+        FLM_MINIMUM,
         decision_connections,
         fine_tune,
         parse_connection,
@@ -207,11 +212,11 @@ def validate(
         if device_locked():
             raise ValueError(f"The Decision API device is set by {ENV_DEVICE}.")
         if device not in DEVICES:
-            raise ValueError("Device must be cpu or gpu.")
+            raise ValueError("Device must be cpu, gpu or npu.")
         values[DEVICE_KEY] = device
     if backend is not None:
         if backend not in BACKENDS:
-            raise ValueError("Runtime must be auto, llama.cpp, mlx or pytorch.")
+            raise ValueError("Runtime must be auto, llama.cpp, mlx, pytorch or fastflowlm.")
         values[BACKEND_KEY] = backend
     if native_ctx is not None:
         if not _valid_ctx(native_ctx):
@@ -230,6 +235,31 @@ def validate(
         values[CONNECTION_MODALITIES_KEY] = {"name": name, "input_modalities": declared}
     elif model is not None and parse_connection(name) is None:
         values[CONNECTION_MODALITIES_KEY] = {}
+
+    if name in FLM_MINIMUM and (
+        serving or model is not None or device is not None or backend is not None
+    ):
+        if device not in (None, "npu") or (device_locked() and get_device() != "npu"):
+            raise ValueError("FastFlowLM needs the NPU device.")
+        if backend not in (None, "auto", "fastflowlm"):
+            raise ValueError("An NPU decision model needs FastFlowLM or Auto.")
+        if model is not None:
+            if not device_locked():
+                values[DEVICE_KEY] = "npu"
+            values[BACKEND_KEY] = backend or "fastflowlm"
+        if serving or model is not None:
+            from core.systemone.fastflowlm import plan
+            if reason := plan(CHECKPOINTS[name]).get("error"):
+                raise ValueError(reason)
+    elif device == "npu" or backend == "fastflowlm":
+        raise ValueError("Choose a FastFlowLM decision model to use the NPU.")
+    elif model is not None:
+        if device_locked() and get_device() == "npu" and parse_connection(name) is None:
+            raise ValueError(f"The Decision API device is set to npu by {ENV_DEVICE}.")
+        if not device_locked() and device is None and _owner_setting(DEVICE_KEY) == "npu":
+            values[DEVICE_KEY] = None
+        if backend is None and get_backend() == "fastflowlm":
+            values[BACKEND_KEY] = "auto"
     local = parse_connection(name) is None and not llama_cpp_only(name)
     if serving and local and (reason := runtime_unavailable_reason()):
         raise ValueError(reason)

@@ -22,7 +22,8 @@ class Checkpoint:
     description: str
     download_bytes: int = 0
     # "laya" (rl_agent_config.json + encoder), "clef" (Qwen3.5 backbone + joint schema head), or
-    # "gguf" (a GGUF_COMPANIONS entry llama.cpp serves, with no PyTorch form).
+    # "gguf" (a GGUF_COMPANIONS entry llama.cpp serves, with no PyTorch form), or
+    # "fastflowlm" (an NPU package identified by its exact FastFlowLM decision tag).
     layout: str = "laya"
     # "pytorch", "llama.cpp" for the GGUF a Clef or Laya entry is served from (see laya_runtime._native_target), or
     # "mlx" for the form unsloth-zoo's MLX engine serves on Apple Silicon (see laya_runtime._mlx_target).
@@ -51,6 +52,9 @@ def _gguf(
         name, repo, None, description, download_bytes, "gguf", "llama.cpp", label = label, audio = audio
     )
 
+
+FASTFLOWLM = "fastflowlm"
+FLM_MINIMUM = {"d1:2b": "1.0.17", "d1-omni:2b": "1.0.16"}
 
 CHECKPOINTS = {
     c.name: c
@@ -191,6 +195,27 @@ CHECKPOINTS = {
             "LiquidAI/d1-3B-GGUF",
             "LiquidAI d1 3B on LFM2.5-VL (Q8_0 GGUF): reads images.",
             2_874_781_280 + 583_109_728,
+        ),
+        Checkpoint(
+            "d1:2b",
+            "FastFlowLM/D1-2B-NPU2",
+            None,
+            "FastFlowLM on AMD XDNA 2 (Linux): reads text and images.",
+            2_431_914_855,
+            layout = FASTFLOWLM,
+            backend = FASTFLOWLM,
+            label = "d1 2B (NPU)",
+        ),
+        Checkpoint(
+            "d1-omni:2b",
+            "FastFlowLM/D1-Omni-2B-NPU2",
+            None,
+            "FastFlowLM on AMD XDNA 2 (Linux): reads text, images and audio.",
+            4_084_926_669,
+            layout = FASTFLOWLM,
+            backend = FASTFLOWLM,
+            label = "d1 Omni 2B (NPU)",
+            audio = True,
         ),
         Checkpoint(
             "decider-2b",

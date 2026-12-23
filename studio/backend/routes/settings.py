@@ -895,6 +895,7 @@ class SystemOneSettingsPayload(BaseModel):
 
 
 class SystemOneDownloadPlan(BaseModel):
+    fastflowlm: Optional[str] = Field(default = None, exclude_if = lambda value: value is None)
     repo: Optional[str] = None
     files: list[str]
     size_bytes: int
@@ -1947,6 +1948,9 @@ def _decision_description(checkpoint, mlx: bool) -> str:
 def _clef_availability(checkpoint, reason: Optional[str]) -> dict:
     from core.systemone import laya_runtime
 
+    if getattr(checkpoint, "backend", None) == "fastflowlm":
+        error = laya_runtime.download_plan(checkpoint).get("error")
+        return {"available": not error, "unavailable_reason": error}
     only_mlx = getattr(checkpoint, "backend", None) == laya_runtime.MLX
     if only_mlx or getattr(checkpoint, "layout", "laya") == laya_runtime.GGUF:
         # A non-Clef MLX-only entry (Decider) is flagged too, so its runtime row stays reachable.
@@ -2190,6 +2194,22 @@ def resolve_systemone_download(
     if backend is not None and backend not in systemone_settings.BACKENDS:
         raise HTTPException(status_code = 400, detail = "Unknown Decision API runtime.")
     return SystemOneDownloadPlan(**laya_runtime.download_plan(checkpoint, preference = backend))
+
+
+@_owner_settings_router.post("/systemone/fastflowlm/download", status_code = 204)
+def download_systemone_fastflowlm(model: str):
+    from core.inference.flm_files import FlmDownloadError
+    from core.systemone import catalog, fastflowlm
+    from core.systemone.native_worker import NativeError
+
+    if model not in catalog.FLM_MINIMUM:
+        raise HTTPException(status_code = 400, detail = "Unknown FastFlowLM decision model.")
+    try:
+        fastflowlm.download(catalog.CHECKPOINTS[model])
+    except (NativeError, FlmDownloadError) as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code = 503, detail = "Cannot write the FastFlowLM model.") from None
 
 
 @_owner_settings_router.post("/systemone/unload", response_model = SystemOneSettingsResponse)

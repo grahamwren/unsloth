@@ -73,6 +73,18 @@ class FlmModelFiles:
                     continue
         return done
 
+    def complete(self, *, verify: bool = False) -> bool:
+        """Only final files count. Before serving, also reject corruption that would trigger a pull."""
+        cancel = threading.Event()
+        try:
+            for file in self.files:
+                path = self.folder / file.name
+                if path.stat().st_size != file.size or (verify and not _matches(path, file, cancel)):
+                    return False
+        except OSError:
+            return False
+        return bool(self.files)
+
     def resume_percent(self) -> Optional[int]:
         done = self.on_disk()
         return done * 100 // self.total if done and self.total else None

@@ -179,8 +179,8 @@ def _number(answer: Mapping[str, Any], key: str) -> float:
     return float(value)
 
 
-def _llama_answer(question: Mapping[str, Any], answer: Any) -> dict[str, Any]:
-    """llama.cpp's own answer in Studio's shape, after checking it names the question's options."""
+def native_answer(question: Mapping[str, Any], answer: Any) -> dict[str, Any]:
+    """A native decision answer in Studio's shape, after checking it names the question's options."""
     probabilities = _probabilities(question, answer)
     kind = question["type"]
     if kind == "noul":
@@ -218,7 +218,7 @@ def normalise(
         answer = data["answers"].get(name)
         try:
             if systemone_answer is None:
-                answers[name] = _llama_answer(question, answer)
+                answers[name] = native_answer(question, answer)
             else:
                 answers[name] = systemone_answer(dict(question), _probabilities(question, answer))
         except (TypeError, ValueError, KeyError) as exc:
