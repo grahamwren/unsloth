@@ -23,6 +23,10 @@ test("cached bytes never imply readiness or device transfer", () => {
     load_stage: "quantization",
     stage_elapsed_s: 42.1,
   });
+  assert.match(
+    imageLoadStatus({ ...cached, load_stage: "reading_weights" }).title,
+    /Reading weights/,
+  );
   assert.match(stage.title, /Quantizing/);
   assert.match(stage.message, /42s/);
   assert.equal(

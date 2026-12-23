@@ -8736,6 +8736,19 @@ class DiffusionBackend:
             finally:
                 batch_idle_race.render_end()
 
+    def _run_load(self, **kwargs: Any) -> None:
+        with self._load_cancel_lock:
+            loading = self._loading if self._load_token == kwargs.get("_load_token") else None
+        if loading is None:
+            return self._run_load_inner(**kwargs)
+        watchdog = loading.stages.watchdog
+        watchdog.start()
+        try:
+            watchdog.progress("preparing")
+            self._run_load_inner(**kwargs)
+        finally:
+            watchdog.close()
+
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
     @scoped_allow_oversized_load
@@ -8745,7 +8758,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
     @cached_hosted_vae_scope()
-    def _run_load(self, **kwargs: Any) -> None:
+    def _run_load_inner(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
 
         def finish() -> None:
@@ -23129,6 +23142,8 @@ class DiffusionBackend:
                         )
                         if r
                     )
+                if loading is not None and loading.error is None:
+                    loading.stages.watchdog.before_cancel()
                 self._cancel_event.set()
                 self._load_token += 1
                 self._loading = None

@@ -11,6 +11,8 @@ from threading import Lock
 from time import monotonic
 from typing import Iterator, Literal, Optional, get_args
 
+from .image_load_watchdog import ImageLoadWatchdog
+
 Stage = Literal[
     "preparing",
     "prefetching",
@@ -35,6 +37,7 @@ class LoadStages:
 
     def __init__(self) -> None:
         self._lock = Lock()
+        self.watchdog = ImageLoadWatchdog()
         self._stage: Stage = "preparing"
         self._since = monotonic()
         self._seconds: dict[str, float] = {}
@@ -47,6 +50,7 @@ class LoadStages:
             now = monotonic()
             self._seconds[previous] = self._seconds.get(previous, 0.0) + now - self._since
             self._stage, self._since = stage, now
+            self.watchdog.progress(stage)
             return previous
 
     def snapshot(self) -> dict:

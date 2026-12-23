@@ -15914,3 +15914,23 @@ def test_image_ready_keeps_frozen_timings(monkeypatch):
     assert ready["phase"] == ready["load_stage"] == "ready"
     assert "loading_pipeline" in ready["stage_timings_s"]
     assert backend.load_progress() == ready
+
+
+def test_image_worker_watchdog_observes_real_stages_and_closes(monkeypatch):
+    from core.inference.image_load_stages import load_stage
+
+    repo = "Qwen/Qwen-Image-2.1"
+    _stub_te_run_load(monkeypatch, base = repo, base_bytes = 0, cache = {}, file_bytes = {})
+    observed = []
+
+    def publish(backend):
+        watch = backend._loading.stages.watchdog
+        with load_stage("reading_weights"):
+            observed.append((watch, watch._phase, watch._worker))
+        backend._publish_state_locked(_LoadState(object(), None, "r", "b", "cpu", "float32", False))
+
+    _run_te_load(monkeypatch, publish, repo_id = repo, model_kind = "pipeline")
+    (watch, phase, worker), = observed
+    assert phase == "reading_weights" and worker is threading.current_thread()
+    watch._monitor.join(2)
+    assert not watch._monitor.is_alive()

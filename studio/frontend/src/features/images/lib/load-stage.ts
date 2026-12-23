@@ -2,7 +2,13 @@
 import type { DiffusionLoadProgress } from "../api";
 
 const stages: Record<string, string> = {
-  weight_reads: "Reading weights",
+  preparing: "Preparing the model",
+  prefetching: "Checking model files",
+  loading_pipeline: "Loading image pipeline",
+  loading_quantized_weights: "Loading quantized weights",
+  materializing_weights: "Preparing weights",
+  placement: "Placing model components",
+  reading_weights: "Reading weights",
   quantization: "Quantizing weights",
   device_transfer: "Moving weights to the device",
   attention: "Setting up attention",

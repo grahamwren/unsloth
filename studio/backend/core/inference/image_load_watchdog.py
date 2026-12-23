@@ -16,7 +16,9 @@ logger = logging.getLogger(__name__)
 
 _PHASES = frozenset(
     "starting planning resolving preflight preparing downloading prefetch loading load_pipeline "
-    "transformer text_encoder vae quantizing placement compiling finalizing cleanup".split()
+    "transformer text_encoder vae quantizing placement compiling finalizing cleanup "
+    "prefetching loading_pipeline reading_weights loading_quantized_weights materializing_weights "
+    "quantization device_transfer attention compilation ready error".split()
 )
 _MAX_STALLS = 3
 _MAX_FRAMES = 24
