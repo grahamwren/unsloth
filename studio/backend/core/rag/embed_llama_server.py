@@ -7,6 +7,7 @@ forces; each request respawns it if dead; only llama_cpp static helpers, no Llam
 
 from __future__ import annotations
 
+from core.rag.embedding_admission import claim_gpu, embedding_operation
 from core.training.account_jobs import account_path, managed_account
 from utils.account_context import account_thread
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -228,7 +229,8 @@ class LlamaServerBackend:
                 self._active_operations += 1
             self._operation_local.depth = depth + 1
         try:
-            yield
+            with embedding_operation():
+                yield
         finally:
             with self._operation_condition:
                 next_depth = self._operation_local.depth - 1
@@ -707,9 +709,19 @@ class LlamaServerBackend:
         # A SYCL build is unsized by design (#17787), so an empty probe is not "no GPU".
         if LlamaCppBackend._is_sycl_only_backend():
             return True
-        # [(idx, free_mib)], honors CVD
-        gpus = LlamaCppBackend._get_gpu_free_memory(for_llama_server = True)
-        return any(free >= LlamaServerBackend._MIN_GPU_FREE_MIB for _, free in gpus)
+        from core.inference.compute_placement import (
+            Device, MemoryPool, Requirements, Resource, Status, Workload, place,
+        )
+
+        # Backend-visible indices are local to this probe. The child controls
+        # placement, so use the result only for auto offload, never as a pin.
+        resources, pools = [], {}
+        for index, free in LlamaCppBackend._get_gpu_free_memory(for_llama_server = True):
+            key = f"llama.cpp:{index}"
+            resources.append(Resource(Device("local", key), "llama.cpp", None, key))
+            pools["local", key] = MemoryPool(None, max(0, free))
+        need = Requirements(runtime = "llama.cpp", memory_mib = LlamaServerBackend._MIN_GPU_FREE_MIB)
+        return place(Workload("embedding", need), resources, pools).status is Status.READY
 
     @staticmethod
     def _arch_gated_gpu_ids(binary: str) -> list[int]:
@@ -857,10 +869,13 @@ class LlamaServerBackend:
             pass
 
     @_invalidates_gpu_memory("embedding server start")
+    @embedding_operation()
     def _spawn(self, model_name: str | None = None) -> None:
         """Start the embed server (caller holds the lock). A failed GPU start falls
         back to CPU once, unless ``RAG_EMBED_DEVICE`` is the literal ``gpu``."""
         use_gpu = self._use_gpu()
+        if use_gpu:
+            claim_gpu()
         try:
             self._spawn_once(use_gpu, model_name)
         except RuntimeError:
@@ -1022,12 +1037,19 @@ class LlamaServerBackend:
         with self._serve_lock:
             return self._model_path, self._model_repo, self._model_pooling, self._process_alive()
 
+    @embedding_operation()
     def _ensure_ready(self, model_name: str | None = None) -> None:
         """One subprocess serves one GGUF, so a request for another model respawns the server onto it."""
         if self._current(model_name):
+            if self._on_gpu:
+                claim_gpu()
             return
+        if self._on_gpu and self._process_alive():
+            claim_gpu()
         with self._lifecycle_lock:
             if self._current(model_name):
+                if self._on_gpu:
+                    claim_gpu()
                 return
             self._kill_process()
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
@@ -1041,7 +1063,10 @@ class LlamaServerBackend:
                 self._max_tokens = None
             self._spawn(model_name)
 
+    @embedding_operation()
     def _restart(self, model_name: str | None = None) -> None:
+        if self._on_gpu:
+            claim_gpu()
         with self._lifecycle_lock:
             self._kill_process()
             self._spawn(model_name)

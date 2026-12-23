@@ -63,6 +63,30 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
+    def _has_capacity(self, account):
+        return len(self._jobs) < self._limit and sum(
+            j.account == account for j in self._jobs
+        ) < self._per_account
+
+    @contextmanager
+    def embedding(self):
+        """Try once under the embedder's synchronous locks. Never queue a worker
+        that a handoff may need to drain. Neither backend guarantees a physical
+        ordinal, so fence all local GPU transitions, leaving export independent.
+        """
+        job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
+        with self._lock:
+            if self._swap or any(job.overlaps(other) for other in self._jobs):
+                raise HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "1"})
+            if not self._has_capacity(job.account):
+                raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
+            self._jobs.append(job)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._jobs.remove(job)
+
     @contextmanager
     def chat_swap(self):
         """A live chat's tool continuation owns the handoff through restore.
@@ -184,9 +208,7 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = len(self._jobs) < self._limit and sum(
-                    j.account == account for j in self._jobs
-                ) < self._per_account
+                admitted = self._has_capacity(account)
                 if admitted:
                     self._jobs.append(job)
             if not admitted:

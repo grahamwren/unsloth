@@ -7,6 +7,9 @@ _load_device probes in a child and falls back to CPU without changing the embedd
 
 from __future__ import annotations
 
+from fastapi import HTTPException
+
+from core.rag.embedding_admission import claim_gpu, embedding_operation
 from core.training.account_jobs import account_hf_token, account_path, managed_account
 import logging
 import os
@@ -70,15 +73,19 @@ class TorchDeviceUnusableError(RuntimeError):
 
 
 def _load_device() -> str:
-    """Falls back to CPU to keep the embedding space; re-raises only if CPU also crashes."""
+    """Keep the embedding space on CPU when allowed by the configured device policy."""
     device = _device()
     if device == "cpu":
+        if config.embed_device_requires_gpu():
+            raise TorchDeviceUnusableError("A GPU was required but torch has no supported accelerator")
         return device
 
     from utils.torch_device_probe import device_can_allocate
 
     if device_can_allocate(device):
         return device
+    if config.embed_device_requires_gpu():
+        raise TorchDeviceUnusableError(f"torch cannot allocate on the required GPU ({device})")
     if device_can_allocate("cpu"):
         logger.warning(
             "torch cannot allocate on %s without crashing; loading the embedding model "
@@ -575,6 +582,7 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+@embedding_operation()
 def _get(model_name: str | None = None):
     """Cached SentenceTransformer, (re)loading on a name change. Loaded in fp16 on an
     accelerator for a ~1.5x speedup at negligible accuracy loss, fp32 on CPU; see ``_load_dtype``
@@ -595,6 +603,8 @@ def _get(model_name: str | None = None):
     with _lock:
         if _model is None or _name != name:
             device = _load_device()
+            if device != "cpu":
+                claim_gpu()
             _install_torchao_stub_once()
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
@@ -688,6 +698,7 @@ def _inference_ctx():
     return _inference_ctx_factory()()
 
 
+@embedding_operation()
 def _st_encode(
     texts: list[str],
     *,
@@ -699,6 +710,8 @@ def _st_encode(
     with _compute_lock:
         # ST encode failed after load: switch to llama-server so later encodes share one vector space.
         model = _get(model_name)
+        if str(getattr(model, "device", "cpu")).split(":")[0] != "cpu":
+            claim_gpu()
         # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
         fit_threads_to_affinity()
         os.environ["TOKENIZERS_PARALLELISM"] = "true"
@@ -851,7 +864,7 @@ class _SentenceTransformersBackend:
     ):
         try:
             return _st_encode(texts, model_name = model_name, normalize = normalize)
-        except (UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
+        except (HTTPException, UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
             raise
         except Exception as st_err:  # noqa: BLE001 - runtime ST/CUDA encode failure
             # Directory names prove nothing; only the filesystem shows that a dir holding safetensors is ST.
@@ -1178,7 +1191,7 @@ def _build_st_backend_or_fallback(model_name: str | None = None):
     try:
         backend.warm(model_name = model_name)
         return backend
-    except (UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
+    except (HTTPException, UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
         raise
     except Exception as st_err:  # noqa: BLE001 - any ST/torch import or load failure
         fallback = _try_make_llama_backend()

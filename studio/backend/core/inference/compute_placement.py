@@ -22,7 +22,7 @@ class Resource:
 
     device: Device
     runtime: str
-    backend: str
+    backend: str | None
     pool: str
     features: frozenset[str] = frozenset()
 

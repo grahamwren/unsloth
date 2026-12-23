@@ -511,7 +511,8 @@ def test_cpu_never_loads_float16(monkeypatch, tmp_path):
     for embed_device, hardware, load_device in (
         ("auto", embeddings.DeviceType.CUDA, None),
         ("cpu", embeddings.DeviceType.CUDA, None),
-        ("gpu", embeddings.DeviceType.CPU, None),
+        # An accelerator preference can resolve to CPU. Literal gpu is a hard requirement.
+        ("cuda", embeddings.DeviceType.CPU, None),
         ("gpu", embeddings.DeviceType.CUDA, "cpu"),
     ):
         monkeypatch.setattr(embeddings.config, "EMBED_DEVICE", embed_device)
