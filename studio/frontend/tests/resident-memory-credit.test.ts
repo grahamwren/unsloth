@@ -146,6 +146,34 @@ const sharedDevice: SystemGpuDevice = {
   diffusionPinnable: false,
 };
 
+test("a fixed 8060S placement releases weights only for a verified VRAM-only heap", () => {
+  for (const overlap of [0, 16, undefined, null, NaN, -1]) {
+    const device = {
+      ...sharedDevice,
+      memoryTotalGb: 96,
+      sharedMemory: false,
+      unifiedMemory: true,
+      sharedMemoryHostBackedGb: overlap,
+    };
+    const credit = resolveReclaimableMemoryCredit(estimate(45, 45, 42), pool, pool, {
+      devices: [device],
+      gpuPlacementKnown: true,
+    });
+    assert.equal(credit.gpuBytes, (overlap === 0 ? 45 : 3) * GiB);
+    const fit = resolveMemoryFit(estimate(60), {
+      ...capacity,
+      gpuCapacityGb: 93.12,
+      totalCapacityGb: 93.12 + 32,
+      systemRamCapacityGb: 32,
+      freeGpuCapacityGb: 47.69,
+      reclaimableTotalBytes: credit.totalBytes,
+      reclaimableGpuBytes: credit.gpuBytes,
+    }, enText);
+    assert.equal(fit.freeGpuFit, overlap === 0 ? "fits" : "exceeds");
+    if (overlap === 0) assert.equal(fit.advisory, null);
+  }
+});
+
 test("only guaranteed host-backed GPU allocations return to RAM after a GPU change", () => {
   const cases: [SystemGpuDevice[], number][] = [
     [[sharedDevice], 24],

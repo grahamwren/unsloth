@@ -170,7 +170,9 @@ export function resolveReclaimableMemoryCredit(
 	const gpuMayUseHost =
 		appleUnifiedMemory ||
 		!topologyKnown ||
-		residentDevices.some(sharesHostMemory);
+		residentDevices.some(
+			(device) => sharesHostMemory(device) && device.sharedMemoryHostBackedGb !== 0,
+		);
 	const gpuCredit =
 		includesResidentPool &&
 		gpuPlacementKnown &&

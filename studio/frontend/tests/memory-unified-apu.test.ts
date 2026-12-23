@@ -485,6 +485,32 @@ test("a measured ROCm reservation sits beside Linux RAM for both Auto and a devi
   }
 });
 
+test("the 8060S with a 512 MiB framebuffer and 112 GiB GTT stays within Linux RAM", () => {
+  const hipGb = 117_440_512 / 1024 ** 2;
+  const systemRamTotalGb = 131_151_888 / 1024 ** 2;
+  const usableSystemRamGb = 118_410_952 / 1024 ** 2 - 2;
+  for (const overlap of [hipGb, null]) {
+    const device = {
+      ...APU_POOL.devices[0],
+      memoryTotalGb: hipGb,
+      sharedMemory: true,
+      sharedMemoryHostBackedGb: overlap,
+    };
+    const capacity = resolveMemoryCapacityGb({
+      ...APU_HOST,
+      hostDevices: [device],
+      hostGpuTotalGb: hipGb,
+      systemRamTotalGb,
+      unifiedMemory: true,
+      unifiedPoolReportedAsGpuMemory: false,
+    });
+    assert.equal(capacity.singleMemoryPool, true);
+    assert.equal(capacity.totalCapacityGb, systemRamTotalGb);
+    const free = resolveFreeGpuCapacityGb({ ...APU_POOL, devices: [device], usableSystemRamGb });
+    assert.equal(free.gb, usableSystemRamGb);
+  }
+});
+
 test("the 8060S load panel checks GPU and CPU placement against their own free bytes", () => {
   // Linux 7.4, 96 GiB reserved. GTT (16,704,925,696 bytes) maps host RAM.
   const device = {
