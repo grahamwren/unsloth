@@ -891,8 +891,8 @@ class TestEstimate:
         _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
         config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/engram-gguf")
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
-        sizes = {(config.gguf_cache_repo, "BF16"): 2 * FLASH_NEXT_TABLE}
-        monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
+        sizes = {(config.gguf_cache_repo, "BF16"): engram_tables.TableEstimate(2 * FLASH_NEXT_TABLE)}
+        monkeypatch.setattr(engram_tables, "estimate_table", lambda *key: sizes.get(key))
 
         def estimate(precision, *overrides):
             request = EstimateMemoryRequest(
@@ -909,6 +909,35 @@ class TestEstimate:
         assert estimate("BF16").gpu_bytes - quote.gpu_bytes == tensors["blk.0.attn_q.weight"]
         missing = estimate("Q8_0")
         assert not missing.available and missing.reason == "unsizable"
+
+    @pytest.mark.parametrize("mode", ["auto", "on", "off"])
+    def test_uncached_table_is_an_upper_bound_even_across_auto_threshold(
+        self, breakdown, tmp_path, monkeypatch, mode
+    ):
+        from core.inference import engram_tables as et
+        from models.inference import EstimateMemoryRequest
+
+        main = _flash_next(tmp_path)
+        config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/model")
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        table = et.EngramTable("BF16", "engram/m-engram-BF16.gguf_file", 4 * GIB + 128)
+        monkeypatch.setattr(et, "remembered_listing", lambda _: ([table], {}))
+        monkeypatch.setattr(et, "repo_snapshots", lambda _: [tmp_path])
+        request = EstimateMemoryRequest(
+            model_path = "org/model", engram_precision = "BF16", n_ctx = 4096,
+            llama_extra_args = ["--lazy-mode", mode],
+        )
+        quote = asyncio.run(ri.estimate_memory(request, current_subject = "test"))
+        assert quote.available and quote.kv_bytes > 0 and quote.compute_bytes > 0
+        assert quote.lookup_table_upper_bound and not quote.lookup_table_on_disk
+        assert quote.weights_bytes == round(self.WEIGHTS) - FLASH_NEXT_TABLE + table.size_bytes
+        assert quote.total_bytes == quote.weights_bytes + quote.kv_bytes + quote.compute_bytes
+        path = tmp_path / table.filename
+        path.parent.mkdir()
+        with path.open("wb") as f:
+            f.truncate(table.size_bytes)
+        unreadable = asyncio.run(ri.estimate_memory(request, current_subject = "test"))
+        assert not unreadable.available and not unreadable.lookup_table_on_disk
 
     def test_lazy_mode_off_keeps_it_resident_but_still_off_the_gpu(self, breakdown):
         b = breakdown(llama_extra_args = ["-lzm", "off"])

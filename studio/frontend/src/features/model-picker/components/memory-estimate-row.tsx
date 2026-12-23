@@ -406,6 +406,7 @@ export function MemoryEstimateRow({
   const kvNote = resolveKvNote(estimate, t);
   const weightsNote = [
     gpuLayersNote(estimate, t),
+    estimate.lookupTableUpperBound ? t("modelConfigPage.memoryEstimate.tableUpperBound") : null,
     estimate.mlxPleOffload
       ? t("modelConfigPage.memoryEstimate.pleOnDisk", { percent: mlxOffloadPercent(estimate.mlxPleOffload) })
       : null,
@@ -504,7 +505,7 @@ export function MemoryEstimateRow({
           <MemoryBreakdownLine
             label={t("modelConfigPage.memoryEstimate.lookupTables")}
             value={formatMemoryGb(estimate.lookupTableBytes ?? 0)}
-            note={estimate.lookupTableOnDisk ? t("modelConfigPage.memoryEstimate.lookupOnDisk") : t("modelConfigPage.memoryEstimate.lookupInRam")}
+            note={estimate.lookupTableUpperBound ? undefined : estimate.lookupTableOnDisk ? t("modelConfigPage.memoryEstimate.lookupOnDisk") : t("modelConfigPage.memoryEstimate.lookupInRam")}
           />
         )}
         {estimate.drafterRuntimeBytes > 0 && (

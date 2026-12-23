@@ -57,6 +57,7 @@ export interface MemoryEstimate {
   /** `--n-cpu-moe` is set, so the GPU figure ignores it and reads high. */
   moeOffloadUnmodelled: boolean;
   lookupTableBytes?: number;
+  lookupTableUpperBound?: boolean;
   /** Tables streamed from disk, so excluded from `weightsBytes` and `totalBytes`. */
   lookupTableOnDisk?: boolean;
   /** MLX: share of the PLE tables / routed experts read from disk, priced in `weightsBytes`. */
@@ -164,6 +165,7 @@ interface ApiEstimateResponse {
   gpu_layers: number | null;
   moe_offload_unmodelled: boolean;
   lookup_table_bytes?: number;
+  lookup_table_upper_bound?: boolean;
   lookup_table_on_disk?: boolean;
   mlx_offload?: { ple?: unknown; experts?: unknown; offloadable?: unknown } | null;
 }
@@ -325,6 +327,7 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
     gpuLayers: nullableCount(body.gpu_layers),
     moeOffloadUnmodelled: flag(body.moe_offload_unmodelled, false),
     lookupTableBytes: finiteBytes(body.lookup_table_bytes, 0),
+    lookupTableUpperBound: flag(body.lookup_table_upper_bound, false),
     lookupTableOnDisk: flag(body.lookup_table_on_disk, false),
     mlxPleOffload: offloadFraction(body.mlx_offload?.ple),
     mlxExpertOffload: offloadFraction(body.mlx_offload?.experts),

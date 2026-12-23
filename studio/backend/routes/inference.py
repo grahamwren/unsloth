@@ -17724,6 +17724,7 @@ def _gguf_memory_breakdown(
     *,
     hf_token: Optional[str] = None,
     engram_table_bytes: Optional[int] = None,
+    engram_upper_bound: bool = False,
     n_ctx: int = 0,
     llama_extra_args: Optional[list[str]] = None,
     speculative_type: Optional[str] = None,
@@ -18052,7 +18053,8 @@ def _gguf_memory_breakdown(
         main_bytes += delta
         lookup_table_bytes = engram_table_bytes
         _lt_arch = _lt_arch or getattr(probe, "_architecture", None)
-        lazy_table_bytes = lazy_read_bytes(
+        # File overhead can put a listing above the lazy threshold even when its tensor is below.
+        lazy_table_bytes = 0 if engram_upper_bound else lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
     _lt_paged = False
@@ -25935,23 +25937,24 @@ async def estimate_memory(
         device_count = _guard_device_count(
             pinned_gpu_ids, _cached_inference_devices(), tensor_parallel = tensor_split
         )
-        engram_table_bytes = None
+        table_estimate = None
         if request.engram_precision:
-            from core.inference.engram_tables import estimate_table_bytes
+            from core.inference.engram_tables import estimate_table
 
             repo = (
                 getattr(config, "gguf_hf_repo", None)
                 or getattr(config, "gguf_cache_repo", None)
                 or _snapshot_repo_or_self(model_identifier, require_cache = True)
             )
-            engram_table_bytes = estimate_table_bytes(repo, request.engram_precision)
-            if engram_table_bytes is None:
+            table_estimate = estimate_table(repo, request.engram_precision)
+            if table_estimate is None:
                 return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(
             _gguf_memory_breakdown,
             config,
             gguf_path,
-            engram_table_bytes = engram_table_bytes,
+            engram_table_bytes = table_estimate.size_bytes if table_estimate else None,
+            engram_upper_bound = bool(table_estimate and table_estimate.upper_bound),
             hf_token = request.hf_token,
             llama_extra_args = request.llama_extra_args,
             speculative_type = request.speculative_type,
@@ -26017,7 +26020,10 @@ async def estimate_memory(
             context_is_pinned = context_floor is None,
             moe_offload_unmodelled = breakdown.placement_unmodelled,
         )
-        return EstimateMemoryResponse(**project_estimate_memory_response(estimate))
+        return EstimateMemoryResponse(
+            **project_estimate_memory_response(estimate),
+            lookup_table_upper_bound = bool(table_estimate and table_estimate.upper_bound),
+        )
 
     # Blocking header walks and stats; keep off the loop so slider drags don't stall chats.
     return await asyncio.to_thread(_estimate)

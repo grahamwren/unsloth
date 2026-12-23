@@ -1596,6 +1596,9 @@ class EstimateMemoryResponse(BaseModel):
         description = "True when a tensor override (-ot, --n-cpu-moe) could not be placed: "
         "no readable tensor table, or a pattern Python cannot read. The GPU figure may be off.",
     )
+    lookup_table_upper_bound: bool = Field(
+        False, description = "An uncached Engram file bounds the table size. No lazy discount applied."
+    )
     lookup_table_bytes: int = Field(
         0,
         description = "Lookup-only tables (per-layer embeddings / Engram) in the model "

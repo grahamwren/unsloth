@@ -347,18 +347,26 @@ def selected_table(repo_id: str, precision: str) -> Optional[EngramTable]:
     return table
 
 
-def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
+@dataclass(frozen = True)
+class TableEstimate:
+    size_bytes: int
+    upper_bound: bool = False
+
+
+def estimate_table(repo_id: str, precision: str) -> Optional[TableEstimate]:
     """Size the replacement tensor. A listing gives download bytes, including header and padding."""
     from core.inference.lookup_tables import PLE_TABLE_TENSOR
     from hub.utils.gguf_lookup_tables import header_of_local
 
     table = selected_table(repo_id, precision)
-    path = cached_table_path(repo_id, table) if table else None
-    if not path:
+    if table is None or table.size_bytes <= 0:
         return None
+    path = cached_table_path(repo_id, table)
+    if not path:
+        return TableEstimate(table.size_bytes, upper_bound = True)
     try:
         size = header_of_local(path)[1].get(PLE_TABLE_TENSOR, 0)
-        return size if 0 < size < table.size_bytes else None
+        return TableEstimate(size) if 0 < size < table.size_bytes else None
     except (OSError, ValueError, ImportError):
         return None
 

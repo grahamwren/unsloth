@@ -1587,8 +1587,8 @@ def test_standalone_estimate_needs_tensor_metadata(tmp_path, monkeypatch):
     table = engram_tables([(_table_name("BF16"), 2048)])
     monkeypatch.setattr(et, "remembered_listing", lambda _: (table, {}))
     monkeypatch.setattr(et, "repo_snapshots", lambda _: [tmp_path])
-    assert et.estimate_table_bytes(REPO, "BF16") is None
+    assert et.estimate_table(REPO, "BF16") == et.TableEstimate(2048, upper_bound = True)
     _write(path, blob.ljust(2048, b"\0"))
-    assert et.estimate_table_bytes(REPO, "BF16") == 1024
+    assert et.estimate_table(REPO, "BF16") == et.TableEstimate(1024)
     path.write_bytes(b"unreadable".ljust(2048, b"\0"))
-    assert et.estimate_table_bytes(REPO, "BF16") is None
+    assert et.estimate_table(REPO, "BF16") is None

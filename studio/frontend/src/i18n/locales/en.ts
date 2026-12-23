@@ -8445,6 +8445,7 @@ export const en = {
       draftCache: "Draft cache",
       unknown: "unknown",
       checkpointsNote: "host RAM, filled as conversations grow",
+      tableUpperBound: "Includes the full Engram file as an upper bound until downloaded. Actual memory use may be lower.",
       lookupOnDisk: "on disk",
       lookupInRam: "in RAM, part of Weights",
       perGpuSummary: "Weights + cache per GPU",
