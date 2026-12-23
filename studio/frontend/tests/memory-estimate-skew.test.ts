@@ -393,3 +393,11 @@ test("an abort signal is passed through to the transport", async () => {
   await fetchMemoryEstimate(REQUEST, controller.signal);
   assert.equal(seen, controller.signal);
 });
+
+test("an uncached Engram upper bound stays distinct from a streamed table", async () => {
+  answer(() => json({ ...FULL, lookup_table_bytes: 1024, lookup_table_upper_bound: true }));
+  const estimate = await fetchMemoryEstimate(REQUEST);
+  assert.equal(estimate.lookupTableUpperBound, true);
+  assert.equal(estimate.lookupTableOnDisk, false);
+  assert.equal(estimate.weightsBytes, FULL.weights_bytes);
+});
