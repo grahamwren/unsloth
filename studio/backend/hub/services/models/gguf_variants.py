@@ -1769,7 +1769,7 @@ def _listing_lazy_mode() -> str:
         mode = _effective_lazy_mode(None, os.environ, flag = str(flag or "--lazy-mode"))
     except Exception:  # noqa: BLE001 -- unknown build: the default threshold
         return "auto"
-    return "on" if mode == "on" else "auto"
+    return "on" if mode in ("on", "on-direct") else "auto"
 
 
 def _lookup_remote_enabled() -> bool:
@@ -1900,6 +1900,21 @@ def _remote_lookup_bytes(
     )[1]
 
 
+def _local_paged_table(path: str, size: int, table: int) -> int:
+    """An integrated GPU can switch from eager Auto to lazy reads for an oversized GGUF."""
+    from routes.inference import _probe_backend, get_llama_cpp_backend
+
+    probe = _probe_backend()
+    probe._read_gguf_metadata(path)
+    _, paged = probe.lookup_table_launch_placement(
+        path,
+        file_bytes = size,
+        lazy_table_bytes = table,
+        launch_reading = get_llama_cpp_backend().launch_host_reading(),
+    )
+    return table if paged else 0
+
+
 async def _with_lookup_tables(
     answer: "VariantsAnswer",
     repo_id: str,
@@ -1920,15 +1935,17 @@ async def _with_lookup_tables(
         )
 
         variants = list(answer.response.variants or ())
-        # A host that reads the tables resident lists no discount: no header is worth reading.
-        if not variants or not await listing_thread(True, _host_streams_lookup_tables):
+        if not variants:
             return answer
+        streams = await listing_thread(True, _host_streams_lookup_tables)
         mode = await listing_thread(True, _listing_lazy_mode)
         found: dict[int, int] = {}
         arch: Optional[str] = None
         unresolved = []
         for index, v in enumerate(variants):
             if not str(v.filename or "").lower().endswith(".gguf"):
+                continue
+            if not streams and not (v.downloaded or is_local_path(repo_id)):
                 continue
             # An update's cached file is the old revision: online, read the published header.
             published = v.update_available and not offline and not prefer_local_cache
@@ -1943,12 +1960,15 @@ async def _with_lookup_tables(
                 if lazy_architecture(local_arch):
                     arch = arch or local_arch
                 if local_arch is not None:
+                    if table and not streams:
+                        table = await listing_thread(True, _local_paged_table, path, v.size_bytes, table)
                     found[index] = table
                     continue
             # Not on disk, or unreadable there (a shard still downloading): the Hub's header.
             unresolved.append((index, v))
         remote_ok = (
-            unresolved
+            streams
+            and unresolved
             and not offline
             and not prefer_local_cache
             and _lookup_remote_enabled()

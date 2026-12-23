@@ -834,6 +834,20 @@ class TestEstimate:
         ri._estimate_files_cache.clear()
         ri._estimate_config_cache.clear()
 
+    @pytest.mark.parametrize("mode, streamed", [("on-direct", True), ("off", False)])
+    def test_small_table_shares_a_shard_with_backbone_weights(
+        self, breakdown, tmp_path, mode, streamed
+    ):
+        main = _write(tmp_path / "m-00001-of-00002.gguf", _header("qwen4exp", [], _ATTN))
+        _write(
+            tmp_path / "m-00002-of-00002.gguf",
+            _header("", [(PLE, [256, 1024], F16), ("blk.0.attn_q.weight", [256, 256], F16)]),
+        )
+        quote = breakdown(gguf = main, llama_extra_args = ["--lazy-mode", mode])
+        assert quote.lookup_table_on_disk is streamed
+        assert quote.weights_bytes == round(self.WEIGHTS) - (524288 if streamed else 0)
+        assert quote.total_bytes == quote.weights_bytes + quote.kv_bytes + quote.compute_bytes
+
     def test_streamed_table_leaves_the_gpu_and_the_total(self, breakdown):
         b = breakdown()
         assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (FLASH_NEXT_TABLE, True)
@@ -1130,6 +1144,19 @@ class TestEstimate:
         _static(monkeypatch, "_is_vulkan_backend", lambda b = None: True)
         _static(monkeypatch, "_cgroup_available_memory_mib", lambda: None)
         _gpus(monkeypatch, (0, 30000, 0))
+
+    @pytest.mark.parametrize("ram_gib, streamed", [(48, True), (128, False)])
+    def test_local_listing_checks_paging_when_auto_is_eager(
+        self, breakdown, tmp_path, monkeypatch, igpu, ram_gib, streamed
+    ):
+        _ram(monkeypatch, ram_gib)
+        monkeypatch.setattr(gv, "_host_streams_lookup_tables", lambda: False)
+        main = _write(tmp_path / "m-00001-of-00002.gguf", _header("qwen4exp", [], _ATTN))
+        _write(tmp_path / "m-00002-of-00002.gguf", _header("", [(PLE, [160, 320001536], IQ4_NL)]))
+        row = _row(Path(main).name, size = int(self.WEIGHTS), downloaded = True)
+        out = _list(_answer([row], {"q4": main}), str(tmp_path), offline = True)
+        assert _tables(out) == [FLASH_NEXT_TABLE if streamed else 0]
+        assert out.response.variants[0].size_bytes == int(self.WEIGHTS)
 
     @pytest.fixture
     def carve_out(self, monkeypatch, igpu):

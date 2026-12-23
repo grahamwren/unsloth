@@ -157,7 +157,7 @@ class TestDiscovery:
         )
         assert [(t.precision, t.size_bytes) for t in tables] == [("Q8_0", 3)]
 
-    def test_estimate_table_bytes_prefers_the_listing_then_checks_cached_tables(self, monkeypatch):
+    def test_selected_table_prefers_the_listing_then_checks_cached_tables(self, monkeypatch):
         from core.inference import engram_tables as et
 
         listing = engram_tables([(_table_name("BF16"), 100)])
@@ -165,7 +165,8 @@ class TestDiscovery:
         monkeypatch.setattr(et, "remembered_listing", lambda _: (listing, {}))
         monkeypatch.setattr(et, "cached_sizes", lambda *_: cached)
         for precision, size in (("bf16", 100), ("IQ4_NL", 20), ("Q8_0", None)):
-            assert et.estimate_table_bytes(REPO, precision) == size
+            selected = et.selected_table(REPO, precision)
+            assert (selected.size_bytes if selected else None) == size
 
     @pytest.mark.parametrize(
         "quant, shard, precision",
@@ -1576,3 +1577,18 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
 
     def test_load_cancelled_still_reports_the_unload_until_load_model_clears_it(self):
         assert self._backend(unloaded = True).load_cancelled() is True
+
+
+def test_standalone_estimate_needs_tensor_metadata(tmp_path, monkeypatch):
+    from core.inference import engram_tables as et
+
+    path = tmp_path / _table_name("BF16")
+    blob = _gguf([(PLE, [16, 32], F16)])
+    table = engram_tables([(_table_name("BF16"), 2048)])
+    monkeypatch.setattr(et, "remembered_listing", lambda _: (table, {}))
+    monkeypatch.setattr(et, "repo_snapshots", lambda _: [tmp_path])
+    assert et.estimate_table_bytes(REPO, "BF16") is None
+    _write(path, blob.ljust(2048, b"\0"))
+    assert et.estimate_table_bytes(REPO, "BF16") == 1024
+    path.write_bytes(b"unreadable".ljust(2048, b"\0"))
+    assert et.estimate_table_bytes(REPO, "BF16") is None

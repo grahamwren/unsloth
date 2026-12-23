@@ -339,12 +339,28 @@ def find_engram_table(
     return next((t for t in tables if t.precision.upper() == wanted), None)
 
 
-def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
+def selected_table(repo_id: str, precision: str) -> Optional[EngramTable]:
     listing = remembered_listing(repo_id)
     table = find_engram_table(listing[0], precision) if listing else None
     if table is None:
         table = find_engram_table(engram_tables(cached_sizes(repo_id, []).items()), precision)
-    return table.size_bytes if table else None
+    return table
+
+
+def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
+    """Size the replacement tensor. A listing gives download bytes, including header and padding."""
+    from core.inference.lookup_tables import PLE_TABLE_TENSOR
+    from hub.utils.gguf_lookup_tables import header_of_local
+
+    table = selected_table(repo_id, precision)
+    path = cached_table_path(repo_id, table) if table else None
+    if not path:
+        return None
+    try:
+        size = header_of_local(path)[1].get(PLE_TABLE_TENSOR, 0)
+        return size if 0 < size < table.size_bytes else None
+    except (OSError, ValueError, ImportError):
+        return None
 
 
 def bundled_table(

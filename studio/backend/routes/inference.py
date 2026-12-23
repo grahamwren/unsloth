@@ -18032,7 +18032,7 @@ def _gguf_memory_breakdown(
     _lt_mode = _effective_lazy_mode(extras, os.environ, flag = _lt_flag)
     # A swap replaces the on-disk tensor even if Auto would keep it resident.
     _lt_arch, _lt_bytes = local_lookup_info(
-        gguf_path, "on" if engram_table_bytes is not None or _lt_mode == "on" else "auto"
+        gguf_path, "on" if engram_table_bytes is not None or _lt_mode in ("on", "on-direct") else "auto"
     )
     lookup_table_bytes = min(main_bytes, _lt_bytes)
     lookup_table_on_disk = False
