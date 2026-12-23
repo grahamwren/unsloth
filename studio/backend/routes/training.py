@@ -3492,7 +3492,7 @@ async def start_training(
             try:
                 from routes.training_vram import coordinate_models_for_training, free_prompt_upsampler_for_training
 
-                if keeping_chat:
+                if keeping_chat and gpu_arbiter.holds(gpu_arbiter.CHAT):
                     # The scheduler admitted concurrent decodes on this basis.
                     # A later memory reading cannot authorize tearing them down.
                     free_prompt_upsampler_for_training(reason = "training start")
@@ -5045,6 +5045,7 @@ async def _launch_diffusion_training(service, config):
     def launch():
         service.claim_start(cancel)
         _free_gpu_for_diffusion_training()
+        check()
         return service.start(config)
 
     return await schedule_training(

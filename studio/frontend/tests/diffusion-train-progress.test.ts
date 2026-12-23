@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diffusionTrainingProgress } from "../src/features/images/train/diffusion-train-progress.ts";
+import { diffusionTrainingProgress, pendingTrainingStart } from "../src/features/images/train/diffusion-train-progress.ts";
 
 const running = {
   active: true,
@@ -222,4 +222,20 @@ test("unmeasured and invalid loader counts never fabricate a percentage or hide 
   assert.equal(diffusionTrainingProgress({ ...running, message,
     model_load_stage: "quantizing",
   }).detail, message);
+});
+
+test("queued and starting jobs can be cancelled before a trainer exists", () => {
+  for (const status of ["queued", "starting"]) {
+    const progress = diffusionTrainingProgress({
+      ...running,
+      active: false,
+      status,
+      message: "Waiting for the GPU",
+    });
+    assert.equal(pendingTrainingStart({ ...running, active: false, status }), true);
+    assert.equal(progress.percent, null);
+    assert.equal(progress.preparing, true);
+    assert.equal(progress.detail, "Waiting for the GPU");
+  }
+  assert.equal(pendingTrainingStart(running), false);
 });

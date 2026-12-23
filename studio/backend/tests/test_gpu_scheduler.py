@@ -570,6 +570,7 @@ async def test_queued_image_training_cancels_without_freeing_models(arbiter, mon
     with arbiter.generation(arbiter.CHAT):
         task = asyncio.create_task(training._launch_diffusion_training(backend, {}))
         await until(lambda: not backend.is_active())
+        assert backend.status()["status"] == "queued"
         with backend.gpu_load_admission():
             with pytest.raises(service.TrainingActiveError):
                 with backend.dataset_mutation():
@@ -825,3 +826,44 @@ async def test_executor_backlog_does_not_own_lifecycle_gate(arbiter):
         release.set()
         await blocked
         await task
+
+
+@pytest.mark.anyio
+async def test_training_reprices_only_after_residency_changes(arbiter):
+    arbiter.acquire_for(arbiter.CHAT)
+    prices = []
+    with arbiter.generation(arbiter.CHAT):
+        task = asyncio.create_task(arbiter.schedule_training(
+            "training", lambda: None, keep_chat = lambda: prices.append(arbiter._owner_epoch)
+        ))
+        await until(lambda: prices)
+        await asyncio.sleep(0.2)
+        arbiter.acquire_for(arbiter.CHAT, alongside = True)
+        await until(lambda: len(set(prices)) == 2)
+    await asyncio.wait_for(task, 2)
+    assert len(prices) == 2
+
+
+@pytest.mark.anyio
+async def test_image_training_stop_during_teardown_prevents_spawn(arbiter, monkeypatch):
+    from core.training import diffusion_training_service as service
+    from routes import training
+
+    monkeypatch.setattr(service, "_llm_training_active", lambda: False)
+    backend = service.DiffusionTrainingService()
+    backend.reserve()
+    freeing, resume, spawned = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(training, "_free_gpu_for_diffusion_training", lambda: (freeing.set(), resume.wait(3)))
+    monkeypatch.setattr(backend, "start", lambda config: spawned.set())
+    task = asyncio.create_task(training._launch_diffusion_training(backend, {}))
+    await until(freeing.is_set)
+    try:
+        assert backend.is_active()
+        assert backend.status()["status"] == "starting"
+        assert backend.stop()
+    finally:
+        resume.set()
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        await task
+    assert not spawned.is_set()
+    assert not backend.is_active()

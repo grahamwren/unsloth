@@ -819,7 +819,11 @@ async def schedule_training(
     from core.inference.gpu_scheduler import Busy, scheduler
     from hub.services.models.account_access import require_live_account
 
+    priced_epoch = None
+    compatible = False
+
     def attempt():
+        nonlocal priced_epoch, compatible
         require_live_account()
         if check:
             check()
@@ -834,7 +838,10 @@ async def schedule_training(
         for owner in held:
             _check_loading(owner)
         targets = set(_EVICTORS)
-        if CHAT in held and keep_chat and keep_chat():
+        if priced_epoch != epoch:
+            compatible = CHAT in held and keep_chat is not None and keep_chat()
+            priced_epoch = epoch
+        if compatible and CHAT in held:
             targets.remove(CHAT)
         with drain(targets):
             with _lock:

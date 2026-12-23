@@ -522,6 +522,7 @@ class DiffusionTrainingService:
         # Set by reserve() before GPU models are freed; load guards refuse concurrent loads.
         self._reserved = False
         self._queued_cancel = None
+        self._starting_cancel = None
         # Two-sided under _lock: starts and dataset mutations exclude each other.
         self._dataset_mutations = 0
         # A child killed after a no-save stop never reports it; remember it here.
@@ -613,6 +614,7 @@ class DiffusionTrainingService:
                 raise Busy("GPU registration in flight")
             if _llm_training_active():
                 raise TrainingActiveError("An LLM training job is already running.")
+            self._starting_cancel = cancel
             self._queued_cancel = None
 
     @job_control
@@ -622,6 +624,7 @@ class DiffusionTrainingService:
         with self._lock:
             self._reserved = False
             self._queued_cancel = None
+            self._starting_cancel = None
 
     @contextlib.contextmanager
     def dataset_mutation(self):
@@ -730,6 +733,10 @@ class DiffusionTrainingService:
             pump.join(timeout = 5.0)
 
         with self._lock:
+            # Stop remains effective through validation and joining the old
+            # pump. Hold the signalling lock from this check through spawn.
+            if self._starting_cancel is not None and self._starting_cancel.is_set():
+                raise RuntimeError("Diffusion training start cancelled")
             # Re-check: another start() may have won the race while we joined.
             if self._proc is not None and self._proc.is_alive():
                 raise RuntimeError("A diffusion training job is already running.")
@@ -776,6 +783,7 @@ class DiffusionTrainingService:
             try:
                 with native_path_secret_removed_for_child_start():
                     self._proc.start()
+                    self._starting_cancel = None
             except BaseException:
                 training_downloads.settle(self._download_key)
                 raise
@@ -832,8 +840,9 @@ class DiffusionTrainingService:
             self._lock,
             self._download_phase[1] if self._download_phase else contextlib.nullcontext(),
         ):
-            if self._queued_cancel is not None and job_id is None and not download_only and download_generation is None:
-                self._queued_cancel.set()
+            pending = self._queued_cancel or self._starting_cancel
+            if pending is not None and job_id is None and not download_only and download_generation is None:
+                pending.set()
                 return True
             # Check under the signalling lock: never cancel a different run or its training.
             if job_id is not None and self._state.get("job_id") != job_id:
@@ -938,6 +947,13 @@ class DiffusionTrainingService:
     )
     def status(self) -> dict[str, Any]:
         with self._lock:
+            if self._queued_cancel is not None or self._starting_cancel is not None:
+                queued = self._queued_cancel is not None
+                return {
+                    **_idle_state(),
+                    "status": "queued" if queued else "starting",
+                    "message": "Waiting for the GPU" if queued else "Preparing the GPU",
+                }
             snap = dict(self._state)
             # Keep ``active`` honest even if the process died between events.
             snap["active"] = self._proc is not None and self._proc.is_alive()

@@ -126,7 +126,7 @@ import {
 } from "./diffusion-block-swap";
 import { useSystemInfo } from "@/hooks/use-system";
 import { diffusionTrainGuideUrl } from "./diffusion-train-guides";
-import { diffusionTrainingProgress } from "./diffusion-train-progress";
+import { diffusionTrainingProgress, pendingTrainingStart } from "./diffusion-train-progress";
 import { runningTrainingSelection, trainingRunSelection } from "./diffusion-train-restore";
 import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
 import { type LrScheduler, lrSchedulePreset } from "./diffusion-train-lr-schedule";
@@ -959,7 +959,8 @@ export function DiffusionTrainPanel({
 
   // The backend keeps the terminal status until the next start, so dismissal is local.
   const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
-  const running = Boolean(status?.active) || status?.status === "running";
+  const pendingStart = pendingTrainingStart(status);
+  const running = pendingStart || Boolean(status?.active) || status?.status === "running";
   const completed =
     status?.status === "completed" && status.job_id !== dismissedJobId;
   const stoppedWithAdapter =
@@ -1414,6 +1415,10 @@ export function DiffusionTrainPanel({
       toast.success("Preparing training…");
       void poll();
     } catch (e) {
+      if (e instanceof Error && e.message.includes("Diffusion training start cancelled")) {
+        void poll();
+        return;
+      }
       toast.error(e instanceof Error ? e.message : "Failed to start training");
     } finally {
       setStarting(false);
@@ -1504,7 +1509,13 @@ export function DiffusionTrainPanel({
       setStopDialogOpen(false);
       setStopRequestedLocal(true);
       try {
-        await stopDiffusionTraining(save);
+        const result = await stopDiffusionTraining(save);
+        if (pendingStart) {
+          setStopRequestedLocal(false);
+          if (result.status === "stopping") toast.success("Cancellation requested.");
+          void poll();
+          return;
+        }
         toast.success(
           save
             ? "Stop requested; saving the adapter after the current step."
@@ -1516,7 +1527,7 @@ export function DiffusionTrainPanel({
         toast.error(e instanceof Error ? e.message : "Failed to stop training");
       }
     },
-    [poll],
+    [pendingStart, poll],
   );
 
   // The images loader refuses video bases, so their adapters deploy to the Video page instead.
@@ -2579,10 +2590,10 @@ export function DiffusionTrainPanel({
                   type="button"
                   variant="destructive"
                   className="w-full"
-                  onClick={() => setStopDialogOpen(true)}
+                  onClick={() => pendingStart ? void onStop(true) : setStopDialogOpen(true)}
                   disabled={stopRequested}
                 >
-                  {stopRequested ? "Stopping..." : "Stop training"}
+                  {stopRequested ? "Stopping..." : pendingStart ? "Cancel start" : "Stop training"}
                 </Button>
               )}
               {!running &&

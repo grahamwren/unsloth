@@ -35,7 +35,20 @@ function backendNote(message: string | null | undefined): string | null {
   return message && !PHASE_MESSAGE.test(message) ? message : null;
 }
 
+export function pendingTrainingStart(status: Status | null): boolean {
+  return status?.status === "queued" || status?.status === "starting";
+}
+
 export function diffusionTrainingProgress(status: Status | null) {
+  if (pendingTrainingStart(status)) {
+    return {
+      preparing: true,
+      title: status?.status === "queued" ? "Training queued" : "Starting training",
+      detail: status?.message ?? null,
+      count: null,
+      percent: null,
+    };
+  }
   const running = status?.active === true || status?.status === "running";
   // A stopped / failed run can still report active while its worker exits; not a restart.
   const terminal = TERMINAL_STATUSES.has(status?.status ?? "");
