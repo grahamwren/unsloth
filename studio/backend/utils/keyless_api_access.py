@@ -219,13 +219,19 @@ def _release_async_settings_task(task: asyncio.Task, loop_ref: weakref.Reference
             del _async_settings_tasks[loop]
 
 
+def _local_sign_in_enabled():
+    from auth.storage import login_state
+
+    return login_state().local
+
+
 def get_keyless_api_access_scope() -> str:
     return _settings()[0]
 
 
 def get_keyless_api_access_settings() -> tuple[str, bool]:
     """Return the canonical scope and tool grant from one settings generation."""
-    return _settings()
+    return _settings() if _local_sign_in_enabled() else (KEYLESS_SCOPE_OFF, False)
 
 
 def get_keyless_api_tools_enabled() -> bool:
@@ -556,7 +562,7 @@ def _keyless_request_allowed_for_scope(
         return False
     from auth.policy import installation_has_managed_accounts
 
-    if installation_has_managed_accounts():
+    if installation_has_managed_accounts() or not _local_sign_in_enabled():
         return False
     asgi_scope = getattr(request, "scope", {})
     method, path = route or (asgi_scope.get("method", ""), asgi_scope.get("path", ""))
@@ -582,7 +588,7 @@ def request_was_admitted_keyless(request: Any) -> Optional[bool]:
         return None
     if value is True:
         from auth.policy import installation_has_managed_accounts
-        if installation_has_managed_accounts():
+        if installation_has_managed_accounts() or not _local_sign_in_enabled():
             return False
     return value if isinstance(value, bool) else None
 

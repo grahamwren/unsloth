@@ -212,7 +212,8 @@ def set_owner_login_alias(payload: OwnerLoginAliasRequest):
 @router.post("", response_model = AccountSetupResponse, status_code = status.HTTP_201_CREATED)
 def create_account(payload: CreateAccountRequest):
     with _account_errors():
-        return storage.issue_account_setup_code(username = payload.username)
+        from utils.account_context import current_account
+        return storage.create_managed_account(payload.username, current_account().credential_gen)
 
 
 @router.post("/{account_id}/setup-code", response_model = AccountSetupResponse)

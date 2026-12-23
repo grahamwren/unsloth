@@ -5279,6 +5279,10 @@ def update_keyless_api_access(
     _ui_session: None = Depends(_require_ui_session_for_keyless),
 ) -> KeylessApiAccessResponse:
     """Choose which routes are served without an API key, and whether tools come too."""
+    from auth.storage import login_state
+
+    if not login_state().local:
+        raise HTTPException(status_code = 403, detail = "Tailscale sign-in requires an API key.")
     scope, tools = set_keyless_api_access(payload.scope, tools = payload.tools)
     logger.info(
         "settings.keyless_api_access_updated subject=%s scope=%s tools=%s exposure=%s",

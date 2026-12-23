@@ -22,13 +22,13 @@ export interface StudioAccount {
 export interface AccountSetupCode {
   account_id: string;
   username: string;
-  setup_code: string;
-  expires_at: string;
+  setup_code: string | null;
+  expires_at: string | null;
 }
 interface AccountSetupResponse {
   account: StudioAccount;
-  setup_code: string;
-  setup_code_expires_at: string;
+  setup_code: string | null;
+  setup_code_expires_at: string | null;
 }
 function toSetupCode(payload: AccountSetupResponse): AccountSetupCode {
   return {

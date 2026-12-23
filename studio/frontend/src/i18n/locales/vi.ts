@@ -7788,6 +7788,13 @@ export const vi = {
     mismatch: "Mật khẩu không khớp.",
     mustDiffer: "Mật khẩu mới phải khác mật khẩu hiện tại của bạn.",
     pleaseWait: "Vui lòng chờ...",
+    tsidpLogin: "Đăng nhập bằng Tailscale",
+    tsidpUnavailable: "Không thể đăng nhập bằng Tailscale. Hãy nhờ quản trị viên kiểm tra cấu hình.",
+    tsidpWarning: "Chuyển sang Tailscale sẽ đăng xuất tất cả người dùng và xóa vĩnh viễn mọi mật khẩu và mã thiết lập của Studio. Các khóa API chưa liên kết của chủ sở hữu sẽ ngừng hoạt động. Hãy thay chúng trong Cài đặt → API sau khi đăng nhập.",
+    tsidpMapped: "Khóa và tác vụ tạm dừng cho đến khi người dùng đăng nhập bằng Tailscale",
+    tsidpUnmapped: "Chưa liên kết. Đăng nhập sẽ bị chặn và phải thay khóa",
+    tsidpConfirm: "Chỉ dùng Tailscale",
+    tsidpMapping: "Ánh xạ từng người dùng Tailscale đến ID tài khoản của họ trong tsidp.json.",
     continueAsOwner: "Tiếp tục với tư cách chủ sở hữu",
     signInWithUsername: "Đăng nhập bằng tên người dùng và mật khẩu của bạn.",
     bootstrapping:

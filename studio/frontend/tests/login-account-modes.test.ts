@@ -795,3 +795,81 @@ test("a desktop password sign-in clears the explicit sign-out", async (t) => {
   await tick();
   assert.deepEqual(desktop.calls, ["clear"]);
 });
+
+test("Tailscale mode hides all local sign-in fields even on first use", async (t) => {
+  environment(t);
+  globalThis.fetch = async () => Response.json({
+    initialized: false, requires_password_change: false, tsidp: "active",
+  });
+  const form = mountForm(client(), { access: null, change: false });
+  const tree = await form.initialize();
+  assert.match(textContent(tree), /Sign in with Tailscale/);
+  assert.ok(!elements(tree).some((node) => node.props.autoComplete));
+});
+
+test("Tailscale completion requires explicit cutover before the account transition", async (t) => {
+  environment(t);
+  const calls: string[] = [];
+  Object.defineProperty(window, "location", { value: { search: "?oidc=complete" } });
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url));
+    if (url === "/api/auth/status") return Response.json({
+      initialized: true, requires_password_change: false, tsidp: "pending",
+    });
+    assert.equal(init?.method, "POST");
+    assert.equal(new Headers(init?.headers).get("X-Studio-TSIDP"), "1");
+    if (url === "/api/auth/tsidp/complete") {
+      return Response.json({
+        preview_id: "current",
+        legacy_keys: [{ name: "integration", key_prefix: "1234" }],
+        managed_accounts: [
+          { username: "alice", mapped: true, keys: [{ name: "automation", key_prefix: "5678" }] },
+          { username: "bob", mapped: false, keys: [] },
+        ],
+      });
+    }
+    assert.equal(url, "/api/auth/tsidp/cutover");
+    assert.deepEqual(JSON.parse(String(init?.body)), { confirm: true, preview_id: "current" });
+    return Response.json({ ...token, account_id: "owner" });
+  };
+  const session = { access: null, change: false };
+  const form = mountForm(client(), session);
+  const tree = await form.initialize();
+  assert.match(textContent(tree), /integration/);
+  assert.match(textContent(tree), /alice.*pause.*automation.*5678/);
+  assert.match(textContent(tree), /bob.*must be replaced/);
+  assert.equal(session.access, null);
+  const confirm = elements(tree).find((node) => node.props["data-testid"] === "tsidp-cutover");
+  assert.ok(confirm);
+  await (confirm.props.onClick as () => Promise<void>)();
+  assert.deepEqual(form.transitions, ["unsloth@owner:/chat"]);
+  assert.equal(session.access, "access");
+  assert.equal(calls.filter((url) => url.endsWith("/complete")).length, 1);
+});
+
+test("an invalid draft warns the operator without hiding local login", async (t) => {
+  environment(t);
+  globalThis.fetch = async () => Response.json({
+    initialized: true, requires_password_change: false, tsidp: "invalid",
+  });
+  const form = mountForm(client(), { access: null, change: false });
+  const tree = await form.initialize();
+  assert.match(textContent(tree), /Tailscale sign-in is unavailable/);
+  assert.ok(elements(tree).some((node) => node.props.autoComplete === "current-password"));
+  assert.ok(!elements(tree).some((node) => node.props["data-testid"] === "tsidp-login"));
+});
+
+test("a failed Tailscale account transition never commits tokens", async (t) => {
+  environment(t);
+  Object.defineProperty(window, "location", { value: { search: "?oidc=complete" } });
+  globalThis.fetch = async (url) => Response.json(url === "/api/auth/status"
+    ? { initialized: true, requires_password_change: false, tsidp: "active" }
+    : token);
+  const session = { access: null, change: false };
+  const form = mountForm(client(), session, false, true);
+  const tree = await form.initialize();
+  assert.equal(session.access, null);
+  assert.equal(form.transitions.length, 1);
+  assert.deepEqual(form.routes, []);
+  assert.ok(elements(tree).some((node) => node.props.role === "alert"));
+});

@@ -10,6 +10,7 @@ import {
 
 export type LoginMode = "single" | "multi";
 export type AuthStatusResponse = {
+  tsidp?: TsidpMode;
   initialized: boolean;
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
@@ -162,3 +163,46 @@ export async function loginFromForm(
     throw error;
   }
 }
+
+export type TsidpMode = "off" | "pending" | "invalid" | "active" | "unavailable";
+type CutoverKey = { name: string; key_prefix: string };
+export type CutoverPreview = {
+  preview_id: string;
+  legacy_keys: CutoverKey[];
+  managed_accounts: { username: string; mapped: boolean; keys: CutoverKey[] }[];
+};
+
+async function tsidpRequest<T>(step: "start" | "complete" | "cutover", previewId?: string): Promise<T> {
+  const response = await fetch(apiUrl(`/api/auth/tsidp/${step}`), {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "X-Studio-TSIDP": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(step === "cutover" ? { confirm: true, preview_id: previewId } : {}),
+  });
+  if (!response.ok) throw new LoginError("Tailscale", response.status);
+  return response.json();
+}
+
+export async function startTsidp(q?: string): Promise<void> {
+  const { authorization_url } = await tsidpRequest<{ authorization_url: string }>("start");
+  if (new URL(authorization_url).protocol !== "https:") throw new Error();
+  // Keep the optional chat query on this tab. Never send it to the provider.
+  try {
+    window.sessionStorage.setItem("unsloth.tsidp.query", q ?? "");
+  } catch { /* storage is optional */ }
+  window.location.assign(authorization_url);
+}
+
+export function takeTsidpQuery(): string | undefined {
+  try {
+    const value = window.sessionStorage.getItem("unsloth.tsidp.query");
+    window.sessionStorage.removeItem("unsloth.tsidp.query");
+    return value || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const completeTsidp = () => tsidpRequest<TokenResponse | CutoverPreview>("complete");
+export const confirmTsidp = (previewId: string) => tsidpRequest<TokenResponse>("cutover", previewId);

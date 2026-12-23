@@ -7786,6 +7786,13 @@ export const tr = {
     mismatch: "Parolalar eşleşmiyor.",
     mustDiffer: "Yeni parola geçerli parolanızdan farklı olmalıdır.",
     pleaseWait: "Lütfen bekleyin...",
+    tsidpLogin: "Tailscale ile oturum aç",
+    tsidpUnavailable: "Tailscale ile oturum açılamıyor. Yöneticiden yapılandırmayı kontrol etmesini isteyin.",
+    tsidpWarning: "Tailscale’e geçiş herkesin oturumunu kapatır ve tüm Studio parolalarını ve kurulum kodlarını kalıcı olarak siler. Sahibin ilişkilendirilmemiş API anahtarları çalışmayı durdurur. Oturum açtıktan sonra Ayarlar → API bölümünde bunları değiştirin.",
+    tsidpMapped: "Kullanıcı Tailscale ile oturum açana kadar anahtarlar ve işler duraklatılır",
+    tsidpUnmapped: "Eşleme yok. Oturum açma engellenecek ve anahtarlar değiştirilmelidir",
+    tsidpConfirm: "Yalnızca Tailscale kullan",
+    tsidpMapping: "tsidp.json dosyasında her Tailscale kullanıcısını kendi hesap kimliğiyle eşleştirin.",
     continueAsOwner: "Sahip olarak devam et",
     signInWithUsername: "Kullanıcı adınız ve parolanızla oturum açın.",
     bootstrapping:

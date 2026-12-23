@@ -1220,6 +1220,9 @@ def _studio_token() -> Optional[str]:
         from studio.backend.auth import storage
         from studio.backend.auth.authentication import create_access_token
 
+        if not storage.login_state().local:
+            return None
+
         row = (
             storage.get_connection()
             .execute(

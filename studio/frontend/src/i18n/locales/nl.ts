@@ -7846,6 +7846,13 @@ export const nl = {
     mismatch: "Wachtwoorden komen niet overeen.",
     mustDiffer: "Nieuw wachtwoord moet verschillen van je huidige wachtwoord.",
     pleaseWait: "Even geduld...",
+    tsidpLogin: "Aanmelden met Tailscale",
+    tsidpUnavailable: "Aanmelden met Tailscale is niet beschikbaar. Vraag de beheerder de configuratie te controleren.",
+    tsidpWarning: "Bij de overstap naar Tailscale wordt iedereen afgemeld en worden alle Studio-wachtwoorden en instelcodes definitief gewist. Niet-gekoppelde API-sleutels van de eigenaar werken dan niet meer. Vervang ze na het aanmelden onder Instellingen → API.",
+    tsidpMapped: "Sleutels en taken worden onderbroken tot de gebruiker inlogt met Tailscale",
+    tsidpUnmapped: "Niet gekoppeld. Aanmelden wordt geblokkeerd en sleutels moeten worden vervangen",
+    tsidpConfirm: "Alleen Tailscale gebruiken",
+    tsidpMapping: "Koppel elke Tailscale-gebruiker aan de eigen account-ID in tsidp.json.",
     continueAsOwner: "Doorgaan als eigenaar",
     signInWithUsername: "Log in met je gebruikersnaam en wachtwoord.",
     bootstrapping:

@@ -1189,6 +1189,7 @@ async def lifespan(app: FastAPI):
     app.state.bootstrap_password = None if _suppress_bootstrap else storage.get_bootstrap_password()
     # Read by desktop-login, which cannot import this module.
     app.state.desktop_owned = _desktop_owner() is not None
+    app.state.is_colab = _IS_COLAB
     # A tunnel launch runs the pre-bind gate first and that gate seeds the account, so
     # _created is False there and the whole banner would be skipped on exactly the launch
     # that needs it. requires_password_change: the gate may also have taken a new password

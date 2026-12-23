@@ -40,20 +40,20 @@ def _query(scope: dict, name: str) -> Optional[str]:
 def _session_jwt_valid(token: str) -> bool:
     import jwt
 
-    from auth.authentication import ALGORITHM, _decode_subject_without_verification
-    from auth.storage import get_user_and_secret
+    from auth.authentication import ALGORITHM, _decode_subject_without_verification, session_claims_match
+    from auth.storage import get_user_record
 
     subject = _decode_subject_without_verification(token)
     if subject is None:
         return False
-    record = get_user_and_secret(subject)
-    if record is None:
+    record = get_user_record(subject)
+    if record is None or not record["is_active"] or not record["login_allowed"]:
         return False
     try:
-        payload = jwt.decode(token, record[2], algorithms = [ALGORITHM])
+        payload = jwt.decode(token, record["jwt_secret"], algorithms = [ALGORITHM])
     except jwt.InvalidTokenError:
         return False
-    return payload.get("sub") == subject
+    return session_claims_match(subject, record, payload)
 
 
 def _credential_valid(token: str) -> bool:

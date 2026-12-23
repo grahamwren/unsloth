@@ -40,5 +40,6 @@ export {
   isAccountOwner,
   sessionAccount,
   useIsAccountOwner,
+  useTsidpSession,
   useLoginMode,
 } from "./account-session";

@@ -7844,6 +7844,13 @@ export const pl = {
     mismatch: "Hasła nie są zgodne.",
     mustDiffer: "Nowe hasło musi być inne niż bieżące.",
     pleaseWait: "Proszę czekać...",
+    tsidpLogin: "Zaloguj się przez Tailscale",
+    tsidpUnavailable: "Logowanie przez Tailscale jest niedostępne. Poproś administratora o sprawdzenie konfiguracji.",
+    tsidpWarning: "Przejście na Tailscale wyloguje wszystkich i trwale usunie wszystkie hasła i kody konfiguracji Studio. Niepowiązane klucze API właściciela przestaną działać. Po zalogowaniu zastąp je w sekcji Ustawienia → API.",
+    tsidpMapped: "Klucze i zadania zostaną wstrzymane do zalogowania przez Tailscale",
+    tsidpUnmapped: "Brak powiązania. Logowanie zostanie zablokowane i trzeba będzie wymienić klucze",
+    tsidpConfirm: "Używaj tylko Tailscale",
+    tsidpMapping: "W pliku tsidp.json przypisz każdemu użytkownikowi Tailscale identyfikator jego konta.",
     continueAsOwner: "Kontynuuj jako właściciel",
     signInWithUsername: "Zaloguj się za pomocą nazwy użytkownika i hasła.",
     bootstrapping:

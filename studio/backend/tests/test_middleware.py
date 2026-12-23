@@ -402,8 +402,11 @@ class TestMaxBodyMiddleware:
         # login / refresh / desktop-login are reachable without a session.
         from routes.auth import router
 
-        posts = [route.path for route in router.routes if "POST" in route.methods]
-        assert posts
+        # FastAPI can retain nested routers instead of flattening their routes.
+        app = FastAPI()
+        app.include_router(router)
+        posts = {path for path, methods in app.openapi()["paths"].items() if "post" in methods}
+        assert {"/login", "/tsidp/start", "/tsidp/complete", "/tsidp/cutover"} <= posts
         for path in posts:
             assert any(
                 f"/api/auth{path}".startswith(p) for p in main_module._BODY_PROTECTED_PREFIXES

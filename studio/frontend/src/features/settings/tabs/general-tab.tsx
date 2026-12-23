@@ -76,7 +76,7 @@ import { loadKeepAwake, updateKeepAwake } from "../api/keep-awake";
 import { loadTrayIconVisible, updateTrayIconVisible } from "../api/tray-icon";
 import { loadHideFromDock, updateHideFromDock } from "../api/hide-from-dock";
 import { loadLaunchAtLogin, updateLaunchAtLogin } from "../api/launch-at-login";
-import { useIsAccountOwner } from "@/features/auth";
+import { useIsAccountOwner, useTsidpSession } from "@/features/auth";
 import {
   LIBRARY_CHATS_PREFS_STORAGE_KEY,
   LIBRARY_SETTINGS_STORAGE_KEY,
@@ -261,6 +261,7 @@ async function resetAllPrefs() {
 export function GeneralTab() {
   const desktopAppVersion = useDesktopAppVersion();
   const isOwner = useIsAccountOwner();
+  const tsidp = useTsidpSession();
   const t = useT();
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
   const setHfToken = useChatRuntimeStore((s) => s.setHfToken);
@@ -664,7 +665,7 @@ export function GeneralTab() {
         {/* The desktop owner authenticates via desktop auto-auth with a generated
             secret, so the owner password only governs remote browsers and is
             managed in Remote access instead. Managed accounts sign in here. */}
-        {isTauri && isOwner ? null : (
+        {tsidp || (isTauri && isOwner) ? null : (
           <SettingsRow
             label={t("settings.general.password")}
             description={t("settings.general.passwordDescription")}

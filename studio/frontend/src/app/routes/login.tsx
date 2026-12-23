@@ -16,6 +16,9 @@ export const Route = createRoute({
   path: "/login",
   staticData: { titleKey: "routes.login", isAuthFlow: true },
   validateSearch: (search: Record<string, unknown>): { q?: string } => ({ q: queryParam(search) }),
-  beforeLoad: ({ search }) => requireGuest(search.q),
+  beforeLoad: ({ search, location }) => {
+    const callback = new URLSearchParams(location.searchStr).get("oidc");
+    if (callback !== "complete" && callback !== "error") return requireGuest(search.q);
+  },
   component: LoginPage,
 });

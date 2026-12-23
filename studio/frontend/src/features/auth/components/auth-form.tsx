@@ -6,7 +6,11 @@ import { apiUrl, isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
 import { sessionAccount, useLoginMode } from "../account-session";
-import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
+import {
+  completeTsidp, confirmTsidp, fetchAuthStatus, getLoginMode, loginFromForm,
+  loginWithPassword, setLoginMode, startTsidp, takeTsidpQuery,
+  type CutoverPreview, type TokenResponse, type TsidpMode,
+} from "../login-client";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
 import { pickHolidaySloth, useHolidayGreetings } from "@/features/holiday";
@@ -77,6 +81,10 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const [error, setError] = useState<string | null>(null);
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [tsidp, setTsidp] = useState<TsidpMode>("off");
+  const [preview, setPreview] = useState<CutoverPreview | null>(null);
+  const completion = useRef<ReturnType<typeof completeTsidp> | null>(null);
+  const hideLocalLogin = tsidp === "active" || tsidp === "unavailable" || !!preview;
   const reloadReadySent = useRef(false);
   // Keep the issued session so retrying a blocked cleanup does not consume the one-use setup code twice.
   const pendingLogin = useRef<{
@@ -100,11 +108,29 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       // Server first: localStorage flags can be stale (e.g. tokens from a previous install).
       try {
         const result = await fetchAuthStatus();
-        const requiresChange = result.login_mode === "multi" || isTauri
+        if (canceled) return;
+        const provider = result.tsidp ?? "off";
+        setTsidp(provider);
+        setInitialized(result.initialized);
+        const callback = new URLSearchParams(window.location?.search).get("oidc");
+        if (isLoginMode && callback && (provider === "active" || provider === "pending")) {
+          if (callback !== "complete") throw new Error(t("auth.failed"));
+          try {
+            // StrictMode and status updates can replay this effect. Redeem once.
+            const response = await (completion.current ??= completeTsidp());
+            if (canceled) return;
+            if ("legacy_keys" in response) setPreview(response);
+            else await finishLogin(response, takeTsidpQuery(), true);
+          } catch {
+            if (!canceled) setError(t("auth.failed"));
+          }
+          return;
+        }
+        const local = provider === "off" || provider === "pending" || provider === "invalid";
+        const requiresChange = local && (result.login_mode === "multi" || isTauri
           ? hasAuthToken() && mustChangePassword()
-          : result.requires_password_change;
+          : result.requires_password_change);
         if (!canceled) {
-          setInitialized(result.initialized);
           setRequiresPasswordChange(requiresChange);
           // One clock sample, or the request duration skews the countdown.
           const sampledNow = Date.now();
@@ -317,30 +343,55 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         token = (await response.json()) as TokenResponse;
       }
 
-      // A failed clear only shows login on the next launch.
-      if (isTauri) await clearDesktopSignedOut().catch(() => undefined);
-      const finishSession = () => {
-        setLoginMode(loginMode);
-        if (!isLoginMode) setRequiresPasswordChange(false);
-        setMustChangePassword(isLoginMode && token.must_change_password);
-        storeAuthTokens(token.access_token, token.refresh_token);
-      };
-      // The transition keys on the immutable account id: a recreated username must not inherit the old browser data.
-      const signedInUsername = sessionAccount(token.access_token)?.username ?? username;
-      const route = isLoginMode && token.must_change_password ? "/change-password" : "/chat";
-      const replaced = await transitionBrowserAccount(
-        { username: signedInUsername, accountId: token.account_id },
-        q ? `${route}?q=${encodeURIComponent(q)}` : route,
-        finishSession,
-      );
-      pendingLogin.current = null;
-      if (replaced) return;
-      navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
+      await finishLogin(token, q);
     } catch (err: unknown) {
       // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the
       // Unsloth home dir.
       const msg = err instanceof Error ? err.message : t("auth.failed");
       setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function finishLogin(token: TokenResponse, q?: string, external = false) {
+    // A failed clear only shows login on the next launch.
+    if (isTauri) await clearDesktopSignedOut().catch(() => undefined);
+    const finishSession = () => {
+      setLoginMode(getLoginMode());
+      if (!isLoginMode) setRequiresPasswordChange(false);
+      setMustChangePassword(!external && isLoginMode && token.must_change_password);
+      storeAuthTokens(token.access_token, token.refresh_token);
+    };
+    // The transition keys on the immutable account id: a recreated username must not inherit the old browser data.
+    const signedInUsername = sessionAccount(token.access_token)?.username ?? (external ? HIDDEN_LOGIN_USERNAME : username);
+    const route = !external && isLoginMode && token.must_change_password ? "/change-password" : "/chat";
+    const replaced = await transitionBrowserAccount(
+      { username: signedInUsername, accountId: token.account_id },
+      q ? `${route}?q=${encodeURIComponent(q)}` : route,
+      finishSession,
+    );
+    pendingLogin.current = null;
+    if (replaced) return;
+    navigate({ to: getPostAuthRoute(), search: { q }, replace: external || Boolean(q) });
+  }
+
+  async function handleTsidp() {
+    if (loading) return;
+    setError(null);
+    setLoading(true);
+    try {
+      if (preview) {
+        const token = await confirmTsidp(preview.preview_id);
+        setTsidp("active");
+        setPreview(null);
+        await finishLogin(token, takeTsidpQuery(), true);
+      } else {
+        await startTsidp(q);
+      }
+    } catch {
+      setPreview(null);
+      setError(t("auth.failed"));
     } finally {
       setLoading(false);
     }
@@ -371,7 +422,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           style={loginSloth?.enlarge ? { scale: "1.15" } : undefined}
         />
         <h2 className="text-[calc(1.5rem*var(--ui-font-scale,1))] font-semibold text-foreground">{title}</h2>
-        <p className="text-muted-foreground">{subtitle}</p>
+        {!hideLocalLogin && <p className="text-muted-foreground">{subtitle}</p>}
       </div>
       {/* Not a live region: it re-renders every second, so it would be read aloud on every tick. */}
       {deadlineAt !== null && (
@@ -383,7 +434,55 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           )}
         </p>
       )}
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      {(tsidp === "unavailable" || tsidp === "invalid") && <p role="alert">{t("auth.tsidpUnavailable")}</p>}
+      {(tsidp === "active" || tsidp === "pending") && (
+        <div className="space-y-4">
+          {preview && (
+            <>
+              <p className="text-sm" role="alert">{t("auth.tsidpWarning")}</p>
+              {preview.legacy_keys.length > 0 && (
+                <ul className="max-h-32 overflow-y-auto rounded-md border p-2 text-sm">
+                  {preview.legacy_keys.map((key, index) => (
+                    <li className="break-all" key={index}>{key.name} <code>{key.key_prefix}…</code></li>
+                  ))}
+                </ul>
+              )}
+              {preview.managed_accounts.length > 0 && (
+                <ul className="max-h-48 space-y-2 overflow-y-auto rounded-md border p-2 text-sm">
+                  {preview.managed_accounts.map((account) => (
+                    <li key={account.username} className="break-all">
+                      <strong>{account.username}</strong>
+                      <p className="break-normal">
+                        {t(account.mapped ? "auth.tsidpMapped" : "auth.tsidpUnmapped")}
+                      </p>
+                      {account.keys.map((key, index) => (
+                        <div key={index}>{key.name} <code>{key.key_prefix}…</code></div>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+          <Button
+            type="button"
+            className="w-full whitespace-normal"
+            variant={preview ? "destructive" : "primary"}
+            disabled={loading || statusLoading}
+            data-testid={preview ? "tsidp-cutover" : "tsidp-login"}
+            onClick={handleTsidp}
+          >
+            {loading ? t("auth.pleaseWait") : t(preview ? "auth.tsidpConfirm" : "auth.tsidpLogin")}
+          </Button>
+          {preview && (
+            <Button type="button" variant="ghost" className="w-full" disabled={loading} onClick={() => setPreview(null)}>
+              {t("settings.accounts.cancel")}
+            </Button>
+          )}
+        </div>
+      )}
+      {hideLocalLogin && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {!hideLocalLogin && <form className="space-y-5" onSubmit={handleSubmit}>
         {passwordManagerUsername && (
           <input
             type="text"
@@ -589,9 +688,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
             {t("auth.continueAsOwner")}
           </Button>
         )}
-      </form>
+      </form>}
 
-      {showSwitchLink && (
+      {!hideLocalLogin && showSwitchLink && (
         <p className="text-center text-sm text-muted-foreground">
           {switchText}
           <Link to={switchLinkTo} search={{ q }} className="text-primary hover:underline">

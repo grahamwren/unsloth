@@ -33,17 +33,17 @@ def _no_keyless_and_one_user(monkeypatch):
     import utils.keyless_api_access as keyless
 
     monkeypatch.setattr(keyless, "keyless_request_allowed", lambda request: False)
-    real = storage.get_user_and_secret
+    real = storage.get_user_record
 
     def fake(subject):
         subject.encode("utf-8")  # as sqlite3 binding does: a lone surrogate raises
         if subject == "alice":
-            return ("salt", "hash", _SECRET, False)
+            return {"jwt_secret": _SECRET, "login_allowed": True, "is_active": 1}
         return None
 
-    monkeypatch.setattr(storage, "get_user_and_secret", fake)
+    monkeypatch.setattr(storage, "get_user_record", fake)
     yield
-    monkeypatch.setattr(storage, "get_user_and_secret", real)
+    monkeypatch.setattr(storage, "get_user_record", real)
 
 
 def _wired_middleware(main_module, inner):

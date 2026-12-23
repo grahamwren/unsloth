@@ -2510,6 +2510,13 @@ def _apply_supplied_password(password_value: "Optional[str]") -> None:
     from auth import storage as _auth_storage
     from auth.terminal_prompt import SUPPLIED_PASSWORD_ENV, resolve_supplied_password
 
+    if (password_value or os.environ.get(SUPPLIED_PASSWORD_ENV)) and not _auth_storage.login_state().local:
+        os.environ.pop(SUPPLIED_PASSWORD_ENV, None)
+        if not password_value:
+            print("Ignoring the Studio password environment variable in Tailscale mode.", file = sys.stderr)
+            return
+        print("Tailscale sign-in disables --password.", file = sys.stderr)
+        raise SystemExit(1)
     supplied = resolve_supplied_password(password_value)
     # Strip so children cannot read the plaintext via /proc/PID/environ, even when --password won.
     os.environ.pop(SUPPLIED_PASSWORD_ENV, None)

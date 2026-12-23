@@ -48,6 +48,8 @@ type TabOptions = {
   localProfile?: { displayName: string; avatarDataUrl: string | null };
   ownerPasswordPending?: boolean;
   statusError?: boolean;
+  tsidp?: boolean;
+  pendingTsidp?: boolean;
 };
 function tab(
   owner = true,
@@ -101,9 +103,13 @@ function tab(
     },
     "@/features/auth": {
       useIsAccountOwner: () => owner,
+      useTsidpSession: () => options.tsidp ?? false,
       fetchAuthStatus: async () => {
         if (options.statusError) throw new Error("Status unavailable");
-        return { requires_password_change: options.ownerPasswordPending ?? false };
+        return {
+          requires_password_change: options.ownerPasswordPending ?? false,
+          tsidp: options.pendingTsidp ? "pending" : undefined,
+        };
       },
     },
     "@/features/profile": {
@@ -433,7 +439,7 @@ test("desktop password control reaches managed accounts and the owner copy names
     new URL("../src/features/settings/tabs/general-tab.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(general, /\{isTauri && isOwner \? null : \(/);
+  assert.match(general, /\{tsidp \|\| \(isTauri && isOwner\) \? null : \(/);
   const remote = readFileSync(
     new URL(
       "../src/features/settings/components/remote-access-section.tsx",
@@ -767,4 +773,37 @@ test("the owner row matches the sidebar's local profile before the server copy a
   const aliceRow = nodes(tree).find((node) => node.props["data-testid"] === "account-alice");
   assert.ok(!content(aliceRow).includes("Change password"));
   assert.equal(nodes(aliceRow).find((node) => node.type === "UserAvatar")?.props.imageUrl, null);
+});
+
+
+test("owners can prepare mappings before switching login methods", async () => {
+  const tree = await tab(true, null, { pendingTsidp: true }).initialize();
+  assert.match(content(tree), /alice-id/);
+  assert.match(content(tree), /Signs in as alice/);
+  assert.match(content(tree), /Regenerate setup code/);
+});
+
+test("only local sessions offer a password change from Profile", () => {
+  for (const tsidp of [true, false]) {
+    const { ProfileTab } = loadWithStubs<{ ProfileTab: () => StubElement }>(
+      new URL("profile-tab.tsx", tabUrl),
+      {
+        "react/jsx-runtime": stubJsxRuntime(),
+        "@/features/auth": { useTsidpSession: () => tsidp },
+        "@/features/profile": {},
+        "@/i18n": { useT: () => translate },
+        "../components/settings-row": { SettingsRow: "SettingsRow" },
+        "../components/change-password-dialog": { AccountPasswordDialog: "AccountPasswordDialog" },
+      },
+    );
+    assert.equal(nodes(ProfileTab()).some((n) => n.type === "AccountPasswordDialog"), !tsidp);
+  }
+});
+
+test("Tailscale accounts show immutable IDs without local sign-in actions", async () => {
+  const ui = tab(true, null, { tsidp: true });
+  const tree = await ui.initialize();
+  assert.match(content(tree), /alice-id/);
+  assert.match(content(tree), /tsidp.json/);
+  assert.doesNotMatch(content(tree), /Regenerate setup code|Change password|Your sign-in name/);
 });

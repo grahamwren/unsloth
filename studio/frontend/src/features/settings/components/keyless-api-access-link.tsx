@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTsidpSession } from "@/features/auth";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
@@ -8,6 +9,8 @@ import { SettingsRow } from "./settings-row";
 
 // The switches live on Remote & LAN, beside the exposure they depend on. English like that section.
 export function KeylessApiAccessLink() {
+  const tsidp = useTsidpSession();
+  if (tsidp) return null;
   return (
     <SettingsRow
       label="Keyless API access"

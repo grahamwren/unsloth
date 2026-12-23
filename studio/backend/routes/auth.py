@@ -37,7 +37,7 @@ from models.auth import (
     UpdateApiKeyRequest,
 )
 from models.users import Token
-from auth import storage, hashing, policy
+from auth import storage, hashing, policy, tsidp_routes
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
@@ -56,6 +56,7 @@ from auth.authentication import (
 )
 
 router = APIRouter()
+router.include_router(tsidp_routes.router)
 logger = get_logger(__name__)
 
 
@@ -447,12 +448,13 @@ async def allowed_model_references(
 
 
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
-@router.get("/status", response_model = AuthStatusResponse)
+@router.get("/status", response_model = AuthStatusResponse, response_model_exclude_unset = True)
 def auth_status() -> AuthStatusResponse:
     """Auth initialization state; ``default_username`` is exposed for first-boot UI prefill only."""
     from auth.bootstrap_timeout import bootstrap_deadline_remaining_seconds
 
-    requires_change = (
+    state = storage.login_state()
+    requires_change = state.local and (
         storage.requires_password_change(storage.DEFAULT_ADMIN_USERNAME)
         if storage.is_initialized()
         else True
@@ -461,6 +463,7 @@ def auth_status() -> AuthStatusResponse:
     from auth.policy import installation_has_managed_accounts, login_mode
 
     return AuthStatusResponse(
+        **({"tsidp": "active" if state.mode == "fresh" else state.mode} if state.mode != "off" else {}),
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -503,7 +506,12 @@ def _check_login(username: str, password: str):
     return storage.authenticate_account_login(username, password)
 
 
-@router.post("/login", response_model = Token)
+def _require_local_login():
+    if not storage.login_state().local:
+        raise HTTPException(status_code = 403, detail = "Local sign-in is disabled.")
+
+
+@router.post("/login", response_model = Token, dependencies = [Depends(_require_local_login)])
 async def login(payload: AuthLoginRequest, request: Request) -> Token:
     """Login with username/password. Per-account + per-IP rate-limited."""
     username = payload.username
@@ -565,7 +573,7 @@ async def logout(
 
 
 # Sync def: PBKDF2 + SQLite would block the event loop.
-@router.post("/desktop-login", response_model = Token)
+@router.post("/desktop-login", response_model = Token, dependencies = [Depends(_require_local_login)])
 def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Response:
     """Exchange a local desktop secret for desktop-marked owner tokens.
 
@@ -629,6 +637,12 @@ def refresh(payload: RefreshTokenRequest) -> Token:
         rotated = storage.rotate_refresh_token(
             payload.refresh_token, new_refresh_token, new_expires_at
         )
+    except storage.LoginUnavailable:
+        raise HTTPException(
+            status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail = "Tailscale sign-in is temporarily unavailable.",
+            headers = {"Retry-After": "30"},
+        ) from None
     except sqlite3.OperationalError as exc:
         if not sqlite_gate.is_busy_error(exc):
             raise
@@ -645,7 +659,8 @@ def refresh(payload: RefreshTokenRequest) -> Token:
         )
     return Token(
         access_token = create_access_token(
-            subject = rotated.username, desktop = rotated.is_desktop, secret = rotated.jwt_secret
+            subject = rotated.username, desktop = rotated.is_desktop, secret = rotated.jwt_secret,
+            binding = rotated.binding,
         ),
         refresh_token = new_refresh_token,
         token_type = "bearer",
@@ -654,7 +669,7 @@ def refresh(payload: RefreshTokenRequest) -> Token:
     )
 
 
-@router.post("/desktop-initial-password", response_model = Token)
+@router.post("/desktop-initial-password", response_model = Token, dependencies = [Depends(_require_local_login)])
 async def set_desktop_initial_password(
     payload: DesktopInitialPasswordRequest,
     request: Request,
@@ -761,7 +776,7 @@ def _verify_and_change_password(current_subject: str, payload, is_desktop: bool)
     )
 
 
-@router.post("/change-password", response_model = Token)
+@router.post("/change-password", response_model = Token, dependencies = [Depends(_require_local_login)])
 async def change_password(
     payload: ChangePasswordRequest,
     request: Request,
@@ -901,12 +916,15 @@ async def update_api_key(
             status_code = status.HTTP_403_FORBIDDEN,
             detail = "This key name is reserved for `unsloth start`.",
         )
+    from utils.account_context import current_account
+
     row = storage.update_api_key(
         current_subject,
         key_id,
         access = payload.access,
         name = payload.name,
         account_id = _key_account_scope(),
+        expect_gen = current_account().credential_gen,
     )
     if row is None:
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "API key not found")
@@ -920,7 +938,12 @@ async def revoke_api_key(
     _own_credential: None = Depends(_require_a_credential_of_its_own("Managing API keys")),
 ) -> dict:
     """Revoke (soft-delete) an API key."""
-    if not storage.revoke_api_key(current_subject, key_id, account_id = _key_account_scope()):
+    from utils.account_context import current_account
+
+    if not storage.revoke_api_key(
+        current_subject, key_id, account_id = _key_account_scope(),
+        expect_gen = current_account().credential_gen,
+    ):
         raise HTTPException(
             status_code = status.HTTP_404_NOT_FOUND,
             detail = "API key not found",

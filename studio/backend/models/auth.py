@@ -36,6 +36,7 @@ class RefreshTokenRequest(BaseModel):
 class AuthStatusResponse(BaseModel):
     """Indicate whether the seeded admin auth flow is ready."""
 
+    tsidp: Literal["off", "pending", "invalid", "active", "unavailable"] = "off"
     initialized: bool = Field(..., description = "True if the auth database contains a login user")
     default_username: str = Field(
         "unsloth",
@@ -211,5 +212,5 @@ class AccountListResponse(BaseModel):
 
 class AccountSetupResponse(BaseModel):
     account: AccountResponse
-    setup_code: str
-    setup_code_expires_at: str
+    setup_code: Optional[str] = None
+    setup_code_expires_at: Optional[str] = None

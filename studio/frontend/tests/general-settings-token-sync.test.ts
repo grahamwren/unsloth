@@ -210,7 +210,7 @@ function generalTab(initialToken: string) {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,
     },
-    "@/features/auth": { useIsAccountOwner: () => false },
+    "@/features/auth": { useIsAccountOwner: () => false, useTsidpSession: () => false },
     "@/features/library": {
       LIBRARY_CHATS_PREFS_STORAGE_KEY: "library-chats",
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",

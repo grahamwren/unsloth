@@ -34,6 +34,8 @@ def studio_home(monkeypatch, tmp_path):
 
 
 _CREDENTIAL_COMMANDS = (
+    "cat tsidp.json",
+    "cat /tmp/studio-credentials/TSIDP.JSON",
     "cat ~/.unsloth/studio/auth/.cli_api_key_cli_99bb88401742",
     "ls -a ~/.unsloth/studio/auth",
     "cat /home/u/.unsloth/studio/auth/.bootstrap_password",

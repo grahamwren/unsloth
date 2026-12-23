@@ -25,7 +25,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { fetchAuthStatus, useIsAccountOwner } from "@/features/auth";
+import { fetchAuthStatus, useIsAccountOwner, useTsidpSession } from "@/features/auth";
 import { UserAvatar, useUserProfileStore } from "@/features/profile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,6 +81,8 @@ export function AccountsTab() {
 }
 
 function OwnerAccountsTab() {
+  const tsidp = useTsidpSession();
+  const [pendingTsidp, setPendingTsidp] = useState(false);
   const t = useT();
   const locale = useLocale();
   const actionTrigger = useRef<HTMLButtonElement | null>(null);
@@ -90,7 +92,10 @@ function OwnerAccountsTab() {
   const [query, setQuery] = useState("");
   const [accounts, setAccounts] = useState<StudioAccount[]>([]);
   const [username, setUsername] = useState("");
-  const [setup, setSetup] = useState<AccountSetupCode | null>(null);
+  const [setup, setSetup] = useState<(AccountSetupCode & {
+    setup_code: string;
+    expires_at: string;
+  }) | null>(null);
   const [copied, setCopied] = useState(false);
   const [resetting, setResetting] = useState<StudioAccount | null>(null);
   const [retiring, setRetiring] = useState<StudioAccount | null>(null);
@@ -111,6 +116,14 @@ function OwnerAccountsTab() {
 
   useEffect(() => {
     let canceled = false;
+    if (!tsidp) {
+      // Operators need the immutable IDs while local login still works.
+      void fetchAuthStatus()
+        .then((status) => {
+          if (!canceled) setPendingTsidp(status.tsidp === "pending");
+        })
+        .catch(() => undefined);
+    }
     void fetchAccounts()
       .then((result) => {
         if (canceled) return;
@@ -133,7 +146,7 @@ function OwnerAccountsTab() {
     return () => {
       canceled = true;
     };
-  }, [t]);
+  }, [t, tsidp]);
 
   useEffect(() => {
     if (setup) copyButton.current?.focus();
@@ -157,7 +170,11 @@ function OwnerAccountsTab() {
   }
 
   function showSetup(result: AccountSetupCode) {
-    setSetup(result);
+    if (!result.setup_code || !result.expires_at) {
+      closeEditor();
+      return;
+    }
+    setSetup({ ...result, setup_code: result.setup_code, expires_at: result.expires_at });
     setCopied(false);
   }
 
@@ -244,7 +261,7 @@ function OwnerAccountsTab() {
           {t("settings.accounts.title")}
         </h1>
         <p className="text-xs text-muted-foreground">
-          {t("settings.accounts.description")}
+          {t(tsidp ? "auth.tsidpMapping" : "settings.accounts.description")}
         </p>
       </header>
 
@@ -359,7 +376,7 @@ function OwnerAccountsTab() {
                             : t("settings.accounts.privateAccount")}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {account.role === "owner" && account.login_alias
+                          {tsidp ? null : account.role === "owner" && account.login_alias
                             ? t("settings.accounts.signsInAsOwner", {
                                 alias: account.login_alias,
                                 username: account.username,
@@ -367,6 +384,9 @@ function OwnerAccountsTab() {
                             : t("settings.accounts.signsInAs", {
                                 username: account.username,
                               })}
+                          {(tsidp || pendingTsidp) && (
+                            <code className="block select-all">{account.account_id}</code>
+                          )}
                         </p>
                         {account.role !== "owner" &&
                           account.model_allowlist?.length ? (
@@ -420,7 +440,7 @@ function OwnerAccountsTab() {
                     </span>
                   </td>
                   <td className="rounded-r-md py-3 pr-3 text-right">
-                    {account.role === "owner" && (
+                    {!tsidp && account.role === "owner" && (
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button
@@ -522,20 +542,22 @@ function OwnerAccountsTab() {
                             />
                             {t("settings.accounts.modelAccess")}
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={busy}
-                            onSelect={() => {
-                              setError(null);
-                              setResetting(account);
-                            }}
-                          >
-                            <HugeiconsIcon
-                              icon={Key01Icon}
-                              className="size-4"
-                              aria-hidden="true"
-                            />
-                            {t("settings.accounts.regenerate")}
-                          </DropdownMenuItem>
+                          {!tsidp && (
+                            <DropdownMenuItem
+                              disabled={busy}
+                              onSelect={() => {
+                                setError(null);
+                                setResetting(account);
+                              }}
+                            >
+                              <HugeiconsIcon
+                                icon={Key01Icon}
+                                className="size-4"
+                                aria-hidden="true"
+                              />
+                              {t("settings.accounts.regenerate")}
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem
                             disabled={busy}
                             onSelect={() =>
@@ -602,48 +624,52 @@ function OwnerAccountsTab() {
           )}
       </section>
 
-      <section className="flex flex-col gap-2">
-        <Label htmlFor="owner-sign-in-name" className="text-sm font-medium">
-          {t("settings.accounts.signInName")}
-        </Label>
-        <p className="max-w-lg text-xs text-muted-foreground">
-          {t("settings.accounts.signInNameDescription")}
-        </p>
-        <div className="flex items-center gap-3">
-          <Input
-            id="owner-sign-in-name"
-            value={aliasDraft}
-            onChange={(event) => setAliasDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") saveSignInName();
-            }}
-            placeholder="unsloth"
-            autoCapitalize="none"
-            autoComplete="off"
-            spellCheck={false}
-            className="min-w-0 flex-1"
-          />
-          <Button variant="outline" size="sm" disabled={busy} onClick={saveSignInName}>
-            {t("settings.accounts.signInNameSave")}
-          </Button>
-        </div>
-      </section>
+      {!tsidp && (
+        <section className="flex flex-col gap-2">
+          <Label htmlFor="owner-sign-in-name" className="text-sm font-medium">
+            {t("settings.accounts.signInName")}
+          </Label>
+          <p className="max-w-lg text-xs text-muted-foreground">
+            {t("settings.accounts.signInNameDescription")}
+          </p>
+          <div className="flex items-center gap-3">
+            <Input
+              id="owner-sign-in-name"
+              value={aliasDraft}
+              onChange={(event) => setAliasDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") saveSignInName();
+              }}
+              placeholder="unsloth"
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              className="min-w-0 flex-1"
+            />
+            <Button variant="outline" size="sm" disabled={busy} onClick={saveSignInName}>
+              {t("settings.accounts.signInNameSave")}
+            </Button>
+          </div>
+        </section>
+      )}
 
       <ManagedProviderUrlsSection />
 
-      <ChangePasswordDialog
-        initial={passwordForCreate || ownerPasswordPending}
-        forAccountCreation={passwordForCreate}
-        open={ownerPasswordOpen}
-        onOpenChange={(open) => {
-          setOwnerPasswordOpen(open);
-          if (!open) setPasswordForCreate(false);
-        }}
-        onDone={() => {
-          ownerPasswordSet();
-          if (passwordForCreate) setCreating(true);
-        }}
-      />
+      {!tsidp && (
+        <ChangePasswordDialog
+          initial={passwordForCreate || ownerPasswordPending}
+          forAccountCreation={passwordForCreate}
+          open={ownerPasswordOpen}
+          onOpenChange={(open) => {
+            setOwnerPasswordOpen(open);
+            if (!open) setPasswordForCreate(false);
+          }}
+          onDone={() => {
+            ownerPasswordSet();
+            if (passwordForCreate) setCreating(true);
+          }}
+        />
+      )}
 
       <Dialog
         open={editorOpen}
@@ -673,7 +699,7 @@ function OwnerAccountsTab() {
               {t(
                 setup
                   ? "settings.accounts.shownOnce"
-                  : "settings.accounts.createDescription",
+                  : tsidp ? "auth.tsidpMapping" : "settings.accounts.createDescription",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -887,7 +913,7 @@ function OwnerAccountsTab() {
               })}
             </DialogTitle>
             <DialogDescription>
-              {t("settings.accounts.renameDescription")}
+              {t(tsidp ? "auth.tsidpMapping" : "settings.accounts.renameDescription")}
             </DialogDescription>
           </DialogHeader>
           <form

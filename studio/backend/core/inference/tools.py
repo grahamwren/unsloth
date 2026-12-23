@@ -3356,8 +3356,11 @@ _SENSITIVE_PATH_RE = re.compile(
 # where the shell ends a word, including command punctuation.
 _WORD_END = r"(?:$|[\s'\";&|)(<>`])"
 _STUDIO_CREDENTIAL_BASENAME_RE = re.compile(
+    # The confidential OIDC client configuration.
+    r"(?:^|[/\\\s'\"=])tsidp\.json"
+    + _WORD_END
     # Dotted names nothing else spells, so they match bare too.
-    r"(?:^|[/\\\s'\"=])(?:\.cli_api_key_[^/\\\s'\";&|)(<>`]*|\.bootstrap_password|\.desktop_secret)"
+    + r"|(?:^|[/\\\s'\"=])(?:\.cli_api_key_[^/\\\s'\";&|)(<>`]*|\.bootstrap_password|\.desktop_secret)"
     + _WORD_END
     # The per-launch key file, bare or as a glob (find / -name 'llama_api_key_*').
     + r"|(?:^|[/\\\s'\"=])llama_api_key_[^/\\\s'\";&|)(<>`]*"
@@ -3385,6 +3388,7 @@ _CASE_SENSITIVE_PATHS = os.path.normcase("A") == "A" and sys.platform != "darwin
 
 
 _STUDIO_CREDENTIAL_HINTS = (
+    "tsidp.json",
     "auth",
     ".cli_api_key",
     ".bootstrap_password",
@@ -3549,7 +3553,7 @@ def _glob_can_name_the_marker(lowered: str, marker: str) -> bool:
 
 # A command naming the studio root and one of these is enumerating for it.
 _CREDENTIAL_BASENAME_RE = re.compile(
-    r"(?<![\w.-])(?:auth\.db|\.desktop_secret|\.bootstrap_password|\.cli_api_key[\w.-]*"
+    r"(?<![\w.-])(?:auth\.db|tsidp\.json|\.desktop_secret|\.bootstrap_password|\.cli_api_key[\w.-]*"
     r"|llama_api_key[\w.-]*|agent_api_key[\w.-]*)(?![\w-])",
     re.IGNORECASE,
 )

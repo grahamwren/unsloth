@@ -24,6 +24,7 @@ async function hasActiveSession(): Promise<boolean> {
 
 interface AuthStatus {
   initialized: boolean;
+  tsidp?: "off" | "pending" | "invalid" | "active" | "unavailable";
   requires_password_change: boolean;
   login_mode?: "single" | "multi";
   full_access?: boolean;
@@ -55,6 +56,10 @@ async function fetchAuthStatus(): Promise<AuthStatus> {
       const status = (await res.json()) as AuthStatus;
       authStatusCheckedAt = Date.now();
       setLoginMode(status.login_mode ?? "single", status.full_access);
+      if (status.tsidp === "active" || status.tsidp === "unavailable") {
+        if (mustChangePassword()) setMustChangePassword(false);
+        return { ...status, initialized: true, requires_password_change: false };
+      }
       // Desktop never saw the seeded password, so the seeded-password setup page is no way back in.
       if (status.login_mode === "multi" || isTauri) {
         return { ...status, requires_password_change: mustChangePassword() };

@@ -15,6 +15,7 @@ from utils.account_context import OWNER, AccountContext, as_api_caller, bind_acc
 
 from .storage import (
     get_account,
+    login_state,
     get_user_record,
     API_KEY_PREFIX,
     DEFAULT_ADMIN_USERNAME,
@@ -237,9 +238,12 @@ def create_access_token(
     *,
     desktop: bool = False,
     secret: Optional[str] = None,
+    binding: Optional[str] = None,
 ) -> str:
     """Signed JWT for a subject; pass the verified secret so a mid-request rotation cannot sign it."""
     to_encode = {"sub": subject}
+    if binding:
+        to_encode["tsidp"] = binding
     if desktop:
         to_encode["desktop"] = True
     expire = datetime.now(timezone.utc) + (
@@ -253,6 +257,14 @@ def create_access_token(
     )
 
 
+def session_claims_match(subject, record, payload):
+    return (
+        payload.get("sub") == subject
+        and payload.get("tsidp") == record.get("binding")
+        and not (record.get("binding") and payload.get("desktop"))
+    )
+
+
 def is_desktop_access_token(token: str) -> bool:
     """Return true only for a valid desktop-issued JWT access token."""
     if token.startswith(API_KEY_PREFIX):
@@ -263,7 +275,7 @@ def is_desktop_access_token(token: str) -> bool:
         return False
 
     record = get_user_and_secret(subject)
-    if record is None:
+    if record is None or not login_state().local:
         return False
 
     _salt, _pwd_hash, jwt_secret, _must_change_password = record
@@ -443,7 +455,7 @@ def _invalid_api_key_detail(token: str) -> str:
 def _admin_credential() -> Tuple[str, Optional[str]]:
     """Resolve the local admin for a keyless caller, without the UI password gate."""
     record = get_user_and_secret(DEFAULT_ADMIN_USERNAME)
-    if record is None:
+    if record is None or not login_state().local:
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid or expired token",
@@ -523,7 +535,7 @@ async def _get_current_credential(
         )
 
     record = await run_in_threadpool(get_user_record, subject)
-    if record is None or not record.get("is_active", 1):
+    if record is None or not record.get("is_active", 1) or not record.get("login_allowed", True):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid or expired token",
@@ -538,7 +550,7 @@ async def _get_current_credential(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid or expired token",
         )
-    if payload.get("sub") != subject:
+    if not session_claims_match(subject, record, payload):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid token payload",

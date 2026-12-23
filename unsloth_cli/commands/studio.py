@@ -894,6 +894,12 @@ def _create_api_key_inprocess(name: str) -> str:
 
     Uses a direct storage call, bypassing the ``must_change_password`` gate that
     blocks HTTP POST /api/auth/api-keys on fresh installs."""
+    conn = _connect_auth_db()
+    try:
+        if not _cli_local_login(conn):
+            raise RuntimeError("Create an API key after signing in to Studio with Tailscale.")
+    finally:
+        conn.close()
     storage = _load_backend_auth_storage()
     cached = _read_cli_api_key_secret(name)
     if cached and storage.validate_api_key_with_credential(cached, touch = False):
@@ -1084,7 +1090,38 @@ def _get_or_create_api_key_pbkdf2_salt(conn: sqlite3.Connection) -> bytes:
     return bytes.fromhex(row[0])
 
 
+def _cli_local_login(conn):
+    from studio.backend.tsidp_config import state
+
+    return state(conn, STUDIO_HOME / "auth").local
+
+
+def _require_run_key_minting():
+    # 'studio run' must mint a local owner key. Refuse before starting its
+    # server, even when an activated home has lost the configuration file.
+    root = STUDIO_HOME / "auth"
+    if not (root / "auth.db").exists() and not os.path.lexists(root / "tsidp.json"):
+        return
+    with contextlib.closing(_connect_auth_db()) as conn:
+        if not _cli_local_login(conn):
+            typer.echo(
+                "Tailscale sign-in disables automatic API keys for 'studio run'. "
+                "Launch 'unsloth studio' and create a key in Settings → API.",
+                err = True,
+            )
+            raise typer.Exit(1)
+
+
+def _require_cli_local_write(conn):
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if not _cli_local_login(conn):
+        typer.echo("Tailscale sign-in disables local Studio credentials.", err = True)
+        raise typer.Exit(1)
+
+
 def _ensure_cli_default_admin(conn: sqlite3.Connection) -> None:
+    _require_cli_local_write(conn)
     row = conn.execute(
         "SELECT 1 FROM auth_user WHERE username = ?",
         (DEFAULT_ADMIN_USERNAME,),
@@ -1119,7 +1156,7 @@ def _ensure_cli_default_admin(conn: sqlite3.Connection) -> None:
     )
 
 
-def _create_desktop_secret_in_cli() -> str:
+def _create_desktop_secret_in_cli(*, persist: bool = False) -> str:
     raw_secret = DESKTOP_SECRET_PREFIX + secrets.token_urlsafe(48)
     now = datetime.now(timezone.utc).isoformat()
     conn = _connect_auth_db()
@@ -1134,6 +1171,8 @@ def _create_desktop_secret_in_cli() -> str:
             "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)",
             (DESKTOP_SECRET_CREATED_AT_KEY, now),
         )
+        if persist:
+            _write_auth_secret(STUDIO_HOME / "auth" / DESKTOP_SECRET_FILE, raw_secret)
         conn.commit()
         return raw_secret
     finally:
@@ -1248,6 +1287,7 @@ def _cli_update_password(
 ) -> None:
     """CLI mirror of backend update_password + change-password effects, in one transaction. File
     cleanup runs after commit, so it cannot roll back."""
+    _require_cli_local_write(conn)
     password_salt, password_hash = _hash_password(new_password)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(auth_user)")}
     # Managed credentials live in the account_* columns behind the downgrade fence; the owner's row keeps the legacy columns.
@@ -1326,9 +1366,9 @@ def _cli_update_password(
                 )
 
 
-def _apply_supplied_password_before_launch(supplied_password: "str | None") -> None:
+def _apply_supplied_password_before_launch(password_value: "str | None") -> None:
     """Initial admin password only (pre-bind); override = auth bypass; secret stays off argv."""
-    if not supplied_password:
+    if not password_value and not os.environ.get(_password_prompt.SUPPLIED_PASSWORD_ENV):
         return
     try:
         conn = _connect_auth_db()
@@ -1339,6 +1379,16 @@ def _apply_supplied_password_before_launch(supplied_password: "str | None") -> N
         )
         raise typer.Exit(1)
     try:
+        if not _cli_local_login(conn):
+            os.environ.pop(_password_prompt.SUPPLIED_PASSWORD_ENV, None)
+            if not password_value:
+                typer.echo("Ignoring the Studio password environment variable in Tailscale mode.", err = True)
+                return
+            typer.echo("Tailscale sign-in disables --password.", err = True)
+            raise typer.Exit(1)
+        supplied_password = _password_prompt.resolve_supplied_password(password_value)
+        if not supplied_password:
+            return
         _ensure_cli_default_admin(conn)
         conn.commit()
         row = conn.execute(
@@ -1546,6 +1596,8 @@ def _enforce_password_change_before_exposure(
         )
         raise typer.Exit(1)
     try:
+        if not _cli_local_login(conn):
+            return
         try:
             _ensure_cli_default_admin(conn)
             # Persist a freshly seeded admin before any re-exec: uncommitted it rolls back on close and an OLD child would regenerate its own.
@@ -2170,7 +2222,7 @@ def studio_default(
             cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
         )
 
-    _apply_supplied_password_before_launch(_password_prompt.resolve_supplied_password(password))
+    _apply_supplied_password_before_launch(password)
     os.environ.pop(_password_prompt.SUPPLIED_PASSWORD_ENV, None)
 
     _enforce_password_change_before_exposure(
@@ -2707,6 +2759,7 @@ def run(
         unsloth studio run --model unsloth/Qwen3-8B --engine vllm --engine-parallelism data
         unsloth studio run --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL --engine strata
     """
+    _require_run_key_minting()
     # Passed via env, so an older re-exec target ignores it instead of treating it as a llama-server arg.
     inherited_start_api_key_marker = _consume_start_api_key_marker_env()
     start_api_key_marker = start_api_key_marker or inherited_start_api_key_marker
@@ -2922,7 +2975,7 @@ def run(
             cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
         )
 
-    _apply_supplied_password_before_launch(_password_prompt.resolve_supplied_password(password))
+    _apply_supplied_password_before_launch(password)
     os.environ.pop(_password_prompt.SUPPLIED_PASSWORD_ENV, None)
 
     # Before any re-exec or server exists. This re-exec runs a possibly-OLD console script, so it is NOT provably self-suppressing.
@@ -5277,9 +5330,7 @@ def verify_install(
 @studio_app.command("provision-desktop-auth", hidden = True)
 def provision_desktop_auth():
     """Create/repair desktop auth state for the local machine."""
-    auth_dir = STUDIO_HOME / "auth"
-    secret = _create_desktop_secret_in_cli()
-    _write_auth_secret(auth_dir / DESKTOP_SECRET_FILE, secret)
+    _create_desktop_secret_in_cli(persist = True)
     typer.echo("Desktop auth ready.")
 
 
@@ -5332,6 +5383,7 @@ def reset_password(
 
     try:
         conn.execute("BEGIN IMMEDIATE")
+        _require_cli_local_write(conn)
         target = _reset_password_username(conn, username)
         alias = _owner_login_alias(conn) if target == DEFAULT_ADMIN_USERNAME else None
         _cli_update_password(conn, target, new_password, revoke_api_keys = True)

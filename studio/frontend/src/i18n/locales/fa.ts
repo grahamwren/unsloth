@@ -7761,6 +7761,13 @@ export const fa = {
     mismatch: "گذرواژه‌ها یکسان نیستند.",
     mustDiffer: "گذرواژهٔ جدید باید با گذرواژهٔ فعلی شما متفاوت باشد.",
     pleaseWait: "لطفاً صبر کنید...",
+    tsidpLogin: "ورود با Tailscale",
+    tsidpUnavailable: "ورود با Tailscale در دسترس نیست. از مدیر بخواهید پیکربندی را بررسی کند.",
+    tsidpWarning: "با تغییر به Tailscale همه از حساب خود خارج می‌شوند و تمام گذرواژه‌ها و کدهای راه‌اندازی Studio برای همیشه پاک می‌شوند. کلیدهای API پیوندنخوردهٔ مالک دیگر کار نمی‌کنند. پس از ورود آن‌ها را در تنظیمات ← API جایگزین کنید.",
+    tsidpMapped: "کلیدها و کارها تا ورود کاربر با Tailscale متوقف می‌شوند",
+    tsidpUnmapped: "بدون پیوند. ورود متوقف می‌شود و کلیدها باید جایگزین شوند",
+    tsidpConfirm: "فقط استفاده از Tailscale",
+    tsidpMapping: "در tsidp.json هر کاربر Tailscale را به شناسهٔ حسابش پیوند دهید.",
     continueAsOwner: "ادامه به‌عنوان مالک",
     signInWithUsername: "با نام کاربری و گذرواژهٔ خود وارد شوید.",
     bootstrapping:

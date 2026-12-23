@@ -20,7 +20,7 @@ export const OWNER_USERNAME = "unsloth";
 
 export function sessionAccount(
   token: string | null,
-): { username: string; isOwner: boolean } | null {
+): { username: string; isOwner: boolean; tsidp: boolean } | null {
   if (!token) return null;
   try {
     const payload = JSON.parse(
@@ -29,6 +29,7 @@ export function sessionAccount(
     if (typeof payload.sub !== "string") return null;
     return {
       username: payload.sub,
+      tsidp: typeof payload.tsidp === "string",
       isOwner: payload.role
         ? payload.role === "owner"
         : payload.sub === OWNER_USERNAME,
@@ -51,6 +52,14 @@ function subscribeSession(listener: () => void): () => void {
 }
 export function isAccountOwner(): boolean {
   return sessionAccount(getAuthToken())?.isOwner ?? false;
+}
+
+export function useTsidpSession(): boolean {
+  return useSyncExternalStore(
+    subscribeSession,
+    () => sessionAccount(getAuthToken())?.tsidp ?? false,
+    () => false,
+  );
 }
 
 export function useIsAccountOwner(): boolean {

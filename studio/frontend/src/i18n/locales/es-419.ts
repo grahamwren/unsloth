@@ -7882,6 +7882,13 @@ export const es419 = {
     mismatch: "Las contraseñas no coinciden.",
     mustDiffer: "La contraseña nueva debe ser distinta de la actual.",
     pleaseWait: "Espera un momento...",
+    tsidpLogin: "Iniciar sesión con Tailscale",
+    tsidpUnavailable: "El inicio de sesión con Tailscale no está disponible. Pide al administrador que revise la configuración.",
+    tsidpWarning: "Al cambiar a Tailscale se cerrarán todas las sesiones y se borrarán definitivamente las contraseñas y los códigos de configuración de Studio. Las claves de API del propietario sin vincular dejarán de funcionar. Sustitúyelas en Ajustes → API tras iniciar sesión.",
+    tsidpMapped: "Las claves y tareas se pausan hasta que el usuario inicie sesión con Tailscale",
+    tsidpUnmapped: "Sin vincular. Se bloqueará el acceso y habrá que reemplazar las claves",
+    tsidpConfirm: "Usar solo Tailscale",
+    tsidpMapping: "Asocia cada usuario de Tailscale con el ID de su cuenta en tsidp.json.",
     continueAsOwner: "Continuar como propietario",
     signInWithUsername: "Inicia sesión con tu nombre de usuario y contraseña.",
     bootstrapping:

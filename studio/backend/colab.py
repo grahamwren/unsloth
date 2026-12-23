@@ -151,6 +151,7 @@ def _finalize_colab_admin_password() -> "tuple[str, str] | None":
             DEFAULT_ADMIN_USERNAME,
             ensure_default_admin,
             generate_bootstrap_password,
+            login_state,
             get_bootstrap_password,
             requires_password_change,
             update_password,
@@ -162,6 +163,8 @@ def _finalize_colab_admin_password() -> "tuple[str, str] | None":
         return None
 
     try:
+        if not login_state().local:
+            return None
         ensure_default_admin()
         username = DEFAULT_ADMIN_USERNAME
         if not requires_password_change(username):

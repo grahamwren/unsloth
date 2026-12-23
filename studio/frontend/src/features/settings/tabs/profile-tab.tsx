@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTsidpSession } from "@/features/auth";
 import {
   ProfilePersonalizationPanel,
   ProfileStatsPanel,
@@ -11,6 +12,7 @@ import { SettingsRow } from "../components/settings-row";
 
 export function ProfileTab() {
   const t = useT();
+  const tsidp = useTsidpSession();
 
   return (
     <div className="settings-page">
@@ -30,12 +32,14 @@ export function ProfileTab() {
       </header>
 
       <ProfilePersonalizationPanel />
-      <SettingsRow
-        label={t("settings.general.password")}
-        description={t("settings.general.passwordDescription")}
-      >
-        <AccountPasswordDialog />
-      </SettingsRow>
+      {!tsidp && (
+        <SettingsRow
+          label={t("settings.general.password")}
+          description={t("settings.general.passwordDescription")}
+        >
+          <AccountPasswordDialog />
+        </SettingsRow>
+      )}
       <ProfileStatsPanel />
     </div>
   );

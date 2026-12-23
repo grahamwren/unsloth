@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 from typing import Iterator, NamedTuple, Optional, Tuple
 
+import tsidp_config
 from storage import sqlite_gate
 from utils.paths import auth_db_path, ensure_dir
 
@@ -111,6 +112,12 @@ def _read_persisted_bootstrap_password() -> Optional[str]:
 
 
 def generate_bootstrap_password() -> str:
+    with contextlib.closing(get_connection()) as conn, conn:
+        _local_write(conn)
+        return _generate_bootstrap_password()
+
+
+def _generate_bootstrap_password() -> str:
     """Generate a 4-word diceware passphrase and persist it to disk. Persisted (the DB stores only the
     hash) so it survives restarts; later calls return it."""
     global _bootstrap_password
@@ -229,8 +236,12 @@ def _current_secret(conn: sqlite3.Connection, username: str) -> Optional[str]:
 
 
 def _current_generation(conn: sqlite3.Connection, username: str) -> Optional[str]:
-    secret = _current_secret(conn, username)
-    return credential_generation(secret) if secret is not None else None
+    row = conn.execute(
+        f"""SELECT {_SECRET_SQL} AS jwt_secret, account_id, {_LOGIN_FIELDS}
+            FROM auth_user u WHERE username = ? AND is_active = 1""",
+        (username,),
+    ).fetchone()
+    return credential_generation(row["jwt_secret"]) if row and _login_allowed(row) else None
 
 
 @contextmanager
@@ -732,6 +743,40 @@ def _return_auth_reader(conn: sqlite3.Connection, key: Optional[tuple], healthy:
     _close_quietly([conn])
 
 
+# Read the durable marker and binding in the credential's snapshot. No second
+# query or cached authorization decision on the pooled JWT read path.
+_LOGIN_FIELDS = f"""
+    {tsidp_config.MARKER_SQL} AS tsidp_marker,
+    (SELECT value FROM app_secrets WHERE key = 'tsidp.verified.' || u.account_id) AS binding
+"""
+
+
+class LoginUnavailable(Exception):
+    """An activated installation needs its trusted configuration repaired."""
+
+
+def _login_allowed(row, *, refreshing = False):
+    state = tsidp_config.read(DB_PATH.parent, row["tsidp_marker"])
+    if refreshing and state.mode == "unavailable":
+        raise LoginUnavailable
+    if state.local:
+        return True
+    return bool(
+        state.config and row["binding"]
+        and row["binding"] == state.config.binding(row["account_id"])
+    )
+
+
+def _bound_account(conn, username):
+    row = conn.execute(
+        f"SELECT account_id, {_LOGIN_FIELDS} FROM auth_user u WHERE username = ? AND is_active = 1",
+        (username,),
+    ).fetchone()
+    if row and row["binding"] and _login_allowed(row):
+        return row["account_id"]
+    return None
+
+
 def get_user_record(username: str) -> Optional[dict]:
     conn, key = _borrow_auth_reader()
     healthy = False
@@ -741,13 +786,17 @@ def get_user_record(username: str) -> Optional[dict]:
             f"""
             SELECT username, {_PASSWORD_SALT_SQL} AS password_salt,
                    {_PASSWORD_HASH_SQL} AS password_hash, {_SECRET_SQL} AS jwt_secret,
-                   must_change_password, account_id, role, is_active
-            FROM auth_user WHERE username = ?
+                   must_change_password, account_id, role, is_active, {_LOGIN_FIELDS}
+            FROM auth_user u WHERE username = ?
             """,
             (username,),
         ).fetchall()
         healthy = True
-        return dict(rows[0]) if rows else None
+        if not rows:
+            return None
+        record = dict(rows[0])
+        record["login_allowed"] = _login_allowed(record)
+        return record
     finally:
         _return_auth_reader(conn, key, healthy)
 
@@ -896,15 +945,56 @@ def _managed_account(conn: sqlite3.Connection, account_id: str):
     return row
 
 
+def _retire_account_keys(conn, account_id):
+    # A mirror restored on a later startup must never revive an old binding.
+    for table in ("api_keys", "account_api_keys"):
+        conn.execute(f"UPDATE {table} SET is_active = 0 WHERE account_id = ?", (account_id,))
+    if account_id == "owner":
+        conn.execute(
+            """UPDATE api_keys SET is_active = 0 WHERE username = ?
+               AND account_id IS NULL AND is_internal = 1""",
+            (DEFAULT_ADMIN_USERNAME,),
+        )
+
+
 def _revoke_account_credentials(conn: sqlite3.Connection, row) -> None:
     # Legacy tables key on username; resolve it under the same write lock.
     _delete_refresh_rows(conn, row["username"])
-    conn.execute("DELETE FROM api_keys WHERE username = ?", (row["username"],))
-    conn.execute("DELETE FROM account_api_keys WHERE account_id = ?", (row["account_id"],))
+    if login_state(conn).local:
+        conn.execute("DELETE FROM api_keys WHERE username = ?", (row["username"],))
+        conn.execute("DELETE FROM account_api_keys WHERE account_id = ?", (row["account_id"],))
+    else:
+        _retire_account_keys(conn, row["account_id"])
     conn.execute(
         "UPDATE auth_user SET account_jwt_secret = ? WHERE account_id = ?",
         (secrets.token_urlsafe(64), row["account_id"]),
     )
+
+
+def create_managed_account(username: str, generation: Optional[str]):
+    from auth.policy import account_mutation
+
+    if login_state().local:
+        return issue_account_setup_code(username = username)
+    username = validate_account_username(username)
+    uid = uuid.uuid4().hex
+    with account_mutation(), contextlib.closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if (
+            not generation or generation != _current_generation(conn, DEFAULT_ADMIN_USERNAME)
+            or _bound_account(conn, DEFAULT_ADMIN_USERNAME) != "owner"
+        ):
+            raise ValueError("A verified owner session is required.")
+        if _login_alias_taken(conn, username):
+            raise sqlite3.IntegrityError("Username is unavailable")
+        conn.execute(
+            """INSERT INTO auth_user (username, account_id, role, created_at, password_salt,
+               password_hash, jwt_secret, account_jwt_secret)
+               VALUES (?, ?, 'user', ?, '', 'disabled', ?, ?)""",
+            (username, uid, datetime.now(timezone.utc).isoformat(),
+             secrets.token_urlsafe(64), secrets.token_urlsafe(64)),
+        )
+        return {"account": _public_account(_managed_account(conn, uid))}
 
 
 def issue_account_setup_code(
@@ -928,6 +1018,8 @@ def issue_account_setup_code(
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if not login_state(conn).local:
+                    raise ValueError("Local setup codes are disabled.")
                 if username is not None:
                     owner = conn.execute(
                         "SELECT must_change_password FROM auth_user WHERE role = 'owner'"
@@ -1007,7 +1099,7 @@ def set_owner_login_alias(alias: Optional[str]) -> Optional[str]:
     conn = get_connection()
     try:
         with conn:
-            conn.execute("BEGIN IMMEDIATE")
+            _local_write(conn)
             # Same write lock as account creation, so neither can take a name the other just took.
             if (
                 alias is not None
@@ -1037,6 +1129,8 @@ def authenticate_account_login(
 
     conn = get_connection()
     try:
+        if not login_state(conn).local:
+            return None
         row = conn.execute(
             f"""SELECT account_id, is_active, must_change_password, setup_code_hash,
                        {_PASSWORD_SALT_SQL} AS password_salt, {_PASSWORD_HASH_SQL} AS password_hash,
@@ -1054,6 +1148,7 @@ def authenticate_account_login(
                 return None
             # Compare-and-swap on expiry, activity and generation: no code is spent twice.
             with conn:
+                _local_write(conn)
                 cursor = conn.execute(
                     f"""UPDATE auth_user SET setup_code_hash = NULL, setup_code_expires_at = NULL
                        WHERE account_id = ? AND setup_code_hash = ? AND {_SECRET_SQL} = ?
@@ -1089,6 +1184,7 @@ def update_account_password(
     conn = get_connection()
     try:
         with conn:
+            _local_write(conn)
             cursor = conn.execute(
                 f"""UPDATE auth_user SET account_password_salt = ?, account_password_hash = ?,
                    account_jwt_secret = ?, must_change_password = 0,
@@ -1212,6 +1308,10 @@ def delete_account(account_id: str, retire) -> None:
                 _revoke_account_credentials(conn, row)
                 restore_roots = retire(
                     AccountContext(row["account_id"], row["username"], row["role"])
+                )
+                conn.execute(
+                    "DELETE FROM app_secrets WHERE key IN (?, ?)",
+                    ("tsidp.pending." + account_id, "tsidp.verified." + account_id),
                 )
                 conn.execute("DELETE FROM auth_user WHERE account_id = ?", (account_id,))
         except Exception:
@@ -1487,6 +1587,7 @@ def create_initial_user(
         fenced = (salt, pwd_hash, jwt_secret)
     conn = get_connection()
     try:
+        _local_write(conn)
         conn.execute(
             """
             INSERT INTO auth_user (
@@ -1526,6 +1627,7 @@ def delete_user(username: str) -> None:
     """Delete a user, to roll back a failed bootstrap user creation."""
     conn = get_connection()
     try:
+        _local_write(conn)
         conn.execute("DELETE FROM auth_user WHERE username = ?", (username,))
         conn.commit()
     finally:
@@ -1565,6 +1667,9 @@ def get_user_and_secret(username: str) -> Optional[Tuple[str, str, str, bool]]:
 def get_jwt_secret(username: str) -> Optional[str]:
     conn = get_connection()
     try:
+        conn.execute("BEGIN")
+        if not login_state(conn).local:
+            return None
         cur = conn.execute(
             f"SELECT {_SECRET_SQL} AS jwt_secret FROM auth_user WHERE username = ?",
             (username,),
@@ -1579,11 +1684,11 @@ def requires_password_change(username: str) -> bool:
     conn = get_connection()
     try:
         cur = conn.execute(
-            "SELECT must_change_password FROM auth_user WHERE username = ?",
+            f"SELECT must_change_password, {tsidp_config.MARKER_SQL} AS marker FROM auth_user WHERE username = ?",
             (username,),
         )
         row = cur.fetchone()
-        return bool(row and row["must_change_password"])
+        return bool(row and row["must_change_password"] and tsidp_config.read(DB_PATH.parent, row["marker"]).local)
     finally:
         conn.close()
 
@@ -1611,10 +1716,54 @@ def admin_created_this_process() -> bool:
     return _admin_created_this_process
 
 
+def login_state(conn = None):
+    if conn is not None:
+        return tsidp_config.state(conn, DB_PATH.parent)
+    with contextlib.closing(get_connection()) as reader:
+        return login_state(reader)
+
+
+def _local_write(conn):
+    """Serialize local credential writes with the irreversible cutover."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if not login_state(conn).local:
+        raise ValueError("Local sign-in is disabled.")
+
+
+def clear_local_login_files():
+    global _bootstrap_password
+    _bootstrap_password = None
+    for name in (".bootstrap_password", ".desktop_secret", ".colab_notebook_login"):
+        try:
+            (DB_PATH.parent / name).unlink(missing_ok = True)
+        except OSError:
+            logger.warning("Remove the obsolete Studio login file %s manually.", name)
+
+
+def initialize_login_mode():
+    """Record a fresh passwordless installation and report whether local login is allowed."""
+    with contextlib.closing(get_connection()) as conn, conn:
+        state = login_state(conn)
+        if state.mode == "fresh":
+            conn.execute("BEGIN IMMEDIATE")
+            state = login_state(conn)
+            if state.mode == "fresh":
+                conn.execute(
+                    "INSERT INTO app_secrets (key, value) VALUES (?, '1')", (tsidp_config.MARKER,)
+                )
+                conn.commit()
+        if not state.local and conn.execute(f"SELECT {tsidp_config.MARKER_SQL}").fetchone()[0] == "1":
+            clear_local_login_files()
+        return state.local
+
+
 def ensure_default_admin() -> bool:
     """Seed the default admin account on first startup, using a randomly generated diceware passphrase
     as the bootstrap password. Returns True when it was created in this call."""
     global _admin_created_this_process
+    if not initialize_login_mode():
+        return False
 
     if get_user_and_secret(DEFAULT_ADMIN_USERNAME) is not None:
         _load_bootstrap_password()
@@ -1654,6 +1803,7 @@ def update_password(
     )
     conn = get_connection()
     try:
+        _local_write(conn)
         if expect_password_hash is None:
             cursor = conn.execute(
                 f"""
@@ -1697,6 +1847,7 @@ def save_refresh_token(
     token_hash = _fenced_hash(_hash_token(token), username)
     conn = get_connection()
     try:
+        _local_write(conn)
         if secret_gen is None:
             secret_gen = _current_generation(conn, username)
         conn.execute(
@@ -1732,7 +1883,7 @@ def _take_refresh_token(
 ):
     """Inside the caller's BEGIN IMMEDIATE: purge expired rows, then delete-and-return the token's
     row. Returns ``(row, user)`` (the auth_user row) when the token is live and its credential
-    generation still matches, else None; the delete stands either way. ``allow_reuse`` also
+    generation still matches, else None. An unavailable binding rolls back the delete. ``allow_reuse`` also
     accepts a token this path consumed within ``REFRESH_REUSE_GRACE_SECONDS``."""
     conn.execute(
         "DELETE FROM refresh_tokens WHERE expires_at < ?",
@@ -1775,12 +1926,19 @@ def _take_refresh_token(
         return None
     user = conn.execute(
         f"""
-        SELECT {_SECRET_SQL} AS jwt_secret, role, account_id, must_change_password
-        FROM auth_user WHERE username = ?
+        SELECT {_SECRET_SQL} AS jwt_secret, role, account_id, must_change_password, is_active, {_LOGIN_FIELDS}
+        FROM auth_user u WHERE username = ?
         """,
         (row["username"],),
     ).fetchone()
-    if user is None:
+    if user is None or not user["is_active"]:
+        return None
+    if not _login_allowed(user, refreshing = allow_reuse):
+        # A temporarily unlinked account may return with the same binding.
+        # Preserve the original expiry and reuse count until then.
+        conn.rollback()
+        return None
+    if user["binding"] and (row["is_desktop"] or not row["secret_gen"]):
         return None
     secret = user["jwt_secret"]
     if row["secret_gen"] is not None and row["secret_gen"] != credential_generation(secret):
@@ -1815,6 +1973,7 @@ class RotatedRefresh(NamedTuple):
     jwt_secret: str
     account_id: Optional[str]
     must_change_password: bool
+    binding: Optional[str] = None
 
 
 def rotate_refresh_token(
@@ -1855,6 +2014,7 @@ def rotate_refresh_token(
             is_desktop = is_desktop,
             jwt_secret = secret,
             account_id = user["account_id"],
+            binding = user["binding"],
             must_change_password = False if is_desktop else bool(user["must_change_password"]),
         )
     except Exception:
@@ -1884,7 +2044,7 @@ def verify_refresh_token(token: str) -> Optional[Tuple[str, bool]]:
             _hash_candidates(token_hash),
         )
         row = cur.fetchone()
-        if row is None:
+        if row is None or not login_state(conn).local:
             return None
 
         if row["secret_gen"] is not None and row["secret_gen"] != _current_generation(
@@ -1925,11 +2085,14 @@ def revoke_user_refresh_tokens(username: str, *, account_id: Optional[str] = Non
 def create_desktop_secret() -> str:
     """Create/rotate the local desktop credential and return it once."""
     ensure_default_admin()
+    if not login_state().local:
+        raise ValueError("Desktop authentication is disabled.")
     raw_secret = DESKTOP_SECRET_PREFIX + secrets.token_urlsafe(48)
     secret_hash = _pbkdf2_desktop_secret(raw_secret)
     now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
+        _local_write(conn)
         conn.execute(
             "INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)",
             (_DESKTOP_SECRET_HASH_KEY, secret_hash),
@@ -1954,6 +2117,8 @@ def validate_desktop_secret_with_credential(raw_secret: str) -> Optional[Tuple[s
     conn = get_connection()
     try:
         conn.execute("BEGIN")
+        if not login_state(conn).local:
+            return None
         row = conn.execute(
             "SELECT value FROM app_secrets WHERE key = ?",
             (_DESKTOP_SECRET_HASH_KEY,),
@@ -2030,6 +2195,7 @@ def create_api_key(
 
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if account_id is not None:
             # A long-lived caller (a research run) may hold a name from before a rename.
             row = conn.execute(
@@ -2037,12 +2203,13 @@ def create_api_key(
             ).fetchone()
             if row is not None:
                 username = row["username"]
-        if expect_gen is not None:
-            conn.execute("BEGIN IMMEDIATE")
-            if _current_generation(conn, username) != expect_gen:
-                raise CredentialRotated(
-                    "The credential this request authenticated with was revoked."
-                )
+        if expect_gen is not None and _current_generation(conn, username) != expect_gen:
+            raise CredentialRotated("The credential this request authenticated with was revoked.")
+        if not login_state(conn).local:
+            bound = _bound_account(conn, username)
+            if not bound or (account_id and account_id != bound) or (not internal and not expect_gen):
+                raise CredentialRotated("A verified Studio account is required.")
+            account_id = bound
         if account_id is None:
             account_id = _managed_account_id(conn, username)
         conn.execute(
@@ -2089,7 +2256,9 @@ def list_api_keys(
         cur = conn.execute(
             f"""
             SELECT id, username, key_prefix, name, created_at, last_used_at,
-                   expires_at, is_active, is_internal, purpose, access
+                   expires_at, CASE WHEN account_id IS NULL AND is_internal = 0
+                     AND {tsidp_config.MARKER_SQL} IS NOT NULL THEN 0 ELSE is_active END AS is_active,
+                   is_internal, purpose, access
             FROM api_keys
             WHERE {scope}{internal}
             ORDER BY created_at DESC
@@ -2105,7 +2274,9 @@ def list_api_keys(
 # workflows already have their own credential policies.
 _CONNECTION_KEYS = """
     SELECT id, name, key_prefix, connection_models, expires_at FROM api_keys
-    WHERE username = ? AND account_id IS NULL AND is_active = 1
+    WHERE username = ? AND account_id IS (
+        CASE WHEN EXISTS (SELECT 1 FROM app_secrets WHERE key = 'tsidp.version') THEN 'owner' END
+    ) AND is_active = 1
       AND is_internal = 0 AND purpose IS NULL
 """
 
@@ -2185,13 +2356,19 @@ def revoke_api_key(
     username: str,
     key_id: int,
     account_id: Optional[str] = None,
+    *,
+    expect_gen: Optional[str] = None,
 ) -> bool:
     """Soft-delete an API key.  Returns True if a matching row was found."""
     conn = get_connection()
     try:
+        if expect_gen is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            if _current_generation(conn, username) != expect_gen:
+                return False
         scope, params = _key_scope(username, account_id)
         cursor = conn.execute(
-            f"UPDATE api_keys SET is_active = 0 WHERE id = ? AND {scope}",
+            f"UPDATE api_keys SET is_active = 0 WHERE id = ? AND is_internal = 0 AND {scope}",
             (key_id, *params),
         )
         if cursor.rowcount:
@@ -2238,13 +2415,17 @@ def revoke_matching_api_key(
 def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
     conn = get_connection()
     try:
-        return (
-            conn.execute(
-                "SELECT 1 FROM api_keys WHERE id = ? AND created_at = ? AND is_active = 1",
-                (key_id, created_at),
-            ).fetchone()
-            is not None
-        )
+        row = conn.execute(
+            """SELECT username, account_id, expires_at FROM api_keys
+               WHERE id = ? AND created_at = ? AND is_active = 1 AND is_internal = 0""",
+            (key_id, created_at),
+        ).fetchone()
+        return bool(row and (
+            login_state(conn).local or (
+                row["account_id"] == "owner" and _bound_account(conn, row["username"]) == "owner"
+                and (not row["expires_at"] or row["expires_at"] > datetime.now(timezone.utc).isoformat())
+            )
+        ))
     finally:
         conn.close()
 
@@ -2281,6 +2462,7 @@ def update_api_key(
     access: Optional[str] = None,
     name: Optional[str] = None,
     account_id: Optional[str] = None,
+    expect_gen: Optional[str] = None,
 ) -> Optional[dict]:
     """Update an active user key and its account copy without rotating its credential."""
     updates = {}
@@ -2296,6 +2478,10 @@ def update_api_key(
     values = tuple(updates.values())
     conn = get_connection()
     try:
+        if expect_gen is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            if _current_generation(conn, username) != expect_gen:
+                return None
         scope, params = _key_scope(username, account_id)
         # Internal keys' names and access belong to their workflow.
         cursor = conn.execute(
@@ -2431,8 +2617,8 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
                 touch = False
         cur = conn.execute(
             f"""
-            SELECT k.id, k.username, k.name, k.purpose, k.access, k.is_active, k.is_internal, k.expires_at,
-                   u.account_id, u.role, u.is_active AS account_active,
+            SELECT k.id, k.account_id AS key_account_id, k.username, k.name, k.purpose, k.access, k.is_active, k.is_internal, k.expires_at,
+                   u.account_id, u.role, u.is_active AS account_active, {_LOGIN_FIELDS},
                    COALESCE(u.account_jwt_secret, u.jwt_secret) AS jwt_secret
             FROM api_keys k JOIN auth_user u ON u.username = k.username
               AND (k.account_id = u.account_id OR (k.account_id IS NULL AND u.role = 'owner'))
@@ -2457,6 +2643,10 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
             expires = datetime.fromisoformat(row["expires_at"])
             if datetime.now(timezone.utc) > expires:
                 return None
+        if not _login_allowed(row) or (
+            row["tsidp_marker"] and not row["is_internal"] and row["key_account_id"] is None
+        ):
+            return None
         if not row["account_active"]:
             return None
         secret = row["jwt_secret"]

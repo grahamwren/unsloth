@@ -243,6 +243,7 @@ def test_finalize_colab_admin_password_clears_bootstrap_gate(monkeypatch):
     storage = SimpleNamespace(
         DEFAULT_ADMIN_USERNAME = "unsloth",
         ensure_default_admin = MagicMock(),
+        login_state = lambda: SimpleNamespace(local = True),
         get_bootstrap_password = MagicMock(return_value = "alpha-beta-gamma"),
         generate_bootstrap_password = MagicMock(return_value = "alpha-beta-gamma"),
         requires_password_change = MagicMock(return_value = True),
@@ -295,6 +296,7 @@ def test_finalize_colab_admin_password_redisplay_on_rerun(monkeypatch):
     storage = SimpleNamespace(
         DEFAULT_ADMIN_USERNAME = "unsloth",
         ensure_default_admin = MagicMock(),
+        login_state = lambda: SimpleNamespace(local = True),
         get_bootstrap_password = MagicMock(),
         generate_bootstrap_password = MagicMock(),
         requires_password_change = MagicMock(return_value = False),
@@ -324,6 +326,7 @@ def test_finalize_colab_admin_password_drops_stale_cached_credentials(monkeypatc
     storage = SimpleNamespace(
         DEFAULT_ADMIN_USERNAME = "unsloth",
         ensure_default_admin = MagicMock(),
+        login_state = lambda: SimpleNamespace(local = True),
         get_bootstrap_password = MagicMock(),
         generate_bootstrap_password = MagicMock(),
         requires_password_change = MagicMock(return_value = False),

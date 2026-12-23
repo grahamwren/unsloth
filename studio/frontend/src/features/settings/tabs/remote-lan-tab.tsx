@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTsidpSession } from "@/features/auth";
 import { useT } from "@/i18n";
 import { useEffect, useRef } from "react";
 import { CorsOriginsSection } from "../components/cors-origins-section";
@@ -12,6 +13,7 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 export function RemoteLanTab() {
   const t = useT();
+  const tsidp = useTsidpSession();
   const keylessRef = useRef<HTMLDivElement>(null);
   const corsRef = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -72,9 +74,11 @@ export function RemoteLanTab() {
 
       <LanAccessSection />
 
-      <div ref={keylessRef}>
-        <KeylessApiAccessSection />
-      </div>
+      {!tsidp && (
+        <div ref={keylessRef}>
+          <KeylessApiAccessSection />
+        </div>
+      )}
 
       <div ref={corsRef}>
         <CorsOriginsSection />
