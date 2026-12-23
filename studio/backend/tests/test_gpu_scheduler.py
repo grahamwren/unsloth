@@ -517,7 +517,7 @@ async def test_training_can_keep_compatible_chat(arbiter):
         ), 1)
 
 
-@pytest.mark.parametrize("policy", ["fit", "off"])
+@pytest.mark.parametrize("policy", ["fit", "off", "priced"])
 def test_busy_second_victim_leaves_idle_resident_alive(arbiter, monkeypatch, policy):
     from core.inference import gpu_residency
 
@@ -527,8 +527,14 @@ def test_busy_second_victim_leaves_idle_resident_alive(arbiter, monkeypatch, pol
     for n, owner in enumerate((arbiter.DIFFUSION, arbiter.VIDEO)):
         monkeypatch.setitem(arbiter._EVICTORS, owner, lambda owner = owner: gone.append(owner))
         arbiter.acquire_for(owner, gpu_ids = [n], policy = "fit")
+    placement = dict(policy = policy, evict_first = True)
+    if policy == "priced":
+        placement = dict(policy = "fit", need_mib = {0: 1000, 1: 1000})
+        monkeypatch.setattr(gpu_residency, "can_load_alongside", lambda *a: (False, {}))
+        monkeypatch.setattr(gpu_residency, "_media_busy", lambda name: (False, name == arbiter.VIDEO))
+        monkeypatch.setattr(gpu_residency, "_on_metal", lambda: False)
     with arbiter.generation(arbiter.VIDEO), pytest.raises(Busy):
-        arbiter.acquire_for(arbiter.CHAT, policy = policy, evict_first = True)
+        arbiter.acquire_for(arbiter.CHAT, **placement)
     assert not gone
 
 

@@ -1324,6 +1324,7 @@ def _free_steps(
     short_mib: int = 0,
     acting: Optional[str] = None,
     media_only: bool = False,
+    reserved: bool = False,
 ) -> list[str]:
     """Caller holds the lock; frees cheapest residents on gpu_ids only, until it fits (one step if
     unpriced); active chat last; media_only spares chat; keep-in-memory does not protect."""
@@ -1348,7 +1349,7 @@ def _free_steps(
             else name in MEDIA_OWNERS and _media_busy(name)[0]
         )
         if loading:
-            _evict_resident(name, acting, evicted, freed)
+            _evict_resident(name, acting, evicted, freed, reserved = reserved)
     if freed and done():
         return freed
     # 2. Idle H3 video servers sit outside every owner's teardown; one beside a video model on other GPUs stays.
@@ -1381,7 +1382,7 @@ def _free_steps(
     # 4. The idle image or video model on these GPUs.
     for name in overlapping():
         if name in MEDIA_OWNERS and not any(_media_busy(name)) and not foreign_on(name, acting):
-            _evict_resident(name, acting, evicted, freed)
+            _evict_resident(name, acting, evicted, freed, reserved = reserved)
             if done():
                 return freed
     if media_only:
@@ -1405,7 +1406,7 @@ def _free_steps(
                 return freed
     # 6. The active chat model.
     if owner != arb.CHAT and arb.CHAT in overlapping():
-        _evict_resident(arb.CHAT, acting, evicted, freed)
+        _evict_resident(arb.CHAT, acting, evicted, freed, reserved = reserved)
     return freed
 
 
@@ -1639,18 +1640,29 @@ def coreside_locked(
         raise need_free_refusal(info, [slot for n in kept for slot in arb.resident_slots(n)])
     if not allow_evict:
         raise arb.GpuOwnerBusyError(kept[-1])
-    _free_steps(
-        owner,
-        target,
-        f"GPU memory for {owner}",
-        evicted,
-        need_mib = need_mib,
-        acting = acting,
-        media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
-    )
-    if not can_load_alongside(owner, need_mib)[0]:
-        # Still short: unload the rest on these GPUs, as Off does, and let the planner offload.
-        rest = [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
-        if spare_chat and arb.CHAT in rest:
-            raise arb.GpuOwnerBusyError(arb.CHAT)
-        _evict_or_refuse_locked(rest, policy, allow_evict, acting, evicted)
+    # With a measured shortfall the last step can still need every
+    # overlapping resident. Reserve before shedding even the first one.
+    candidates = [n for n in kept if not (spare_chat and n == arb.CHAT)]
+    for name in candidates:
+        busy = foreign_on(name, acting)
+        if busy:
+            raise arb.GpuBusyForAnotherAccountError(name, busy)
+    with arb.reserve_victims(candidates):
+        _free_steps(
+            owner,
+            target,
+            f"GPU memory for {owner}",
+            evicted,
+            need_mib = need_mib,
+            acting = acting,
+            media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
+            reserved = True,
+        )
+        if not can_load_alongside(owner, need_mib)[0]:
+            # Still short: unload the rest on these GPUs and let the planner offload.
+            remaining = arb._view()
+            if spare_chat and arb.CHAT in kept and arb.CHAT in remaining:
+                raise arb.GpuOwnerBusyError(arb.CHAT)
+            for name in candidates:
+                if name in remaining:
+                    _evict_resident(name, acting, evicted, [], reserved = True)
