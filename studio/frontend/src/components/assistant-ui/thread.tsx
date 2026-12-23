@@ -15,6 +15,7 @@ import {
   useInCharacterReply,
 } from "@/features/characters";
 import { characterModelAnswers } from "@/features/characters/answering-model";
+import { useTailscaleProfile } from "@/features/profile/hooks/tailscale-profile";
 import { addressName } from "@/features/profile";
 import { AiSpeechIcon, AssistantIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
@@ -3337,7 +3338,8 @@ const ThreadWelcome: FC<{
   threadId?: string | null;
 }> = ({ hideComposer, threadId }) => {
   const incognito = useChatRuntimeStore((s) => s.incognito);
-  const displayName = useUserProfileStore((s) => s.displayName);
+  const tailscale = useTailscaleProfile();
+  const displayName = useUserProfileStore((s) => s.displayName).trim() || tailscale?.name || "";
   const nickname = useUserProfileStore((s) => s.nickname);
   const showGreetingSloth = useUserProfileStore((s) => s.showGreetingSloth);
   const greetingStyle = useUserProfileStore((s) => s.greetingStyle);

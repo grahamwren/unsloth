@@ -12,6 +12,7 @@ import {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
   getAuthToken,
+  getAuthSessionMark,
 } from "./session";
 
 /** Display policy only; the server validates the token and enforces owner access. */
@@ -59,6 +60,14 @@ export function useTsidpSession(): boolean {
     subscribeSession,
     () => sessionAccount(getAuthToken())?.tsidp ?? false,
     () => false,
+  );
+}
+
+export function useTsidpSessionMark(): string | null {
+  return useSyncExternalStore(
+    subscribeSession,
+    () => sessionAccount(getAuthToken())?.tsidp ? getAuthSessionMark() : null,
+    () => null,
   );
 }
 

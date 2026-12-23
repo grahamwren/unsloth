@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getAuthToken, OWNER_USERNAME } from "@/features/auth";
+import { avatarUrl, useTailscaleProfile } from "./tailscale-profile";
 import { addressName } from "../utils/address-name";
 import { decodeJwtSubject } from "../utils/jwt-subject";
 import { useUserProfileStore } from "../stores/user-profile-store";
@@ -17,12 +18,13 @@ export function useEffectiveProfile() {
   const avatarDataUrl = useUserProfileStore((s) => s.avatarDataUrl);
 
   const sessionSub = decodeJwtSubject(getAuthToken());
-  const dn = displayName.trim();
+  const tailscale = useTailscaleProfile();
+  const dn = displayName.trim() || tailscale?.name || "";
   const login = loginDisplayName(sessionSub);
   return {
     sessionSub,
     displayTitle: dn || login || "Unsloth",
-    addressName: addressName({ nickname, displayName }, login),
-    avatarDataUrl,
+    addressName: addressName({ nickname, displayName: dn }, login),
+    avatarDataUrl: avatarDataUrl || avatarUrl(tailscale?.picture),
   };
 }

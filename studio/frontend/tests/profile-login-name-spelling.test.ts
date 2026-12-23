@@ -35,6 +35,7 @@ const { loginDisplayName } = loadWithStubs<{
   loginDisplayName: (sub: string | null) => string;
 }>(new URL("../src/features/profile/hooks/use-effective-profile.ts", import.meta.url), {
   "@/features/auth": { getAuthToken: () => null, OWNER_USERNAME },
+  "./tailscale-profile": {},
   "../utils/address-name": { addressName },
   "../utils/jwt-subject": { decodeJwtSubject: () => null },
   "../stores/user-profile-store": { useUserProfileStore: () => "" },

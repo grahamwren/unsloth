@@ -45,6 +45,7 @@ function translate(key: string, values: Record<string, string> = {}) {
 type TabOptions = {
   stallRefresh?: boolean;
   accounts?: Record<string, unknown>[];
+  tailscaleProfile?: { name: string; picture: string };
   localProfile?: { displayName: string; avatarDataUrl: string | null };
   ownerPasswordPending?: boolean;
   statusError?: boolean;
@@ -111,6 +112,10 @@ function tab(
           tsidp: options.pendingTsidp ? "pending" : undefined,
         };
       },
+    },
+    "@/features/profile/hooks/tailscale-profile": {
+      useTailscaleProfile: () => options.tailscaleProfile,
+      avatarUrl: (url: string) => url,
     },
     "@/features/profile": {
       UserAvatar: "UserAvatar",
@@ -806,4 +811,15 @@ test("Tailscale accounts show immutable IDs without local sign-in actions", asyn
   assert.match(content(tree), /alice-id/);
   assert.match(content(tree), /tsidp.json/);
   assert.doesNotMatch(content(tree), /Regenerate setup code|Change password|Your sign-in name/);
+});
+
+test("only the current owner's row uses their imported Tailscale profile", async () => {
+  const picture = "https://avatars.githubusercontent.com/u/1";
+  const tree = await tab(true, null, {
+    tsidp: true, tailscaleProfile: { name: "Riley", picture },
+  }).initialize();
+  const row = (name: string) => nodes(tree).find((node) => node.props["data-testid"] === "account-" + name);
+  const avatar = nodes(row("unsloth")).find((node) => node.type === "UserAvatar");
+  assert.deepEqual([avatar?.props.name, avatar?.props.imageUrl], ["Riley", picture]);
+  assert.doesNotMatch(content(row("alice")), /Riley/);
 });

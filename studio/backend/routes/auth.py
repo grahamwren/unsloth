@@ -417,10 +417,15 @@ def identity(nonce: str, request: Request) -> dict:
 
 
 @router.get("/account")
-async def authenticated_account(current_subject: str = Depends(get_current_subject)) -> dict:
+def authenticated_account(response: Response, current_subject: str = Depends(get_current_subject)) -> dict:
     from utils.account_context import current_account
+    from auth.tsidp_sessions import current_profile
+
     account = current_account()
+    response.headers["Cache-Control"] = "no-store"
+    profile = current_profile(account)
     return {
+        **({"tailscale": profile} if profile else {}),
         "account_id": account.account_id,
         "username": account.username,
         "role": account.role,

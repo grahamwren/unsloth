@@ -30,7 +30,7 @@ class Ticket:
     mode: str
     digest: str
     challenge: tsidp.Challenge | None = None
-    subject: str | None = None
+    profile: dict[str, str] | None = None
     preview: bytes | None = None
     preview_id: str | None = None
 
@@ -95,7 +95,7 @@ def _take(request, cookie, state, preview_id = None):
                 or not hmac.compare_digest(ticket.challenge.state, values[0])
             ):
                 raise ValueError
-        elif not ticket.subject or ticket.preview_id != preview_id:
+        elif not ticket.profile or ticket.preview_id != preview_id:
             raise ValueError
         return _tickets.pop(key)
 
@@ -166,10 +166,12 @@ async def callback(request: Request):
             or params.getlist("iss") not in ([], [state.config.issuer])
         ):
             raise ValueError
-        subject = await tsidp.exchange(state.config, ticket.challenge, code)
+        profile = await tsidp.exchange(
+            state.config, ticket.challenge, code, tsidp_sessions.has_userinfo
+        )
         response = RedirectResponse("/login?oidc=complete", status_code = 303, headers = _HEADERS)
         response.delete_cookie(_CALLBACK, secure = True, httponly = True)
-        return _issue(response, _COMPLETE, state.config, state.mode, 90, subject = subject)
+        return _issue(response, _COMPLETE, state.config, state.mode, 90, profile = profile)
     except Exception:
         return RedirectResponse("/login?oidc=error", status_code = 303, headers = _HEADERS)
 
@@ -177,7 +179,7 @@ async def callback(request: Request):
 def _finish(request, preview_id = None):
     state = _state(request)
     ticket = _take(request, _COMPLETE, state, preview_id)
-    result = tsidp_sessions.redeem(ticket.mode, ticket.digest, ticket.subject, ticket.preview)
+    result = tsidp_sessions.redeem(ticket.mode, ticket.digest, ticket.profile, ticket.preview)
     if isinstance(result, tuple):
         summary, preview = result
         # Cookies are shared by tabs. Bind the button to the preview that tab displayed.
@@ -189,7 +191,7 @@ def _finish(request, preview_id = None):
             state.config,
             state.mode,
             180,
-            subject = ticket.subject,
+            profile = ticket.profile,
             preview = preview,
             preview_id = nonce,
         )

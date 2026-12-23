@@ -1310,8 +1310,9 @@ def delete_account(account_id: str, retire) -> None:
                     AccountContext(row["account_id"], row["username"], row["role"])
                 )
                 conn.execute(
-                    "DELETE FROM app_secrets WHERE key IN (?, ?)",
-                    ("tsidp.pending." + account_id, "tsidp.verified." + account_id),
+                    "DELETE FROM app_secrets WHERE key IN (?, ?, ?)",
+                    ("tsidp.pending." + account_id, "tsidp.verified." + account_id,
+                     "tsidp.profile." + account_id),
                 )
                 conn.execute("DELETE FROM auth_user WHERE account_id = ?", (account_id,))
         except Exception:

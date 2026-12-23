@@ -111,6 +111,8 @@ class Provider:
             jwks_uri = ISSUER + "/.well-known/jwks.json",
         )
         self.exchanges = 0
+        self.userinfo = httpx.Response(503)
+        self.requests = []
 
     def respond(self, request):
         assert str(request.url).startswith(ISSUER + "/")
@@ -118,6 +120,9 @@ class Provider:
             return httpx.Response(200, json = self.metadata)
         if request.url.path == "/.well-known/jwks.json":
             return httpx.Response(200, json = {"keys": [self.jwk]})
+        if request.url.path == "/userinfo":
+            self.requests.append((request.method, str(request.url), request.headers.get("authorization")))
+            return self.userinfo
         assert request.url.path == "/token"
         self.exchanges += 1
         assert (
@@ -192,7 +197,11 @@ def test_owner_must_prove_identity_and_confirm_before_cutover(studio, provider):
     raw, key = storage.create_api_key("unsloth", "before")
     config()
     assert mode(studio) == "pending"
+    provider.userinfo = httpx.Response(200, json = dict(sub = OWNER, name = "Before switch"))
     preview = provider.login(studio).json()
+    assert "Before switch" not in str(preview)
+    with closing(storage.get_connection()) as conn:
+        assert not conn.execute("SELECT 1 FROM app_secrets WHERE key LIKE 'tsidp.profile.%'").fetchone()
     assert preview["legacy_keys"] == [{"name": "before", "key_prefix": key["key_prefix"]}]
     assert storage.get_user_and_secret("unsloth") == old
     assert storage.validate_api_key(raw)
@@ -202,6 +211,7 @@ def test_owner_must_prove_identity_and_confirm_before_cutover(studio, provider):
     assert mode(studio) == "active"
     token = result.json()
     assert token["account_id"] == "owner"
+    assert account(studio, token).json()["tailscale"]["name"] == "Before switch"
     assert studio.get(AUTH + "/account", headers = bearer(token["access_token"])).is_success
     assert (
         post(studio, "/cutover", confirm = True, preview_id = preview["preview_id"]).status_code == 400
@@ -245,6 +255,9 @@ def test_passwordless_account_and_keys_follow_verified_identity(studio, provider
     config(accounts = {"userid:456": uid})
     session = provider.login(studio).json()
     assert session["account_id"] == uid
+    assert account(studio, session).json()["tailscale"] == {"sub": "userid:456"}
+    assert account(studio, owner).json()["tailscale"] == {"sub": OWNER}
+    assert "tailscale" not in studio.get(AUTH + "/account", headers = bearer(owner_key["key"])).json()
     key = mint(studio, session, "inference")
     listed = studio.get(AUTH + "/api-keys", headers = bearer(session["access_token"]))
     assert [k["id"] for k in listed.json()["api_keys"]] == [key["api_key"]["id"]]
@@ -266,7 +279,7 @@ def test_passwordless_account_and_keys_follow_verified_identity(studio, provider
     provider.claims = {"sub": "userid:789"}
     config(accounts = {"userid:789": uid})
     replacement = provider.login(studio).json()
-    assert account(studio, replacement).is_success
+    assert account(studio, replacement).json()["tailscale"] == {"sub": "userid:789"}
     assert not storage.validate_api_key(key["key"])
     config(accounts = {"userid:456": uid})
     assert not storage.validate_api_key(key["key"])
@@ -367,6 +380,7 @@ def test_signed_invalid_claims_fail_before_redemption(studio, provider, claim):
     params = provider.start(studio)
     assert callback(studio, params) == "/login?oidc=error"
     assert post(studio, "/complete").status_code == 400
+    assert not provider.requests
     assert not storage.is_initialized()
 
 
@@ -777,3 +791,84 @@ def test_parallel_cutover_confirmations_issue_one_owner_session(studio, provider
     assert account(studio, next(r.json() for r in results if r.is_success)).is_success
     with closing(storage.get_connection()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0] == 1
+
+def test_tailscale_profile_is_separate_from_studio_login(studio, provider):
+    config()
+    provider.claims.update(node = "mac", tailnet = "example.ts.net")
+    provider.metadata["userinfo_endpoint"] = "https://other.example/userinfo"
+    profile = dict(sub = OWNER, name = "Fran", username = "fran", email = "f@example.org",
+                   picture = "https://avatars.githubusercontent.com/u/42")
+    provider.userinfo = httpx.Response(200, json = dict(profile, role = "user", node = "fake"))
+    session = provider.login(studio).json()
+    response = account(studio, session)
+    assert response.json()["tailscale"] == dict(profile, **provider.claims)
+    assert response.json()["username"] == "unsloth"
+    assert response.json()["role"] == "owner"
+    assert response.headers["cache-control"] == "no-store"
+    assert provider.requests == [("GET", ISSUER + "/userinfo", "Bearer ignored")]
+
+
+@pytest.mark.parametrize("bad", [
+    httpx.Response(200, json = {"sub": "userid:456", "name": "Someone else"}),
+    httpx.Response(200, content = b" " * 131072 + json.dumps({"sub": OWNER, "name": "Large"}).encode()),
+    httpx.Response(302, headers = {"Location": ISSUER + "/userinfo"}),
+    httpx.Response(200, json = {"sub": OWNER, "name": ["bad"], "picture": "https://a:b@host/p"}),
+    httpx.Response(503),
+])
+def test_profile_retries_missing_fields_without_overwriting(studio, provider, bad):
+    config()
+    provider.claims.update(node = "original")
+    provider.userinfo = bad
+    session = provider.login(studio).json()
+    assert account(studio, session).json()["tailscale"] == dict(sub = OWNER, node = "original")
+    assert len(provider.requests) == 1
+    provider.claims.update(node = "later", tailnet = "example.ts.net")
+    provider.userinfo = httpx.Response(200, json = dict(sub = OWNER, name = "First"))
+    provider.login(studio)
+    provider.userinfo = httpx.Response(200, json = dict(sub = OWNER, name = "Last", username = "two"))
+    final = provider.login(studio).json()
+    assert account(studio, final).json()["tailscale"] == dict(
+        sub = OWNER, name = "First", username = "two", node = "original", tailnet = "example.ts.net",
+    )
+
+
+def test_parallel_profile_completion_is_atomic(studio, provider):
+    config()
+    cookies = []
+    for name in ("One", "Two"):
+        provider.userinfo = httpx.Response(200, json = dict(sub = OWNER, name = name, username = name))
+        assert callback(studio, provider.start(studio)) == "/login?oidc=complete"
+        cookies.append(studio.cookies.get("__Host-studio-tsidp-complete"))
+
+    def finish(cookie):
+        with TestClient(studio.app, base_url = ORIGIN) as tab:
+            tab.cookies.set("__Host-studio-tsidp-complete", cookie)
+            return post(tab, "/complete").json()
+
+    with ThreadPoolExecutor(max_workers = 2) as pool:
+        sessions = list(pool.map(finish, cookies))
+    first, second = [account(studio, session).json()["tailscale"] for session in sessions]
+    assert first == second
+    assert first["name"] == first["username"] in ("One", "Two")
+
+
+def test_existing_owner_backfills_once_and_reassignment_discards_profile(studio, provider):
+    config()
+    previous = provider.login(studio).json()
+    with closing(storage.get_connection()) as conn, conn:
+        # Existing installation from before profile import, with a verified binding.
+        conn.execute("DELETE FROM app_secrets WHERE key = 'tsidp.profile.owner'")
+    provider.requests.clear()
+    provider.userinfo = httpx.Response(200, json = dict(
+        sub = OWNER, name = "Original", username = "original", email = "original@example.org",
+        picture = "https://lh3.googleusercontent.com/a/photo",
+    ))
+    assert provider.login(studio).is_success
+    assert provider.login(studio).is_success
+    assert len(provider.requests) == 1
+    assert account(studio, previous).json()["tailscale"]["name"] == "Original"
+    config(owner_subject = "userid:987")
+    provider.claims = {"sub": "userid:987"}
+    replacement = provider.login(studio).json()
+    assert account(studio, replacement).json()["tailscale"] == {"sub": "userid:987"}
+    assert account(studio, previous).status_code == 401

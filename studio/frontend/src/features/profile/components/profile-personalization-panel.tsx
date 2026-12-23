@@ -28,6 +28,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { SLOTH_AVATARS } from "../sloth-avatars";
+import { avatarUrl, useTailscaleProfile } from "../hooks/tailscale-profile";
 import { loginDisplayName } from "../hooks/use-effective-profile";
 import { decodeJwtSubject } from "../utils/jwt-subject";
 import { resizeImageFileToDataUrl } from "../utils/resize-image-file";
@@ -107,7 +108,8 @@ export function ProfilePersonalizationPanel() {
   const lastNicknameRef = useRef(nickname);
 
   const sessionSub = decodeJwtSubject(getAuthToken()) ?? "";
-  const loginName = loginDisplayName(sessionSub);
+  const tailscale = useTailscaleProfile();
+  const loginName = tailscale?.name || loginDisplayName(sessionSub);
   const previewName = draftName.trim() || loginName || "Unsloth";
 
   useEffect(() => {
@@ -244,7 +246,7 @@ export function ProfilePersonalizationPanel() {
           >
             <UserAvatar
               name={previewName}
-              imageUrl={shownAvatar}
+              imageUrl={shownAvatar || avatarUrl(tailscale?.picture)}
               size="lg"
               className="size-[calc(128px*var(--ui-space-scale,1))] text-[calc(3.2rem*var(--ui-font-scale,1))]"
             />
@@ -291,7 +293,7 @@ export function ProfilePersonalizationPanel() {
               <div className="flex flex-col items-center">
                 <UserAvatar
                   name={previewName}
-                  imageUrl={shownAvatar}
+                  imageUrl={shownAvatar || avatarUrl(tailscale?.picture)}
                   size="lg"
                   className="size-24 text-[calc(2.4rem*var(--ui-font-scale,1))]"
                 />
@@ -470,6 +472,22 @@ export function ProfilePersonalizationPanel() {
           </div>
         </div>
       </div>
+
+      {tailscale && (
+        <section className="space-y-2 border-t py-4 text-sm">
+          <h2 className="font-medium">Tailscale</h2>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5">
+            {(["name", "username", "email", "picture", "sub", "node", "tailnet"] as const).map(
+              (key) => tailscale[key] && (
+                <div key={key} className="contents">
+                  <dt className="text-muted-foreground">{key}</dt>
+                  <dd className="min-w-0 break-all"><bdi>{tailscale[key]}</bdi></dd>
+                </div>
+              ),
+            )}
+          </dl>
+        </section>
+      )}
 
       {imageError ? (
         <p className="pt-2 text-xs text-destructive" role="alert">

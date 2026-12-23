@@ -55,6 +55,7 @@ import { ManagedEngineOfferDialog } from "@/features/model-picker/components/man
 import { SharedRunConfigLinkHandler } from "@/features/model-picker/sharing/link-handler";
 import { backfillModelOverrides } from "@/features/model-picker/api/migrate-model-overrides";
 import { hydratePins } from "@/lib/pins-mirror";
+import { TailscaleProfileProvider } from "@/features/profile/hooks/tailscale-profile";
 import { usePersonalizationSync } from "@/features/profile";
 import { useDeviceSettingsSync } from "@/features/settings/hooks/use-device-settings-sync";
 import { ScheduledTaskRunNotifier } from "@/features/scheduled-tasks/run-notifier";
@@ -920,7 +921,7 @@ function RootLayout() {
         <SharedRunConfigLinkHandler
           chatSearch={shouldMountChat ? chatSearch : null}
         />
-        {content}
+        <TailscaleProfileProvider>{content}</TailscaleProfileProvider>
       </CredentialBootstrapGate>
     </AppProvider>
   );

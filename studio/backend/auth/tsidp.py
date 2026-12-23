@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
@@ -25,11 +26,11 @@ class Challenge:
     verifier: str = field(default_factory = lambda: secrets.token_urlsafe(48))
 
 
-async def _json(client, url, **kwargs):
+async def _json(client, url, *, method = "GET", **kwargs):
     # Do not follow a redirect with a client secret, accept cookies from discovery,
     # decompress unbounded responses, or take endpoint addresses from a token.
     client.cookies.clear()
-    async with client.stream("POST" if kwargs else "GET", url, **kwargs) as response:
+    async with client.stream(method, url, **kwargs) as response:
         if (
             response.status_code != 200
             or response.headers.get("content-encoding", "identity") != "identity"
@@ -86,12 +87,16 @@ async def authorization_url(cfg: Config, challenge: Challenge):
     )
 
 
-async def exchange(cfg: Config, challenge: Challenge, code: str) -> str:
+_USERINFO_FIELDS = ("name", "username", "email", "picture")
+
+
+async def exchange(cfg: Config, challenge: Challenge, code: str, has_userinfo) -> dict[str, str]:
     with anyio.fail_after(15):
         async with _client() as client:
             reply = await _json(
                 client,
                 cfg.issuer + "/token",
+                method = "POST",
                 auth = (cfg.client_id, cfg.client_secret),
                 data = {
                     "grant_type": "authorization_code",
@@ -141,4 +146,42 @@ async def exchange(cfg: Config, challenge: Challenge, code: str) -> str:
         or "act" in claims
     ):
         raise ValueError
-    return claims["sub"]
+    subject = claims["sub"]
+    uid = "owner" if subject == cfg.owner_subject else cfg.accounts.get(subject)
+    if not uid:
+        return {"sub": subject}  # Redemption checks the live mapping.
+    profile = {"sub": subject, **_fields(claims, ("node", "tailnet"))}
+    access = reply.get("access_token")
+    if isinstance(access, str) and re.fullmatch(r"[A-Za-z0-9._~+/-]{1,8192}={0,2}", access):
+        try:
+            if await anyio.to_thread.run_sync(has_userinfo, uid, cfg.binding(uid), _USERINFO_FIELDS):
+                return profile
+            with anyio.fail_after(5):
+                async with _client() as client:
+                    info = await _json(
+                        client, cfg.issuer + "/userinfo",
+                        headers = {"Authorization": "Bearer " + access},
+                    )
+            if info.get("sub") == subject:
+                profile.update(_fields(info, _USERINFO_FIELDS))
+        except Exception:
+            # Optional enrichment. Provider errors may contain credentials or personal data.
+            pass
+    return profile
+
+
+def _fields(source, keys):
+    result = {}
+    for key in keys:
+        value = source.get(key)
+        if not isinstance(value, str) or not value.isprintable():
+            continue
+        value = value.strip()
+        if not value or len(value) > (2048 if key == "picture" else 320):
+            continue
+        if key == "picture" and not re.fullmatch(
+            r"https://[a-zA-Z0-9.-]+/[^\\\s#]*", value
+        ):
+            continue
+        result[key] = value
+    return result

@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { fetchAuthStatus, useIsAccountOwner, useTsidpSession } from "@/features/auth";
+import { avatarUrl, useTailscaleProfile } from "@/features/profile/hooks/tailscale-profile";
 import { UserAvatar, useUserProfileStore } from "@/features/profile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -111,6 +112,7 @@ function OwnerAccountsTab() {
   const [passwordForCreate, setPasswordForCreate] = useState(false);
   const [ownerPasswordPending, ownerPasswordSet] = useOwnPasswordPending();
   // The owner's row matches the sidebar footer, which reads this store before the server copy syncs.
+  const tailscale = useTailscaleProfile();
   const ownDisplayName = useUserProfileStore((s) => s.displayName).trim();
   const ownAvatar = useUserProfileStore((s) => s.avatarDataUrl);
 
@@ -230,7 +232,8 @@ function OwnerAccountsTab() {
     day: "numeric",
   });
   function shownName(account: StudioAccount) {
-    return (account.role === "owner" && ownDisplayName) || account.display_name || account.username;
+    return (account.role === "owner" && ownDisplayName) || account.display_name ||
+      (account.role === "owner" && tailscale?.name) || account.username;
   }
   function setupHint(account: StudioAccount) {
     if (!account.is_active || account.role === "owner" || !account.setup_status)
@@ -362,7 +365,8 @@ function OwnerAccountsTab() {
                     <div className="flex items-center gap-2.5">
                       <UserAvatar
                         name={shownName(account)}
-                        imageUrl={(account.role === "owner" && ownAvatar) || account.avatar_url || null}
+                        imageUrl={(account.role === "owner" && ownAvatar) || account.avatar_url ||
+                          (account.role === "owner" ? avatarUrl(tailscale?.picture) : null)}
                         size="sm"
                         className="size-8"
                       />

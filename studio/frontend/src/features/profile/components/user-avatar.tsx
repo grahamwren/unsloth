@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { avatarBgStyle, initialsFromName } from "../utils/avatar-initials";
 import {
@@ -35,6 +36,8 @@ export function UserAvatar({
   className,
   shape,
 }: UserAvatarProps) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (imageUrl === failed) imageUrl = null;
   const label = initialsFromName(name);
   const storedShape = useUserProfileStore((s) => s.avatarShape);
   const resolved = shape ?? storedShape;
@@ -53,6 +56,9 @@ export function UserAvatar({
       >
         <img
           src={imageUrl}
+          referrerPolicy="no-referrer"
+          crossOrigin={imageUrl.startsWith("https://") ? "anonymous" : undefined}
+          onError={() => setFailed(imageUrl)}
           alt=""
           className={cn("size-full", resolved === "none" ? "object-contain" : "object-cover")}
         />

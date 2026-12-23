@@ -76,6 +76,7 @@ def _bind(conn, uid, username, binding):
     previous = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (verified,)).fetchone()
     if previous and previous[0] == binding:
         return
+    conn.execute("DELETE FROM app_secrets WHERE key = ?", ("tsidp.profile." + uid,))
     initial = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (pending,)).fetchone()
     if previous or (uid != "owner" and (not initial or initial[0] != binding)):
         storage._delete_refresh_rows(conn, username)
@@ -110,7 +111,42 @@ def _session(conn, username, uid, binding):
     )
 
 
-def redeem(mode, digest, subject, confirmation = None):
+def has_userinfo(uid, binding, fields):
+    # A read-only hint before HTTP. Redemption still verifies and merges under the write lock.
+    with closing(storage.get_connection()) as conn:
+        row = conn.execute(
+            """SELECT value FROM app_secrets WHERE key = ?
+               AND EXISTS (SELECT 1 FROM app_secrets WHERE key = ? AND value = ?)""",
+            ("tsidp.profile." + uid, "tsidp.verified." + uid, binding),
+        ).fetchone()
+        return bool(row and set(fields).issubset(json.loads(row[0])))
+
+
+def _import_profile(conn, uid, profile):
+    # _bind drops the previous identity's data. The first committed value wins per field.
+    key = "tsidp.profile." + uid
+    row = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (key,)).fetchone()
+    previous = json.loads(row[0]) if row else {}
+    merged = {**profile, **previous}
+    if merged != previous:
+        conn.execute("INSERT OR REPLACE INTO app_secrets VALUES (?, ?)", (key, json.dumps(merged)))
+
+
+def current_profile(account):
+    if account.via_api_key or not account.credential_gen:
+        return None
+    with closing(storage.get_connection()) as conn, conn:
+        # Snapshot the profile and generation together in case of concurrent reassignment.
+        conn.execute("BEGIN")
+        if storage._current_generation(conn, account.username) != account.credential_gen:
+            return None
+        row = conn.execute(
+            "SELECT value FROM app_secrets WHERE key = ?", ("tsidp.profile." + account.account_id,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+
+def redeem(mode, digest, profile, confirmation = None):
     """A preview has no side effects. A changed config, mode or key list requires a new start."""
     with policy.account_mutation(), closing(storage.get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -118,6 +154,7 @@ def redeem(mode, digest, subject, confirmation = None):
         cfg = state.config
         if state.mode != mode or not cfg or cfg.digest != digest:
             raise ValueError
+        subject = profile["sub"]
         uid = "owner" if subject == cfg.owner_subject else cfg.accounts.get(subject)
         if not uid or (uid != "owner" and mode != "active"):
             raise ValueError
@@ -157,6 +194,7 @@ def redeem(mode, digest, subject, confirmation = None):
             raise ValueError
         binding = cfg.binding(uid)
         _bind(conn, uid, username, binding)
+        _import_profile(conn, uid, profile)
         session = _session(conn, username, uid, binding)
     if mode == "pending":
         storage.clear_local_login_files()
