@@ -5771,8 +5771,8 @@ def _rocm_single_numeric_mask_matches(devices: list[Dict[str, Any]]) -> bool:
 
 def _rocm_linux_sysfs_vram_by_index(
     devices: list[Dict[str, Any]], *, allow_numeric_mask: bool = False
-) -> Dict[int, tuple[float, float]]:
-    """Map safe physical ROCm indices to their raw Linux sysfs VRAM readings."""
+) -> Dict[int, tuple[str, float, float]]:
+    """Map safe ROCm indices to (PCI address, used GiB, total GiB) from DRM sysfs."""
     if not devices or platform.system() != "Linux":
         return {}
     pci_by_ordinal = _rocm_kfd_gpu_pci_ids()
@@ -5793,15 +5793,16 @@ def _rocm_linux_sysfs_vram_by_index(
         ):
             return {}
     vram_by_pci = _rocm_linux_sysfs_vram_by_pci_gb()
-    resolved: Dict[int, tuple[float, float]] = {}
+    resolved: Dict[int, tuple[str, float, float]] = {}
     for dev in devices:
         index = dev.get("index")
         if not isinstance(index, int) or not (0 <= index < len(pci_by_ordinal)):
             continue
-        entry = vram_by_pci.get(pci_by_ordinal[index].lower())
+        bdf = pci_by_ordinal[index].lower()
+        entry = vram_by_pci.get(bdf)
         if entry is None:
             continue
-        resolved[index] = entry
+        resolved[index] = (bdf, *entry)
     return resolved
 
 
@@ -5816,7 +5817,7 @@ def _rocm_system_wide_vram_by_index(
         entry = raw.get(index)
         if entry is None:
             continue
-        used, total = entry
+        _bdf, used, total = entry
         dev_total = dev.get("vram_total_gb") or 0.0
         # Overlay only a device that maps 1:1 to the whole card (torch total within ~10% of sysfs): a mismatch either way means a different memory scope -- a unified-memory APU, or a partitioned MI300 whose sysfs reports the whole card -- and overlaying would misstate free VRAM.
         if dev_total <= 0 or abs(total - dev_total) > 0.1 * dev_total:
@@ -5828,6 +5829,9 @@ def _rocm_system_wide_vram_by_index(
 def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> Dict[int, float]:
     """Map known APUs to the host-backed part above the reserved sysfs heap."""
     raw = _rocm_linux_sysfs_vram_by_index(devices, allow_numeric_mask = True)
+    if not raw or not any(dev.get("_rocm_known_unified") for dev in devices):
+        return {}
+    paths = {bdf.lower(): path for bdf, _, path in _rocm_linux_amdgpu_cards()}
     shared: Dict[int, float] = {}
     for dev in devices:
         if not dev.get("_rocm_known_unified"):
@@ -5836,7 +5840,7 @@ def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> D
         entry = raw.get(index)
         if entry is None:
             continue
-        _used, sysfs_total = entry
+        bdf, _used, sysfs_total = entry
         torch_total = dev.get("total_gb") or 0.0
         if sysfs_total <= 0:
             # sysfs unreadable (e.g. WSL): the split is unknown.
@@ -5845,6 +5849,17 @@ def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> D
         # Torch not exceeding sysfs is a measured zero; sysfs above torch by over 10 percent is a partition scope change, left unknown. The band is not rounding.
         if -excess > 0.1 * torch_total:
             continue
+        # On Strix Halo, amdgpu uses GTT for allocations when it exceeds VRAM.
+        # A HIP total matching that heap is entirely inside MemTotal, even if
+        # the firmware also reserved a small framebuffer for the display.
+        if bdf in paths:
+            try:
+                gtt = int(Path(paths[bdf], "mem_info_gtt_total").read_text()) / 1024**3
+            except (OSError, ValueError):
+                gtt = 0
+            if gtt > sysfs_total and abs(gtt - torch_total) < abs(gtt - excess):
+                shared[index] = torch_total
+                continue
         shared[index] = round(excess, 2) if excess > 0.1 * torch_total else 0.0
     return shared
 
@@ -8889,8 +8904,11 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                         # A measured zero is published: an absent figure renders as all host memory.
                         td["shared_memory_host_backed_gb"] = host_gb
                         # shared_memory also collapses rows into one pool; set it only when host_gb > 0.
-                        if host_gb > 0:
-                            td["shared_memory"] = True
+                        td["shared_memory"] = host_gb > 0
+                    elif td.get("_rocm_known_unified"):
+                        # The difference between HIP and props alone cannot establish
+                        # a reservation outside Linux RAM (WSL, missing or ambiguous DRM).
+                        td["shared_memory_host_backed_gb"] = None
             elif IS_ROCM and platform.system() == "Windows":
                 shared_host_gb = _windows_rocm_shared_pool_host_gb_by_index(torch_devices)
                 for td in torch_devices:
@@ -8910,7 +8928,8 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                         if td.get("_cuda_integrated")
                         else td.get("shared_memory_host_backed_gb")
                     ),
-                    # Surfaced from the inventory's own `_rocm_known_unified` rather than re-derived: a ROCm APU's total is the GTT pool, which moves with host usage and is no VRAM ceiling a fit verdict can be measured against. Distinct from `shared_memory`, which is that flag AND Windows, so a Linux APU reads as not-shared while still having no ceiling.
+                    # Hardware identity is independent of the allocation split: a ROCm APU
+                    # can expose a dedicated reservation, a host-backed GTT heap, or both.
                     "unified_memory": bool(
                         td.get("_rocm_known_unified") or td.get("_cuda_integrated")
                     ),

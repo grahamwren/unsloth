@@ -1887,3 +1887,45 @@ def test_a_partitioned_device_keeps_its_split_unknown(monkeypatch):
         hw, "_rocm_linux_sysfs_vram_by_pci_gb", lambda: {"0000:03:00.0": (1.0, 192.0)}
     )
     assert hw._rocm_linux_shared_pool_host_gb_by_index(devices) == {}
+
+
+@pytest.mark.parametrize(
+    "vram, gtt, hip, host_backed",
+    [
+        (96 * 1024**3, 16_704_925_696, 96, 0),
+        (512 * 1024**2, 100 * 1024**3, 100, 100),
+        (32 * 1024**3, 32 * 1024**3, 64, 32),
+    ],
+)
+def test_linux_8060s_inventory_reports_only_the_active_heap(
+    monkeypatch, tmp_path, vram, gtt, hip, host_backed
+):
+    """A GTT-backed HIP total does not include the firmware reservation."""
+    pci = "0000:03:00.0"
+    for name, value in (("vram_total", vram), ("vram_used", vram // 4), ("gtt_total", gtt)):
+        (tmp_path / f"mem_info_{name}").write_text(str(value))
+    mod = _apu_mod(gtt_total = hip * 1024**3, carve_out = vram)
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0])
+    monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (mod, "cuda"))
+    monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: [pci])
+    monkeypatch.setattr(hw, "_rocm_linux_amdgpu_cards", lambda: [(pci, 1, str(tmp_path))])
+    monkeypatch.setattr(hw, "_rocm_visibility_mask_active", lambda: False)
+
+    device = hw.get_backend_visible_gpu_info()["devices"][0]
+    assert device["memory_total_gb"] == hip
+    assert device["shared_memory_host_backed_gb"] == host_backed
+    assert device["shared_memory"] is (host_backed > 0)
+
+
+def test_linux_hip_totals_alone_do_not_prove_independent_vram(monkeypatch):
+    """Without a DRM join (e.g. WSL), a props/driver difference cannot prove the split."""
+    _shared_setup_2(monkeypatch)
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (_apu_mod(), "cuda"))
+    monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: [])
+    device = hw.get_backend_visible_gpu_info()["devices"][0]
+    assert device["unified_memory"] is True
+    assert device["shared_memory_host_backed_gb"] is None
