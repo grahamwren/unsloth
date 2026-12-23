@@ -1407,8 +1407,8 @@ _GPU_DEVICE_PREFIXES = (
 _MODEL_BUFFER_RE = re.compile(
     r"\b([A-Za-z][^\s=]*)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
-# A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. Dry runs do not log it.
-_LAZY_TENSOR_RE = re.compile(r"\btensor \S+ \(size = (?P<mib>\d+) MiB\) lazy read enabled")
+# A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. A dry run can repeat it.
+_LAZY_TENSOR_RE = re.compile(r"\btensor (?P<name>\S+) \(size = (?P<mib>\d+) MiB\) lazy read enabled")
 # --fit's verdict per device, e.g. "- CUDA0 (NVIDIA GeForce RTX 3090): 31 layers ( 8 overflowing), 22815 MiB used".
 # An overflowing layer keeps its MoE experts (or part of a layer) out of that device's memory.
 _FIT_DEVICE_RE = re.compile(
@@ -1471,13 +1471,14 @@ def parse_weight_placement(
     dense_only_order: list[str] = []
     extra_layer_on: set[int] = set()
     expert_cache_mib: Optional[float] = None
-    lazy_mib = 0.0
+    lazy_tensors: dict[str, int] = {}
     for line in lines:
         lazy = _LAZY_TENSOR_RE.search(line)
         if lazy is not None:
             # Logged before its model's buffers; a drafter's come after the main block.
             if not any(block[1] + block[2] > 0 for block in blocks):
-                lazy_mib += float(lazy.group("mib"))
+                # A dry run may already have announced the same tensor.
+                lazy_tensors[lazy.group("name")] = int(lazy.group("mib"))
             continue
         if _FIT_DENSE_ONLY_MARK in line:
             moe = True
@@ -1556,7 +1557,7 @@ def parse_weight_placement(
     return {
         "gpu_mib": round(main[1], 1),
         "host_mib": round(host_mib, 1),
-        "disk_table_mib": round(min(lazy_mib, host_mib), 1),
+        "disk_table_mib": round(min(sum(lazy_tensors.values()), host_mib), 1),
         "overflow_layers": overflow,
         "all_experts_in_ram": expert_cache_mib is not None,
         "expert_cache_mib": expert_cache_mib,
@@ -34214,6 +34215,7 @@ class LlamaCppBackend:
         proc = self._process
         device_lost_seen = False
         metal_poison = {"draft": False}
+        lazy_tensors: dict[str, int] = {}
         stage_pid = getattr(proc, "pid", None)
         launched = getattr(self, "_process_env", None)
         weights_seen = stage_pid is None or not _log_shows_load_stages(
@@ -34236,7 +34238,8 @@ class LlamaCppBackend:
                         # the first allocated model buffer block.
                         lazy = _LAZY_TENSOR_RE.search(line)
                         if lazy and not parse_weight_placement(lines):
-                            self._loading_disk_table = (proc, int(lazy.group("mib")) * 1024**2)
+                            lazy_tensors[lazy.group("name")] = int(lazy.group("mib"))
+                            self._loading_disk_table = (proc, sum(lazy_tensors.values()) * 1024**2)
                     if not weights_seen and startup_len is None:
                         weights_seen = self._note_load_stage(stage_pid, line)
                     # Only readiness lines wake the probe; waking per tensor-load line spins startup.

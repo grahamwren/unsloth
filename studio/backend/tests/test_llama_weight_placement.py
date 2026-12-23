@@ -632,3 +632,20 @@ def test_qwen4_progress_excludes_only_the_main_models_observed_lazy_table(tmp_pa
     assert progress["bytes_total"] == 37459 * mib
     assert progress["disk_table_bytes"] == 39063 * mib
     assert progress["fraction"] == round(10000 / 37459, 4)
+
+
+def test_repeated_lazy_tensor_in_dry_run_preserves_resident_host_weights():
+    table = "tensor per_layer_token_embd.weight (size = 39063 MiB) lazy read enabled"
+    lines = [
+        table,
+        "load_tensors: CUDA0 model buffer size = 0.00 MiB",
+        table,
+        "load_tensors: offloaded 42/42 layers to GPU",
+        "load_tensors: CUDA0 model buffer size = 36488.00 MiB",
+        "load_tensors: CPU_Mapped model buffer size = 40033.40 MiB",
+        "tensor draft.weight (size = 500 MiB) lazy read enabled",
+    ]
+    placement = parse_weight_placement(lines)
+    assert placement["host_mib"] - placement["disk_table_mib"] == pytest.approx(970.4)
+    lines.insert(3, "tensor another.weight (size = 100 MiB) lazy read enabled")
+    assert parse_weight_placement(lines)["disk_table_mib"] == 39163
