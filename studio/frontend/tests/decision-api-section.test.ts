@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { SETTINGS_SEARCH_INDEX } from "../src/features/settings/settings-search.ts";
+import { decisionRuntimeLabel } from "../src/features/settings/lib/decision-model-labels.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
 function read(path: string): string {
@@ -148,7 +149,7 @@ test("MLX is a runtime only where the backend can serve it", () => {
     /\{settings\.mlxAvailable \|\| backend === "mlx" \? \(\s*<SelectItem value="mlx">/,
   );
   assert.match(SECTION, /backend: decisionRuntimeLabel\(/);
-  assert.match(API, /return backend === "mlx" \? "MLX" : backend;/);
+  assert.equal(decisionRuntimeLabel("mlx"), "MLX");
 });
 
 test("the copy stays plain", () => {
@@ -211,4 +212,9 @@ test("a resident FastFlowLM model has its own unload action when the default row
   assert.match(row, /label=\{modelLabel\(settings\.loadedModel\)\}/);
   assert.match(row, /\{unloadButton\}/);
   assert.match(SECTION, /const unloadButton = \(\s*<Button[\s\S]*?void unload\(\)/);
+});
+
+test("selecting a Hub variant keeps the download confirmation and exact runtime", () => {
+  assert.match(SECTION, /onClick=\{\(\) => void apply\(variant, true\)\}/);
+  assert.match(SECTION, /patch\.backend \?\?\s*\(backend === "fastflowlm" && patch\.model \? undefined : nextBackend\)/);
 });

@@ -17,11 +17,7 @@ export type SystemOneBackend =
   | "pytorch"
   | "fastflowlm";
 
-/** The runtime name as the settings page shows it. */
-export function decisionRuntimeLabel(backend: string): string {
-  if (backend === "fastflowlm") return "FastFlowLM";
-  return backend === "mlx" ? "MLX" : backend;
-}
+export { decisionRuntimeLabel } from "../lib/decision-model-labels";
 
 export type SystemOneModel = {
   name: string;

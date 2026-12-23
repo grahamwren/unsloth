@@ -352,7 +352,8 @@ export function DecisionApiSection({
       if (nextEnabled && nextModel && downloadAfter) {
         const nextPlan = await resolveSystemOneDownload(
           nextModel,
-          backend === "fastflowlm" && patch.model ? undefined : nextBackend,
+          patch.backend ??
+            (backend === "fastflowlm" && patch.model ? undefined : nextBackend),
         );
         if (!nextPlan.cached) {
           if (
@@ -620,11 +621,7 @@ export function DecisionApiSection({
                 !settings.models.some((m) => m.name === variant.model && m.available) ||
                 (settings.model === variant.model && backend === variant.backend)
               }
-              onClick={() => void apply({
-                ...variant,
-                expectedModel: settings.model,
-                expectedEnabled: settings.enabled,
-              }, false)}
+              onClick={() => void apply(variant, true)}
             >
               {settings.model === variant.model && backend === variant.backend
                 ? "Selected"

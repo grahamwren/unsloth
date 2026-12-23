@@ -20,3 +20,9 @@ export function isClefDecisionModel(name: string | null | undefined): boolean {
     !!name?.startsWith("clef-ft:")
   );
 }
+
+/** The runtime name as the settings page shows it. */
+export function decisionRuntimeLabel(backend: string): string {
+  if (backend === "fastflowlm") return "FastFlowLM";
+  return backend === "mlx" ? "MLX" : backend;
+}
