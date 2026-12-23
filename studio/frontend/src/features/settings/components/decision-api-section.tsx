@@ -59,6 +59,7 @@ import type {
 import {
   type SystemOneBackend,
   decisionRuntimeLabel,
+  downloadFastFlowLM,
   type SystemOneConnection,
   type SystemOneDevice,
   type SystemOneDownloadPlan,
@@ -93,6 +94,7 @@ const ENV_MODEL = "UNSLOTH_SYSTEMONE_MODEL";
 const ENV_DEVICE = "UNSLOTH_SYSTEMONE_DEVICE";
 
 function deviceLabel(device: string | null): string {
+  if (device === "npu") return "NPU";
   return device && device !== "cpu" ? "GPU" : "CPU";
 }
 
@@ -144,6 +146,7 @@ export function DecisionApiSection({
     patch: Parameters<typeof updateSystemOneSettings>[0];
     model: string;
   } | null>(null);
+  const [pulling, setPulling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tryOpen, setTryOpen] = useState(false);
   const [tryModel, setTryModel] = useState<string | undefined>();
@@ -223,7 +226,8 @@ export function DecisionApiSection({
   const jobState = useDownloadManagerStore((s) =>
     jobKey ? (s.jobs[jobKey]?.state ?? null) : null,
   );
-  const downloading = jobState === "running" || jobState === "cancelling";
+  const downloading =
+    pulling || jobState === "running" || jobState === "cancelling";
   const downloadDone = jobState === "complete";
 
   useEffect(() => {
@@ -260,6 +264,21 @@ export function DecisionApiSection({
   };
 
   const startDownload = async (next: SystemOneDownloadPlan) => {
+    if (next.fastflowlm && !next.cached) {
+      setPulling(true);
+      try {
+        await downloadFastFlowLM(next.fastflowlm);
+        if (model === next.fastflowlm) {
+          setPlanState({ model, backend, plan: { ...next, cached: true } });
+        }
+        return true;
+      } catch (err) {
+        setError(errorMessage(err));
+        return false;
+      } finally {
+        setPulling(false);
+      }
+    }
     if (!next.repo || next.cached || next.files.length === 0) return false;
     const downloadKey = jobKeyOf(
       DOWNLOAD_KIND.MODEL,
@@ -308,7 +327,9 @@ export function DecisionApiSection({
       // Offer the download on the switch so a first API call does not wait on a 700 MB transfer.
       const nextEnabled = patch.enabled ?? settings?.enabled;
       const nextModel = patch.model ?? settings?.model;
-      const nextBackend = patch.backend ?? backend;
+      const nextBackend =
+        patch.backend ??
+        (patch.model && backend === "fastflowlm" ? "auto" : backend);
       const settingsPatch =
         downloadAfter && settings
           ? {
@@ -321,7 +342,11 @@ export function DecisionApiSection({
       if (nextEnabled && nextModel && downloadAfter) {
         const nextPlan = await resolveSystemOneDownload(nextModel, nextBackend);
         if (!nextPlan.cached) {
-          if (nextPlan.error || !nextPlan.repo || nextPlan.files.length === 0) {
+          if (
+            nextPlan.error ||
+            (!nextPlan.repo && !nextPlan.fastflowlm) ||
+            nextPlan.files.length === 0
+          ) {
             throw new Error(
               nextPlan.error ??
                 t("settings.apiKeys.decisionApi.downloadFailed"),
@@ -364,7 +389,9 @@ export function DecisionApiSection({
         setPlanState({
           model: accepted.model,
           backend: next.backend,
-          plan: accepted.plan,
+          plan: accepted.plan.fastflowlm
+            ? { ...accepted.plan, cached: true }
+            : accepted.plan,
         });
       }
     } catch (err) {
@@ -762,7 +789,14 @@ export function DecisionApiSection({
             </>
           ) : null}
 
-          {isRemote ? null : (
+          {settings.layout === "fastflowlm" ? (
+            <SettingsRow
+              label={t("settings.apiKeys.decisionApi.device")}
+              description={current?.description}
+            >
+              <span className="text-sm">AMD NPU · FastFlowLM</span>
+            </SettingsRow>
+          ) : isRemote ? null : (
             <SettingsRow
               label={t("settings.apiKeys.decisionApi.device")}
               description={
@@ -898,7 +932,8 @@ export function DecisionApiSection({
             </AlertDialogMedia>
             <AlertDialogTitle>
               {t(
-                isClefDecisionModel(confirm?.model ?? settings.model) ||
+                confirm?.plan.fastflowlm ||
+                  isClefDecisionModel(confirm?.model ?? settings.model) ||
                   settings.models.find(
                     (m) => m.name === (confirm?.model ?? settings.model),
                   )?.llamaCppOnly
@@ -908,9 +943,14 @@ export function DecisionApiSection({
               )}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("settings.apiKeys.decisionApi.downloadConfirmBody", {
-                size: formatBytes(confirm?.plan.sizeBytes || sizeBytes),
-              })}
+              {t(
+                confirm?.plan.fastflowlm
+                  ? "runtimeUpdate.downloadSize"
+                  : "settings.apiKeys.decisionApi.downloadConfirmBody",
+                {
+                  size: formatBytes(confirm?.plan.sizeBytes || sizeBytes),
+                },
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

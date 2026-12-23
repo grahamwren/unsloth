@@ -9,11 +9,17 @@ import {
 import type { DecisionResponse } from "../lib/decision-request";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
-export type SystemOneDevice = "cpu" | "gpu";
-export type SystemOneBackend = "auto" | "llama.cpp" | "mlx" | "pytorch";
+export type SystemOneDevice = "cpu" | "gpu" | "npu";
+export type SystemOneBackend =
+  | "auto"
+  | "llama.cpp"
+  | "mlx"
+  | "pytorch"
+  | "fastflowlm";
 
 /** The runtime name as the settings page shows it. */
 export function decisionRuntimeLabel(backend: string): string {
+  if (backend === "fastflowlm") return "FastFlowLM";
   return backend === "mlx" ? "MLX" : backend;
 }
 
@@ -62,6 +68,7 @@ export type SystemOneConnection = {
 };
 
 export type SystemOneDownloadPlan = {
+  fastflowlm?: string | null;
   repo: string | null;
   files: string[];
   sizeBytes: number;
@@ -142,6 +149,7 @@ type ApiSystemOneSettings = {
 };
 
 type ApiSystemOneDownloadPlan = {
+  fastflowlm?: string | null;
   repo: string | null;
   files: string[];
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -326,12 +334,26 @@ export async function resolveSystemOneDownload(
   }
   const plan = (await res.json()) as ApiSystemOneDownloadPlan;
   return {
+    fastflowlm: plan.fastflowlm,
     repo: plan.repo,
     files: plan.files,
     sizeBytes: plan.size_bytes,
     cached: plan.cached,
     error: plan.error,
   };
+}
+
+export async function downloadFastFlowLM(model: string): Promise<void> {
+  const params = new URLSearchParams({ model });
+  const res = await authFetch(
+    `${SETTINGS_PATH}/fastflowlm/download?${params}`,
+    {
+      method: "POST",
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readFastApiError(res, "FastFlowLM download failed"));
+  }
 }
 
 const LOAD_WAIT_MS = 10 * 60 * 1000;
