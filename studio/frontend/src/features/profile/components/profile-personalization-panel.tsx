@@ -109,6 +109,15 @@ export function ProfilePersonalizationPanel() {
 
   const sessionSub = decodeJwtSubject(getAuthToken()) ?? "";
   const tailscale = useTailscaleProfile();
+  const profileLabels = {
+    name: t("settings.profile.displayName"),
+    username: t("settings.accounts.username"),
+    email: "Email",
+    picture: "Picture URL",
+    sub: "Subject ID",
+    node: "Node",
+    tailnet: "Tailnet",
+  };
   const loginName = tailscale?.name || loginDisplayName(sessionSub);
   const previewName = draftName.trim() || loginName || "Unsloth";
 
@@ -480,7 +489,7 @@ export function ProfilePersonalizationPanel() {
             {(["name", "username", "email", "picture", "sub", "node", "tailnet"] as const).map(
               (key) => tailscale[key] && (
                 <div key={key} className="contents">
-                  <dt className="text-muted-foreground">{key}</dt>
+                  <dt className="text-muted-foreground">{profileLabels[key]}</dt>
                   <dd className="min-w-0 break-all"><bdi>{tailscale[key]}</bdi></dd>
                 </div>
               ),
