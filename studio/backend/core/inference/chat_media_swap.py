@@ -317,7 +317,15 @@ class RoundTrip:
                 raise SwapUnavailable(ERR_MEDIA_BUSY)
             if not await self.chat.is_resident(snap):
                 raise SwapUnavailable("Error: the chat model changed before the image swap.")
-            return await self._run_held(snap, gate, total)
+            from core.inference.gpu_scheduler import Busy, scheduler
+
+            # The lifecycle gates can close before the GGUF restore. The
+            # scheduler reservation must span that gap as well.
+            try:
+                with scheduler.chat_swap():
+                    return await self._run_held(snap, gate, total)
+            except Busy as exc:
+                raise SwapUnavailable(ERR_MEDIA_BUSY) from exc
         finally:
             await gate.aclose()
 

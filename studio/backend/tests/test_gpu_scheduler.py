@@ -390,3 +390,81 @@ async def test_audio_worker_outliving_cancelled_route_protects_music(arbiter):
         await until(finished.is_set)
     await until(lambda: not arbiter._running)
     arbiter.acquire_for(arbiter.VIDEO)
+
+
+@pytest.mark.anyio
+async def test_tracker_refusal_returns_reserved_slots(arbiter):
+    from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
+    from routes.inference import _TrackedCancel
+
+    arbiter.acquire_for(arbiter.CHAT)
+    queue = LlamaAdmissionQueue("drain")
+    with arbiter.drain([arbiter.CHAT]):
+        for _ in range(2):
+            reservation = queue.reserve(capacity = 2, config = LlamaAdmissionConfig())
+            with pytest.raises(HTTPException):
+                await _TrackedCancel(threading.Event()).admit(reservation)
+    assert queue.snapshot().active == 0
+    next_chat = queue.reserve(capacity = 2, config = LlamaAdmissionConfig())
+    assert next_chat.lease_nowait() is not None
+    next_chat.cancel()
+
+
+def test_npu_tracker_keeps_cancellation_without_gpu_claim(arbiter):
+    from routes.inference import _TrackedCancel
+    from state import active_generations
+
+    arbiter.acquire_for(arbiter.CHAT)
+    with _TrackedCancel(threading.Event(), model = "flm", gpu = False):
+        assert active_generations.count() > 0
+        arbiter.acquire_for(arbiter.VIDEO)
+
+
+@pytest.mark.anyio
+async def test_export_keeps_inference_independent(arbiter, monkeypatch):
+    from routes import export
+    from utils import hardware
+
+    monkeypatch.setattr(hardware, "get_device", lambda: "cuda")
+    started, release = threading.Event(), threading.Event()
+    job = asyncio.create_task(export._run_export_operation(lambda: (started.set(), release.wait(4))))
+    await until(started.is_set)
+    try:
+        await asyncio.wait_for(arbiter.schedule_load(
+            arbiter.CHAT, lambda: None, {"policy": "fit", "need_mib": {1: 128}}
+        ), 1)
+    finally:
+        release.set()
+        await job
+
+
+@pytest.mark.anyio
+async def test_swap_owns_handoff_through_restore(arbiter):
+    from core.inference.gpu_scheduler import scheduler
+    from core.inference.gpu_residency import image_swap_owns_chat_load_gate
+
+    arbiter.acquire_for(arbiter.CHAT)
+    tried, loaded = threading.Event(), threading.Event()
+
+    def video():
+        tried.set()
+        arbiter.acquire_for_request(arbiter.VIDEO, loaded.set)
+
+    with arbiter.generation(arbiter.CHAT):
+        pending = asyncio.create_task(arbiter.schedule_load(arbiter.VIDEO, video, {}))
+        await until(tried.is_set)
+        await asyncio.sleep(0.08)
+        with scheduler.chat_swap():
+            token = image_swap_owns_chat_load_gate.set(True)
+            try:
+                await asyncio.to_thread(arbiter.acquire_for, arbiter.DIFFUSION)
+            finally:
+                image_swap_owns_chat_load_gate.reset(token)
+            await asyncio.sleep(0.15)
+            assert not loaded.is_set()
+            await asyncio.wait_for(arbiter.schedule_load(
+                arbiter.CHAT, lambda: arbiter.acquire_for_request(arbiter.CHAT), {}
+            ), 1)
+            assert not loaded.is_set()
+    await asyncio.wait_for(pending, 2)
+    assert loaded.is_set()

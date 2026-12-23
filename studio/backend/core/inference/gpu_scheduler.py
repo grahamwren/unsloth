@@ -8,12 +8,16 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 
 from fastapi import HTTPException
 
 from utils.account_context import current_account_id
+
+
+_swap = ContextVar("gpu_chat_swap", default = None)
 
 
 class Busy(RuntimeError):
@@ -27,12 +31,17 @@ class _Job:
     devices: frozenset[int] | None
     background: bool
     submitted: float
+    swap: object = None
     running: bool = False
     started: bool = False
     abandoned: bool = False
     retry_at: float = 0
 
     def overlaps(self, other):
+        # Export uses an independent worker. Only training tears it down,
+        # so conversions and uploads never block an inference transition.
+        if "export" in (self.kind, other.kind):
+            return {self.kind, other.kind} <= {"export", "training", "image-training"}
         return (
             self.devices is None or other.devices is None or not self.devices.isdisjoint(other.devices)
         )
@@ -47,6 +56,24 @@ class Scheduler:
         self._clock = clock
         self._lock = threading.Lock()
         self._jobs: list[_Job] = []
+        self._swap = None
+
+    @contextmanager
+    def chat_swap(self):
+        """A live chat's tool continuation owns the handoff through restore.
+        Never wait here under the chat lifecycle gates."""
+        claim = object()
+        with self._lock:
+            if self._swap or any(j.running and j.kind != "export" for j in self._jobs):
+                raise Busy("GPU handoff in progress.")
+            self._swap = claim
+        token = _swap.set(claim)
+        try:
+            yield
+        finally:
+            _swap.reset(token)
+            with self._lock:
+                self._swap = None
 
     def snapshot(self, account):
         with self._lock:
@@ -63,7 +90,9 @@ class Scheduler:
             # finishes a suspended chat or frees a resident can run meanwhile.
             contenders = [
                 other for other in self._jobs
-                if job.overlaps(other) and (other.running or other.retry_at <= now)
+                if job.overlaps(other)
+                and (other.running or other.retry_at <= now)
+                and (not self._swap or other.swap is self._swap or other.kind == "export")
             ]
             if job not in contenders:
                 return False
@@ -92,6 +121,8 @@ class Scheduler:
         account = account or current_account_id()
         devices = None if devices is None else frozenset(devices)
         job = _Job(kind, account, devices, background, self._clock())
+
+        job.swap = _swap.get()
 
         def expired():
             return HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
@@ -161,7 +192,7 @@ class Scheduler:
                 if admitted and not deferred:
                     self._jobs.remove(job)
             if not deferred and cleanup:
-                await asyncio.to_thread(cleanup)
+                await asyncio.shield(loop.run_in_executor(None, copy_context().run, cleanup))
 
 
 scheduler = Scheduler()

@@ -5900,6 +5900,7 @@ class _TrackedCancel:
         kind = "chat",
         track_run = True,
         external = False,
+        gpu = True,
     ):
         self.event = event
         self.keys = tuple(_account_cancel_key(k) for k in keys if k)
@@ -5920,6 +5921,7 @@ class _TrackedCancel:
         self._slot = None
         self._routed = None
         self._gpu_generation = None
+        self._gpu = gpu
 
     @classmethod
     def for_payload(
@@ -5928,18 +5930,29 @@ class _TrackedCancel:
         payload,
         *keys,
         external = False,
+        gpu = True,
     ):
         return cls(
             event,
             *keys,
+            gpu = gpu,
             thread_id = getattr(payload, "thread_id", None),
             run_id = getattr(payload, "generation_run_id", None),
             model = getattr(payload, "model", None),
             external = external,
         )
 
+    async def admit(self, reservation = None):
+        """Release an already granted or queued llama slot on every entry failure."""
+        try:
+            return self.__enter__()
+        except BaseException:
+            if reservation is not None:
+                reservation.cancel()
+            raise
+
     def __enter__(self):
-        if self._active is not None and not self._active.external:
+        if self._gpu and self._active is not None and not self._active.external:
             from core.inference.gpu_arbiter import CHAT, generation
             lease = generation(CHAT)
             lease.__enter__()
@@ -35122,6 +35135,7 @@ async def _proxy_to_external_provider(
     current_subject: Optional[str] = None,
     *,
     managed = None,
+    gpu = True,
     early_close_status = None,
     size_memory = False,
 ) -> Response:
@@ -36961,7 +36975,7 @@ async def _proxy_to_external_provider(
         async def _wrapped():
             inner = _stream()
             with _TrackedCancel.for_payload(
-                cancel_event, payload, *cancel_keys, external = managed is None
+                cancel_event, payload, *cancel_keys, external = managed is None, gpu = gpu
             ):
                 try:
                     async for chunk in inner:
@@ -37544,6 +37558,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         request,
         current_subject,
         managed = upstream,
+        gpu = False,
         early_close_status = lambda: "completed" if relay.stopped else "cancelled",
     )
 
@@ -39474,7 +39489,7 @@ async def produce_openai_chat_completions(
             if payload.stream:
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                _tracker.__enter__()
+                await _tracker.admit()
 
                 async def audio_input_stream():
                     disconnect_watcher = asyncio.create_task(
@@ -39647,7 +39662,7 @@ async def produce_openai_chat_completions(
                 # Register even non-streaming: an unregistered request lets a swap cancel it instead of 409.
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                _tracker.__enter__()
+                await _tracker.admit()
                 try:
                     _speech_reply = {}
 
@@ -39946,7 +39961,7 @@ async def produce_openai_chat_completions(
             )
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        _tracker.__enter__()
+        await _tracker.admit()
         try:
             return await _openai_passthrough_non_streaming(
                 llama_backend,
@@ -40497,7 +40512,7 @@ async def produce_openai_chat_completions(
 
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            _tracker.__enter__()
+            await _tracker.admit(reservation)
 
             async def gguf_tool_stream():
                 nonlocal _tool_decode_finished
@@ -41429,7 +41444,7 @@ async def produce_openai_chat_completions(
                 raise _reject_unsupported_n("streaming GGUF chat completions")
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            _tracker.__enter__()
+            await _tracker.admit()
             try:
                 reservation, admission_config = await _reserve_counted_gguf_chat(
                     messages = gguf_messages,
@@ -41787,7 +41802,7 @@ async def produce_openai_chat_completions(
 
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-            _tracker.__enter__()
+            await _tracker.admit(reservation)
             admission_lease = None
             admission_wait_started_at = None
             try:
@@ -42759,7 +42774,7 @@ async def produce_openai_chat_completions(
         _sf_tool_sentinel = object()
         _sf_cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _sf_tracker = _TrackedCancel.for_payload(cancel_event, payload, *_sf_cancel_keys)
-        _sf_tracker.__enter__()
+        await _sf_tracker.admit()
 
         async def sf_tool_stream():
             gen = None
@@ -43613,7 +43628,7 @@ async def produce_openai_chat_completions(
     if payload.stream:
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        _tracker.__enter__()
+        await _tracker.admit()
 
         async def stream_chunks():
             gen = None
@@ -43874,7 +43889,7 @@ async def produce_openai_chat_completions(
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        _tracker.__enter__()
+        await _tracker.admit()
         try:
             _n = payload.n or 1
             _choices = []
@@ -46841,7 +46856,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             from core.inference.llama_cpp import LlamaCppBackend
             from core.inference.llama_keepwarm import mark_response_failed
 
-            client = _llama_stream_client()
+            client = None
             resp = None
             bytes_iter = None
             items_iter = None
@@ -46850,10 +46865,17 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             # Register with the swap gate or a non-forced /unload tears the server down mid-response.
             # Entered inside the body generator so an unstarted body leaves nothing behind.
             _tracker = _TrackedCancel(disconnect_event, model = monitor_model, kind = "completions")
-            _tracker.__enter__()
+            try:
+                await _tracker.admit()
+            except HTTPException as exc:
+                mark_response_failed(getattr(request, "scope", None))
+                api_monitor.fail(monitor_id, str(exc))
+                yield _openai_stream_error_sse_bytes(_openai_stream_error_chunk(exc))
+                return
             # Must stay the last statement before the try: a raise in between leaks a permanent +1.
             _direct_llama_request_started()
             try:
+                client = _llama_stream_client()
                 # Same event the relay loop polls, so a forced swap ends the request during prefill
                 # instead of only once headers arrive.
                 upstream = _LlamaUpstream(llama_backend, "/v1/completions")
@@ -50418,7 +50440,12 @@ async def _responses_stream(
     async def admitted_event_generator():
         # Registered for the body's whole lifetime (admission wait included) so /load and /unload count
         # it; __exit__ runs in the finally below.
-        _tracker.__enter__()
+        try:
+            await _tracker.admit(reservation)
+        except HTTPException as exc:
+            api_monitor.fail(monitor_id, str(exc))
+            yield _responses_admission_failed_sse(exc, code = "server_is_overloaded")
+            return
         lease = reservation.lease_nowait()
         admission_wait_started_at = None
         stream_started = False
@@ -54218,7 +54245,11 @@ async def anthropic_messages(
     async def _tracked_anthropic_non_streaming(coro):
         """Registers the run with the swap gate so a swap cannot tear down llama-server mid-request."""
         _tracker = _TrackedCancel(cancel_event, model = model_name, kind = "messages")
-        _tracker.__enter__()
+        try:
+            await _tracker.admit()
+        except BaseException:
+            coro.close()
+            raise
         try:
             return await _monitored_anthropic(coro)
         finally:
@@ -54869,7 +54900,13 @@ async def _anthropic_tool_stream(
         # Without a tracker entry a non-forced /unload tears the server down mid-response. Entered in the
         # body so an unstarted response leaves nothing behind.
         _tracker = _TrackedCancel(cancel_event, model = model_name, kind = "messages")
-        _tracker.__enter__()
+        try:
+            await _tracker.admit()
+        except HTTPException as exc:
+            from core.inference.llama_keepwarm import mark_response_failed
+            mark_response_failed(getattr(request, "scope", None))
+            yield _anthropic_stream_error_event(exc, force = True)
+            return
         try:
             emitter = AnthropicStreamEmitter(
                 parse_think = parse_think, think_provenance = think_provenance
@@ -54967,7 +55004,13 @@ async def _anthropic_plain_stream(
 
         # Tracked so a non-forced /unload does not tear down llama-server mid-response.
         _tracker = _TrackedCancel(cancel_event, model = model_name, kind = "messages")
-        _tracker.__enter__()
+        try:
+            await _tracker.admit()
+        except HTTPException as exc:
+            from core.inference.llama_keepwarm import mark_response_failed
+            mark_response_failed(getattr(request, "scope", None))
+            yield _anthropic_stream_error_event(exc, force = True)
+            return
         try:
             emitter = AnthropicStreamEmitter(
                 parse_think = parse_think, think_provenance = think_provenance
@@ -55852,7 +55895,13 @@ async def _anthropic_passthrough_stream(
     async def _stream():
         # Entered inside the body: aclose() on an unstarted generator runs nothing, so an eager entry
         # leaks and 409s every swap.
-        _tracker.__enter__()
+        try:
+            await _tracker.admit()
+        except HTTPException as exc:
+            from core.inference.llama_keepwarm import mark_response_failed
+            mark_response_failed(getattr(request, "scope", None))
+            yield _anthropic_stream_error_event(exc, force = True)
+            return
         emitter = AnthropicPassthroughEmitter(reasoning_as_thinking = parse_think)
         # Heal only against the sanitized catalog: a dropped unsafe tool must never become a tool_use.
         from core.inference.chat_template_helpers import neutralize_tool_descriptions
@@ -57110,7 +57159,7 @@ async def _openai_passthrough_stream(
 ):
     _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
     _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-    _tracker.__enter__()
+    await _tracker.admit()
     try:
         reservation, admission_config, prepared_body = await _reserve_counted_gguf_passthrough(
             request = request,
