@@ -714,12 +714,17 @@ def test_hub_checks_each_decision_package_offline(studio, monkeypatch, npu_insta
     if not npu_installed:
         (fastflowlm.package(OMNI).files.folder / "model.q4nx").unlink()
 
-    def native_files(checkpoint, local_only):
-        assert local_only
-        if npu_installed or checkpoint.name != "d1-omni-2b":
-            raise FileNotFoundError
+    from utils import hf_cache_settings
 
-    monkeypatch.setattr(runtime, "_native_files", native_files)
+    cache = studio.root / "hub"
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(cache))
+    companion = catalog.GGUF_COMPANIONS["d1-omni-2b"]
+    folder = cache / f"models--{companion.repo.replace('/', '--')}" / "snapshots" / companion.revision
+    folder.mkdir(parents = True)
+    (folder / companion.model).write_bytes(b"GGUF")
+    # A repo hit without the required projector must not mark the GGUF installed.
+    if not npu_installed:
+        (folder / companion.mmproj).write_bytes(b"GGUF")
     path = "/api/settings/systemone/catalog"
     response = studio.client.get(path)
     assert response.status_code == 200
@@ -727,6 +732,8 @@ def test_hub_checks_each_decision_package_offline(studio, monkeypatch, npu_insta
     variants = {(row["name"], row["backend"]): row for row in rows}
     assert len(variants) == len(rows)
     assert variants[D1.name, "fastflowlm"]["cached"]
+    assert set(rows[0]) == {"name", "label", "repo", "backend", "size_bytes", "cached", "available"}
+    assert {key[0] for key in variants} <= catalog.CHECKPOINTS.keys()
     assert variants[OMNI.name, "fastflowlm"]["cached"] is npu_installed
     gguf = variants["d1-omni-2b", "llama.cpp"]
     assert gguf["cached"] is not npu_installed
