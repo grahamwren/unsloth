@@ -5004,16 +5004,9 @@ async def start_diffusion_training(
                 )
             except ResumeError as e:
                 raise HTTPException(status_code = 400, detail = str(e))
-        from core.inference.gpu_arbiter import schedule_training
-
-        def launch():
-            _free_gpu_for_diffusion_training()
-            return service.start(config)
-
-        # The scheduler now owns the reservation until its worker actually
-        # exits, including when this request disconnects during teardown.
+        # Transfer dataset reservation cleanup to the worker through spawn.
         reserved = False
-        job_id = await schedule_training("image-training", launch, cleanup = service.unreserve)
+        job_id = await _launch_diffusion_training(service, config)
     except ValueError as e:
         raise HTTPException(status_code = 400, detail = str(e))
     except RuntimeError as e:
@@ -5034,6 +5027,29 @@ async def start_diffusion_training(
         if reserved:
             service.unreserve()
     return DiffusionTrainingStartResponse(job_id = job_id, status = "running")
+
+
+async def _launch_diffusion_training(service, config):
+    from core.inference.gpu_arbiter import schedule_training
+
+    try:
+        cancel = service.queue_start()
+    except BaseException:
+        service.unreserve()
+        raise
+
+    def check():
+        if cancel.is_set():
+            raise RuntimeError("Diffusion training start cancelled")
+
+    def launch():
+        service.claim_start(cancel)
+        _free_gpu_for_diffusion_training()
+        return service.start(config)
+
+    return await schedule_training(
+        "image-training", launch, cleanup = service.unreserve, queued_check = check
+    )
 
 
 @router.post("/diffusion/stop")

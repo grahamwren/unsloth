@@ -547,3 +547,55 @@ async def test_mlx_busy_settlement_rolls_back(arbiter, monkeypatch):
         await inference._settle_unpriced_mlx_load(backend, "model", "fit", allow_evict = True)
     assert refused.value.status_code == 409
     assert calls == ["model", "stop"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_queued_image_training_cancels_without_freeing_models(arbiter, monkeypatch, disconnect):
+    from core.training import diffusion_training_service as service
+    from routes import training
+
+    monkeypatch.setattr(service, "_llm_training_active", lambda: False)
+    backend = service.DiffusionTrainingService()
+    backend.reserve()
+    freed = threading.Event()
+    monkeypatch.setattr(training, "_free_gpu_for_diffusion_training", freed.set)
+    arbiter.acquire_for(arbiter.CHAT)
+    with arbiter.generation(arbiter.CHAT):
+        task = asyncio.create_task(training._launch_diffusion_training(backend, {}))
+        await until(lambda: not backend.is_active())
+        with backend.gpu_load_admission():
+            with pytest.raises(service.TrainingActiveError):
+                with backend.dataset_mutation():
+                    pytest.fail("dataset changed under queued training")
+        if disconnect:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert backend.stop()
+            with pytest.raises(RuntimeError, match = "cancelled"):
+                await asyncio.wait_for(task, 2)
+    assert not freed.is_set()
+    backend.reserve()
+    backend.unreserve()
+
+
+@pytest.mark.anyio
+async def test_repeated_cancellation_cannot_drop_cleanup():
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
+    unblock, cleaned = threading.Event(), threading.Event()
+    busy = loop.run_in_executor(None, unblock.wait, 3)
+    task = asyncio.create_task(Scheduler().run("image-training", lambda: None, cleanup = cleaned.set))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    unblock.set()
+    await busy
+    await until(cleaned.is_set)

@@ -511,7 +511,7 @@ class DiffusionTrainingService:
     ) -> None:
         init_job_owner(
             self,
-            lambda: worker_alive(self, pump = "_pump") or self.is_active(),
+            lambda: worker_alive(self, pump = "_pump") or self._reserved or self.is_active(),
             lambda: self.stop(save = False),
             self._clear_account_result,
         )
@@ -521,6 +521,7 @@ class DiffusionTrainingService:
         self._lock = threading.Lock()
         # Set by reserve() before GPU models are freed; load guards refuse concurrent loads.
         self._reserved = False
+        self._queued_cancel = None
         # Two-sided under _lock: starts and dataset mutations exclude each other.
         self._dataset_mutations = 0
         # A child killed after a no-save stop never reports it; remember it here.
@@ -555,7 +556,7 @@ class DiffusionTrainingService:
 
     def is_active(self) -> bool:
         with self._lock:
-            if self._reserved:
+            if self._reserved and self._queued_cancel is None:
                 return True
             return self._proc is not None and self._proc.is_alive()
 
@@ -593,12 +594,34 @@ class DiffusionTrainingService:
                 )
             self._reserved = True
 
+    def queue_start(self) -> threading.Event:
+        """Keep ownership and dataset exclusion while allowing GPU loads."""
+        with self._lock:
+            if not self._reserved or self._queued_cancel is not None:
+                raise RuntimeError("Missing diffusion training reservation")
+            self._queued_cancel = threading.Event()
+            return self._queued_cancel
+
+    def claim_start(self, cancel: threading.Event) -> None:
+        """Stop and admission race under the same lock, before any teardown."""
+        from core.inference.gpu_scheduler import Busy
+
+        with self._lock:
+            if self._queued_cancel is not cancel or cancel.is_set():
+                raise RuntimeError("Diffusion training start cancelled")
+            if self._gpu_admissions:
+                raise Busy("GPU registration in flight")
+            if _llm_training_active():
+                raise TrainingActiveError("An LLM training job is already running.")
+            self._queued_cancel = None
+
     @job_control
     def unreserve(self) -> None:
         """Clear the reservation set by reserve(). Only touches the reservation flag, never
         _proc, so a live job stays active on success and a failed start is fully rolled back."""
         with self._lock:
             self._reserved = False
+            self._queued_cancel = None
 
     @contextlib.contextmanager
     def dataset_mutation(self):
@@ -620,7 +643,9 @@ class DiffusionTrainingService:
     def gpu_load_admission(self):
         """Held only until the load registers, because a start preempts an in-flight load from then on."""
         with self._lock:
-            if self._reserved or (self._proc is not None and self._proc.is_alive()):
+            if (self._reserved and self._queued_cancel is None) or (
+                self._proc is not None and self._proc.is_alive()
+            ):
                 raise TrainingActiveError(
                     "Diffusion training is running, so the GPU is in use. Stop the run before "
                     "loading a model."
@@ -807,6 +832,9 @@ class DiffusionTrainingService:
             self._lock,
             self._download_phase[1] if self._download_phase else contextlib.nullcontext(),
         ):
+            if self._queued_cancel is not None and job_id is None and not download_only and download_generation is None:
+                self._queued_cancel.set()
+                return True
             # Check under the signalling lock: never cancel a different run or its training.
             if job_id is not None and self._state.get("job_id") != job_id:
                 return False

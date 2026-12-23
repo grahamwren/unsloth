@@ -794,7 +794,9 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
     )
 
 
-async def schedule_training(kind, start, *, cleanup = None, check = None, keep_chat = None):
+async def schedule_training(
+    kind, start, *, cleanup = None, check = None, keep_chat = None, queued_check = None,
+):
     """Hold a short exclusive claim through teardown and spawn. Live training
     then uses Studio's existing placement and VRAM lending rules."""
     from core.inference.gpu_scheduler import Busy, scheduler
@@ -823,7 +825,9 @@ async def schedule_training(kind, start, *, cleanup = None, check = None, keep_c
                     raise Busy("GPU placement changed.")
             return start()
 
-    return await scheduler.run(kind, attempt, background = True, cleanup = cleanup)
+    return await scheduler.run(
+        kind, attempt, background = True, cleanup = cleanup, check = queued_check
+    )
 
 
 def acquire_for_request(

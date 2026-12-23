@@ -737,6 +737,13 @@ class _FakeService:
     def reserve(self):
         self.calls.append("reserve")
 
+    def queue_start(self):
+        import threading
+        return threading.Event()
+
+    def claim_start(self, cancel):
+        pass
+
     def unreserve(self):
         self.calls.append("unreserve")
 
