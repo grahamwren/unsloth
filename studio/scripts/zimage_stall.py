@@ -123,7 +123,7 @@ def native_stacks(pid):
             "detach",
         ]
     else:
-        return []
+        return {"capture": "unavailable", "stacks": []}
     try:
         proc = subprocess.Popen(
             command,
@@ -133,24 +133,28 @@ def native_stacks(pid):
             start_new_session=True,
         )
     except OSError:
-        return []
+        return {"capture": "unavailable", "stacks": []}
     with selectors.DefaultSelector() as selector, proc.stdout:
         selector.register(proc.stdout, selectors.EVENT_READ)
         raw = bytearray()
-        end = time.monotonic() + 2
+        end = time.monotonic() + 5
+        complete = False
         try:
             while len(raw) < 512 * 1024 and time.monotonic() < end:
                 if not selector.select(max(0, end - time.monotonic())):
                     break
                 block = os.read(proc.stdout.fileno(), 8192)
                 if not block:
+                    complete = True
                     break
                 raw.extend(block)
         finally:
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=2)
-    return parse_stacks(raw, sys.platform)
+    stacks = parse_stacks(raw, sys.platform)
+    capture = "complete" if complete else "truncated"
+    return {"capture": capture if stacks else "unavailable", "stacks": stacks}
 
 
 def parse_stacks(raw, platform):
@@ -178,7 +182,7 @@ def safe_native_stacks(pid):
     try:
         return native_stacks(pid)
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return {"capture": "unavailable", "stacks": []}
 
 
 def tiny(root):
@@ -416,7 +420,7 @@ def run(history, profile, mode="tiny", timeout=90, delay=10, cache=None):
             if not cache or not (Path(cache) / CACHE_REPO).is_dir():
                 raise ValueError("missing local cache")
             env.update(USER="probe", TORCHINDUCTOR_COMPILE_THREADS="1")
-            for key in ("LD_LIBRARY_PATH", "ROCM_PATH", "HIP_PATH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+            for key in ("LD_LIBRARY_PATH", "ROCM_PATH", "HIP_PATH", "HSA_OVERRIDE_GFX_VERSION", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
                 if key in os.environ:
                     env[key] = os.environ[key]
             env["HF_HUB_CACHE"] = str(Path(cache).resolve())
@@ -469,7 +473,7 @@ def run(history, profile, mode="tiny", timeout=90, delay=10, cache=None):
                     wait(0.4)
                     if instruction == b"sample\n" and proc.poll() is None:
                         result["native"].append(
-                            dict(tasks=linux_sample(proc.pid), stacks=safe_native_stacks(proc.pid))
+                            dict(tasks=linux_sample(proc.pid), **safe_native_stacks(proc.pid))
                         )
                         drain()
             else:
@@ -479,7 +483,11 @@ def run(history, profile, mode="tiny", timeout=90, delay=10, cache=None):
                     else "failed"
                 )
         finally:
-            kill_group(proc)
+            try:
+                kill_group(proc)
+                result["reaped"] = True
+            except subprocess.TimeoutExpired:
+                result["reaped"] = False
             drain()
             proc.stdout.close()
             proc.stdin.close()
@@ -505,6 +513,8 @@ def main():
             continue
         row = run(history, profile, args.mode, args.timeout, args.delay, args.cache)
         print(json.dumps(row), flush=True)
+        if not row["reaped"]:
+            return 1
         ok &= row["status"] == "ok"
     return int(not ok)
 

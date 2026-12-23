@@ -55,7 +55,24 @@ class ProbeTests(unittest.TestCase):
 
     def test_native_sampling_optional(self):
         with patch.object(probe, "native_stacks", side_effect=PermissionError):
-            self.assertEqual(probe.safe_native_stacks(1), [])
+            self.assertEqual(probe.safe_native_stacks(1), {"capture": "unavailable", "stacks": []})
+
+    def test_unreaped_worker_preserves_output_and_stops_matrix(self):
+        import subprocess
+        import io
+
+        def simulate_timeout(proc):
+            proc.wait(timeout=5)
+            raise subprocess.TimeoutExpired("worker", 2)
+
+        output = io.StringIO()
+        with patch.object(probe, "kill_group", simulate_timeout), patch.object(probe.sys, "argv", ["probe"]), patch("sys.stdout", output), patch.object(
+            probe, "HERE", probe.Path(os.devnull)
+        ):
+            self.assertEqual(probe.main(), 1)
+        row = json.loads(output.getvalue())
+        self.assertFalse(row["reaped"])
+        self.assertEqual(row["history"], "fresh")
 
 
 @unittest.skipUnless(os.environ.get("ZIMAGE_INTEGRATION") == "1", "needs Studio Python")

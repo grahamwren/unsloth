@@ -87,8 +87,9 @@ This supervisor enforces a separate process deadline.
 
 On timeout the parent requests a Python sample, requests a real backend unload
 on another thread, then requests a second sample. Each request gets 400 ms.
-The two native captures each get up to two seconds plus bounded process cleanup.
+The two native captures each get up to five seconds plus bounded process cleanup.
 Finally the parent kills the worker group and waits up to two seconds for exit.
+If the worker remains alive, the probe emits `reaped: false` and stops the matrix.
 A GIL stall can prevent Python samples or cancellation. Only `cancel_set=true`
 confirms the flag was observed. A blocked kernel task can delay OS cleanup.
 
