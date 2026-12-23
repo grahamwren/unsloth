@@ -303,3 +303,18 @@ def test_kept_standard_workers_use_their_own_physical_devices(framework, monkeyp
         assert "shared" in second["reason"] and "reason" not in first
         extra._worker_load_settings = None
         assert schedule.snapshot(None, [])["jobs"][1]["resource_ids"] == []
+
+
+def test_prompt_counting_is_waiting_before_stream_reservation(framework, monkeypatch):
+    llama = server(12345)
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama])
+    chat = active_generations.ActiveGeneration(threading.Event())
+    chat.counting_prompt(llama)
+    with chat:
+        pending, = schedule.snapshot(None, [])["jobs"]
+        assert pending["state"] == "waiting" and pending["running_s"] is None
+        assert pending["resource_ids"] == ["gpu:3"]
+        assert "prompt" in pending["reason"]
+        chat.attach_reservation(SimpleNamespace(admitted_at = 1), llama)
+        running, = schedule.snapshot(None, [])["jobs"]
+        assert running["id"] == pending["id"] and running["state"] == "running"

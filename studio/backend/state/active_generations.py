@@ -20,6 +20,9 @@ _LOCK = threading.Lock()
 _FENCED: set[str] = set()
 
 
+_COUNTING_PROMPT = object()
+
+
 class ActiveGeneration:
     """uses a unique handle so overlapping registrations cannot clobber each other."""
 
@@ -115,6 +118,11 @@ class ActiveGeneration:
                 self.cancel_event.set()
         return self
 
+    def counting_prompt(self, llama):
+        """Register for cancellation before admission without claiming a busy slot."""
+        self.reservation = _COUNTING_PROMPT
+        self.llama = llama
+
     def attach_reservation(self, reservation, llama):
         """Streaming chat registers for cancellation before counting the prompt."""
         with _LOCK:
@@ -189,7 +197,7 @@ def schedule(account_id, residents = None, standard = None):
     holders, waiting = {}, []
     for key, kind, submitted, resources, reservation, llama, load in rows:
         # Reading the timestamp must never consume a grant from the serving loop.
-        start = getattr(reservation, "admitted_at", submitted)
+        start = None if reservation is _COUNTING_PROMPT else getattr(reservation, "admitted_at", submitted)
         if start is not None:
             start = max(start, submitted)
         if llama is not None:
@@ -201,6 +209,8 @@ def schedule(account_id, residents = None, standard = None):
         jobs.append(row)
         if account_id is not None:
             continue
+        if reservation is _COUNTING_PROMPT:
+            row["reason"] = "Counting prompt tokens before model admission."
         if worker:
             row.update(model_id = model["id"], model_label = model["name"])
         if hasattr(reservation, "schedule_status"):

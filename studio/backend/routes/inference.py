@@ -41564,6 +41564,7 @@ async def produce_openai_chat_completions(
                 raise _reject_unsupported_n("streaming GGUF chat completions")
             _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
             _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
+            _tracker._active.counting_prompt(llama_backend)
             await _tracker.admit(monitor_id = monitor_id)
             try:
                 reservation, admission_config = await _reserve_counted_gguf_chat(
