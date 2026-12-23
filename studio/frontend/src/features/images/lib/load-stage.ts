@@ -79,6 +79,8 @@ export async function waitForImageCleanup(
       await pause();
       continue;
     }
+    if (progress.phase === "error")
+      throw new Error(progress.error || "Image load cleanup failed.");
     if (progress.phase !== "cancelling") return;
     update(progress);
     await pause();

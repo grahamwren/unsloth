@@ -320,7 +320,13 @@ def test_background_cancel_holds_slot_and_history_through_worker_and_cleanup(bac
     monkeypatch.setattr(diffusion, "_diffusion_backend", backend)
     monkeypatch.setattr(job_history._Attempt, "finish", lambda self, error = None: finished.append(error))
 
+    snapshots = []
+
+    def snapshot(worker, phase, since, reason):
+        snapshots.append((worker, phase, reason, backend._cancel_event.is_set()))
+
     def blocked(**kwargs):
+        backend._loading.stages.transition("reading_weights")
         with backend._lock:
             entered.set()
             assert release.wait(10)
@@ -331,12 +337,13 @@ def test_background_cancel_holds_slot_and_history_through_worker_and_cleanup(bac
         cleanup.set()
         assert cleaned.wait(10)
 
-    monkeypatch.setattr(backend, "_run_load", blocked)
+    monkeypatch.setattr(backend, "_run_load_inner", blocked)
     monkeypatch.setattr(backend, "_unload_locked", teardown)
     with job_history.track("image-load", "org/model"):
         backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
     assert entered.wait(5)
     try:
+        monkeypatch.setattr(backend._loading.stages.watchdog, "_snapshot", snapshot)
         owner = current_account_id()
         row = schedule._image_load_job(owner)
         assert row["kind"] == "image-load" and row["state"] == "running"
@@ -345,6 +352,8 @@ def test_background_cancel_holds_slot_and_history_through_worker_and_cleanup(bac
             backend.request_unload(expected_account = BOB)
         assert backend.request_unload(expected_account = owner)["outcome"] == "cancelling"
         assert backend.request_unload(expected_account = owner)["outcome"] == "cancelling"
+        assert snapshots == [(backend._loading.worker, "reading_weights", "before_cancel", False)]
+        assert backend.load_progress()["load_stage"] == "reading_weights"
         assert backend._unload_waiters == 1 and backend.loading_repo_ids()
         assert backend.load_progress()["phase"] == "cancelling"
         assert schedule._image_load_job(None)["id"] == row["id"]

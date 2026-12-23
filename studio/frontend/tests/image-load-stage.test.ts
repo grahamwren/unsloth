@@ -86,3 +86,14 @@ test("a lost status response does not finish cleanup, and session changes end po
     { name: "AbortError" },
   );
 });
+
+test("failed cleanup never reports a successful unload", async () => {
+  await assert.rejects(
+    waitForImageCleanup(
+      async () => ({ ...cached, phase: "error", error: "Cleanup failed" }),
+      () => {},
+      async () => assert.fail("cleanup failure is terminal"),
+    ),
+    /Cleanup failed/,
+  );
+});
