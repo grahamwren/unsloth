@@ -1144,6 +1144,7 @@ def _install_completions_stream_mock(monkeypatch, events):
         lambda: SimpleNamespace(
             is_loaded = True,
             context_length = 4096,
+            _gpu_offload_active = False,
             base_url = "http://llama.test",
             model_identifier = "org/M-GGUF",
         ),
@@ -1187,12 +1188,14 @@ def test_completions_proxy_stream_is_visible_to_the_swap_gate(monkeypatch):
         await iterator.__anext__()
         seen["count"] = active_generations.count()
         seen["snapshot"] = active_generations.snapshot()
+        seen["schedule"] = active_generations.schedule(None)
         async for _ in iterator:
             pass
 
     asyncio.run(run())
 
     assert seen["count"] == 1
+    assert seen["schedule"][0]["resource_ids"] == ["cpu"]
     assert seen["snapshot"][0]["model"] == "org/M-GGUF"
     assert active_generations.count() == 0
 
@@ -1239,6 +1242,7 @@ def test_completions_proxy_non_stream_is_visible_to_the_swap_gate(monkeypatch):
     def handler(request):
         seen["count"] = active_generations.count()
         seen["snapshot"] = active_generations.snapshot()
+        seen["schedule"] = active_generations.schedule(None)
         seen["cancelled"] = active_generations.cancel_all()
         return httpx.Response(200, json = {"id": "cmpl-x", "choices": [{"text": "33"}]})
 
@@ -1254,6 +1258,7 @@ def test_completions_proxy_non_stream_is_visible_to_the_swap_gate(monkeypatch):
         lambda: SimpleNamespace(
             is_loaded = True,
             context_length = 4096,
+            _gpu_offload_active = False,
             base_url = "http://llama.test",
             model_identifier = "org/M-GGUF",
         ),
@@ -1272,6 +1277,7 @@ def test_completions_proxy_non_stream_is_visible_to_the_swap_gate(monkeypatch):
 
     assert exc.value.status_code == 499
     assert seen["count"] == 1
+    assert seen["schedule"][0]["resource_ids"] == ["cpu"]
     assert seen["snapshot"][0]["model"] == "org/M-GGUF"
     assert seen["cancelled"] == 1
     assert active_generations.count() == 0

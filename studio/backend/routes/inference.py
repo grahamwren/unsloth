@@ -5951,7 +5951,7 @@ class _TrackedCancel:
     async def __aexit__(self, *exc):
         return self.__exit__(*exc)
 
-    async def admit(self, reservation = None, *, monitor_id = None):
+    async def admit(self, reservation = None, *, monitor_id = None, standard = None, llama = None):
         """Release an already granted or queued llama slot on every entry failure."""
         from core.inference.gpu_scheduler import scheduler
         from core.inference.gpu_arbiter import CHAT, holds
@@ -5968,6 +5968,12 @@ class _TrackedCancel:
             if self._active is not None and isinstance(reservation, LlamaAdmissionReservation):
                 self._active.reservation = reservation
                 self._active.llama = get_llama_cpp_backend()
+            elif self._active is not None and standard is not None:
+                from core.inference.schedule import standard_load_key
+
+                self._active.standard_load = standard_load_key(standard)
+            elif self._active is not None and llama is not None:
+                self._active.llama = llama
             return self.__enter__()
         except BaseException as exc:
             if reservation is not None:
@@ -6461,7 +6467,7 @@ class _LlamaUpstream:
 async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id, model, kind):
     upstream = _LlamaUpstream(llama_backend, path, cancel_event = threading.Event(), request = request)
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
-    await tracker.admit(monitor_id = monitor_id)
+    await tracker.admit(llama = llama_backend, monitor_id = monitor_id)
     # Must stay the last statement before the try that decrements it.
     _direct_llama_request_started()
     try:
@@ -26949,7 +26955,7 @@ async def generate_stream(
         # Registered inside the generator, under its unregistering finally, so an unstarted body leaks nothing.
         _tracker = _TrackedCancel(cancel_event, model = backend.active_model_name)
         try:
-            await _tracker.admit()
+            await _tracker.admit(standard = backend)
         except BaseException as exc:
             await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             if not isinstance(exc, HTTPException):
@@ -39593,7 +39599,7 @@ async def produce_openai_chat_completions(
             if payload.stream:
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                await _tracker.admit(monitor_id = monitor_id)
+                await _tracker.admit(standard = backend, monitor_id = monitor_id)
 
                 async def audio_input_stream():
                     disconnect_watcher = asyncio.create_task(
@@ -39766,7 +39772,7 @@ async def produce_openai_chat_completions(
                 # Register even non-streaming: an unregistered request lets a swap cancel it instead of 409.
                 _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
                 _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-                await _tracker.admit(monitor_id = monitor_id)
+                await _tracker.admit(standard = backend, monitor_id = monitor_id)
                 try:
                     _speech_reply = {}
 
@@ -42879,7 +42885,7 @@ async def produce_openai_chat_completions(
         _sf_tool_sentinel = object()
         _sf_cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _sf_tracker = _TrackedCancel.for_payload(cancel_event, payload, *_sf_cancel_keys)
-        await _sf_tracker.admit(monitor_id = monitor_id)
+        await _sf_tracker.admit(standard = backend, monitor_id = monitor_id)
 
         async def sf_tool_stream():
             gen = None
@@ -43733,7 +43739,7 @@ async def produce_openai_chat_completions(
     if payload.stream:
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        await _tracker.admit(monitor_id = monitor_id)
+        await _tracker.admit(standard = backend, monitor_id = monitor_id)
 
         async def stream_chunks():
             gen = None
@@ -43994,7 +44000,7 @@ async def produce_openai_chat_completions(
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
-        await _tracker.admit(monitor_id = monitor_id)
+        await _tracker.admit(standard = backend, monitor_id = monitor_id)
         try:
             _n = payload.n or 1
             _choices = []
@@ -46515,7 +46521,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
     cancel_event = threading.Event()
     # Resolving waits behind a running generation, so the request is cancellable from here on.
     tracker = _TrackedCancel(cancel_event, completion_id, model = model_name, kind = "completions")
-    await tracker.admit()
+    await tracker.admit(standard = backend)
     watcher = asyncio.create_task(_await_disconnect_then_cancel(request, cancel_event))
     try:
         # Every prompt first (an invalid one is a 400), tracked until a cancel ends the thread.
@@ -46971,7 +46977,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             # Entered inside the body generator so an unstarted body leaves nothing behind.
             _tracker = _TrackedCancel(disconnect_event, model = monitor_model, kind = "completions")
             try:
-                await _tracker.admit()
+                await _tracker.admit(llama = llama_backend)
             except HTTPException as exc:
                 mark_response_failed(getattr(request, "scope", None))
                 api_monitor.fail(monitor_id, str(exc))

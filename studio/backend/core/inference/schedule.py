@@ -289,27 +289,74 @@ def _publish(resources, resident, footprint, *, estimated = False):
             resources[key].setdefault("residents", []).append(entry)
 
 
-def _chat_residents(resources):
+def standard_load_key(backend):
+    """A worker can retune in place, and a slot can replace its worker."""
+    return id(backend), id(getattr(backend, "_proc", None)), getattr(backend, "load_generation", 0)
+
+
+def _standard_residents(resources, devices, servers, owner):
+    from core.inference import model_slots, orchestrator
+
+    primary = model_slots.in_slot(None, orchestrator.peek_inference_backend)
+    backends = [primary, *(slot.orchestrator for slot in model_slots.resident())]
+    loaded = [backend for backend in backends if getattr(backend, "active_model_name", None)]
+    # CHAT is a union across slots. It cannot place one worker among several.
+    if len(loaded) != 1 or any(
+        getattr(server, "_gpu_offload_active", None) is not False
+        for server in servers
+    ):
+        devices = None
+    result = {}
+    for backend in loaded:
+        try:
+            key = standard_load_key(backend)
+            process = backend._proc
+            if process is None or not process.is_alive():
+                continue
+            name = backend.active_model_name
+            info = backend.models[name]
+            settings = getattr(backend, "_worker_load_settings", None)
+            config = settings[1] if settings and settings[0] is process else {}
+            mlx = info.get("is_mlx") or config.get("device_backend") == "mlx"
+            if info.get("audio_cpu") or config.get("device_backend") == "cpu":
+                ids = ["cpu"]
+            elif mlx:
+                ids = ["gpu:apple"]
+            else:
+                physical = config.get("resolved_gpu_ids") or devices
+                ids = [f"gpu:{i}" for i in sorted(physical or ())]
+            if key != standard_load_key(backend) or backend.active_model_name != name:
+                continue
+            engine = "MLX" if mlx else "Transformers"
+            resident = _resident((engine, key[2]), process, name, f"{engine} model")
+            result[key] = ids, resident
+            if owner:
+                _publish(resources, resident, dict.fromkeys(ids))
+        except Exception as exc:
+            logger.debug("Standard chat residency unavailable: %s", exc)
+    return result
+
+
+def _chat_residents(servers):
     from core.inference.llama_admission import peek_llama_admission_snapshot
-    from core.inference.llama_cpp import _serving_backends_snapshot
 
     result = {}
-    for llama in _serving_backends_snapshot():
+    for llama in servers:
         try:
             process = llama._process
             if not llama.is_loaded or process.poll() is not None:
                 continue
             resident = _resident("gguf", process, llama.hf_repo, "GGUF model")
+            resident["slots"] = llama.effective_parallel_slots
             admission = peek_llama_admission_snapshot(llama.base_url)
-            resident.update(slots = llama.effective_parallel_slots, busy_slots = admission.active if admission else 0)
+            resident["busy_slots"] = admission.active if admission else 0
             footprint = _llama_footprint(llama)
             if list(footprint) in (["cpu"], ["gpu:apple"]):
                 mib = llama.resident_memory_mib()
                 if mib:
                     footprint = dict.fromkeys(footprint, mib / 1024)
             if llama._process is process and llama.is_loaded:
-                result[id(llama)] = process, resident
-                _publish(resources, resident, footprint)
+                result[id(llama)] = process, resident, footprint
         except Exception as exc:
             logger.debug("Chat residency unavailable: %s", exc)
     return result
@@ -410,6 +457,7 @@ def _parallel_reasons(jobs):
 
 def snapshot(account, image_queue):
     from core.inference.gpu_arbiter import residents
+    from core.inference.llama_cpp import _serving_backends_snapshot
     from core.inference.gpu_scheduler import scheduler
     from core.training.account_jobs import training_schedule
     from routes import video
@@ -424,7 +472,13 @@ def snapshot(account, image_queue):
     for row in jobs:
         if row.get("gpu_scope") == "any":
             row["resource_ids"] = [r["id"] for r in resources if r.get("kind") == "gpu"]
-    chats = active_generations.schedule(account, _chat_residents(by_id) if owner else None)
+    placement = residents()
+    servers = _serving_backends_snapshot()
+    standard = _standard_residents(by_id, placement.get("chat"), servers, owner)
+    gguf = _chat_residents(servers) if owner else {}
+    chats = active_generations.schedule(account, gguf, standard)
+    for _, resident, footprint in gguf.values():
+        _publish(by_id, resident, footprint)
     jobs.extend(chats)
     direct = _direct_jobs(account)
     if owner:
@@ -439,7 +493,6 @@ def snapshot(account, image_queue):
         elif clip["resource_ids"] == ["cpu"]:
             clip["reason"] = "Encoding video on the CPU."
     media = direct + clips + [dict(row) for row in image_queue]
-    placement = residents()
     with _lock:
         preparing = {row["id"] for row in image_queue if row["id"] not in _rendering}
     for kind in ("video", "diffusion"):

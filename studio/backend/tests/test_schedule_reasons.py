@@ -222,3 +222,84 @@ def test_gpu_wide_leases_and_waiting_video_are_selectable_by_resource(framework,
         assert training["gpu_scope"] == load["gpu_scope"] == "any"
         assert not export["resource_ids"] and "gpu_scope" not in export
         assert clip["resource_ids"] == ["gpu:5"] and "model_id" not in clip
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mlx", [True, False])
+async def test_standard_chat_tracks_worker_load_and_hides_private_metadata(framework, monkeypatch, mlx):
+    from core.inference import orchestrator
+    from routes.inference import _TrackedCancel
+
+    framework.append({"id": "gpu:apple", "kind": "gpu", "name": "Apple"})
+    process = SimpleNamespace(is_alive = lambda: True)
+    name = "/private/secret/model"
+    backend = SimpleNamespace(
+        _proc = process, load_generation = 1, active_model_name = name,
+        models = {name: {"is_mlx": mlx}}, _worker_load_settings = (process, {"hf_token": "secret"}),
+    )
+    monkeypatch.setattr(orchestrator, "_inference_backend", backend)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"chat": {3}})
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [])
+    tracker = _TrackedCancel(threading.Event(), model = "alias/private")
+    await tracker.admit(standard = backend)
+    try:
+        full = schedule.snapshot(None, [])
+        row, = full["jobs"]
+        assert row["resource_ids"] == (["gpu:apple"] if mlx else ["gpu:3"])
+        resident, = full["resources"][int(mlx)]["residents"]
+        assert resident["id"] == row["model_id"]
+        assert resident["name"] == ("MLX model" if mlx else "Transformers model")
+        assert "secret" not in repr(full) and "alias" not in repr(full)
+        private = schedule.snapshot(tracker._active.account_id, [])
+        assert private["jobs"][0]["resource_ids"] == row["resource_ids"]
+        assert "model_id" not in repr(private) and "residents" not in repr(private)
+        backend.load_generation += 1
+        replaced = schedule.snapshot(None, [])
+        assert "model_id" not in replaced["jobs"][0]
+        assert replaced["resources"][int(mlx)]["residents"][0]["id"] != resident["id"]
+        process.is_alive = lambda: False
+        assert "residents" not in repr(schedule.snapshot(None, []))
+    finally:
+        tracker.__exit__(None, None, None)
+
+
+def test_unadmitted_completion_hides_only_its_servers_busy_count(framework, monkeypatch):
+    llama, idle = server(12345), server(23456)
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama, idle])
+    with active_generations.ActiveGeneration(threading.Event(), kind = "completions") as chat:
+        chat.attach_reservation(None, llama)
+        full = schedule.snapshot(None, [])
+        active, other = full["resources"][0]["residents"]
+        assert full["jobs"][0]["model_id"] == active["id"]
+        assert "busy_slots" not in active and other["busy_slots"] == 0
+    assert schedule.snapshot(None, [])["resources"][0]["residents"][0]["busy_slots"] == 0
+
+
+def test_kept_standard_workers_use_their_own_physical_devices(framework, monkeypatch):
+    from core.inference import model_slots, orchestrator
+
+    def worker(gpu):
+        proc = SimpleNamespace(is_alive = lambda: True)
+        return SimpleNamespace(
+            _proc = proc, load_generation = 1, active_model_name = "org/chat",
+            models = {"org/chat": {}}, _worker_load_settings = (proc, {"resolved_gpu_ids": [gpu]}),
+        )
+
+    primary, extra = worker(7), worker(3)
+    framework.append({"id": "gpu:7", "kind": "gpu", "name": "Second GPU"})
+    monkeypatch.setattr(orchestrator, "_inference_backend", primary)
+    monkeypatch.setattr(model_slots, "resident", lambda: [SimpleNamespace(orchestrator = extra)])
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"chat": {3, 7}})
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [])
+    with ExitStack() as stack:
+        for backend in (primary, extra, extra):
+            chat = active_generations.ActiveGeneration(threading.Event(), model = "alias")
+            chat.standard_load = schedule.standard_load_key(backend)
+            stack.enter_context(chat)
+        full = schedule.snapshot(None, [])
+        first, second, third = full["jobs"]
+        assert first["resource_ids"] == ["gpu:7"] and second["resource_ids"] == ["gpu:3"]
+        assert first["model_id"] != second["model_id"] == third["model_id"]
+        assert "shared" in second["reason"] and "reason" not in first
+        extra._worker_load_settings = None
+        assert schedule.snapshot(None, [])["jobs"][1]["resource_ids"] == []

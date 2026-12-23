@@ -36,6 +36,7 @@ class ActiveGeneration:
         "resource_ids",
         "reservation",
         "llama",
+        "standard_load",
     )
 
     def __init__(
@@ -55,6 +56,7 @@ class ActiveGeneration:
         self.resource_ids = resource_ids
         self.reservation = None
         self.llama = None
+        self.standard_load = None
         self.thread_id = thread_id or None
         self.run_id = run_id or None
         self.cancel_event = cancel_event
@@ -81,10 +83,14 @@ class ActiveGeneration:
                     if self.kind:
                         entry["kind"] = self.kind
                     # Supervisor refreshes carry no placement or admission information.
-                    if self.resource_ids or self.reservation is not None:
+                    if (
+                        self.resource_ids or self.llama is not None
+                        or self.standard_load is not None or self.reservation is not None
+                    ):
                         entry["resource_ids"] = self.resource_ids
                         entry["reservation"] = self.reservation
                         entry["llama"] = self.llama
+                        entry["standard_load"] = self.standard_load
                     self._handle = entry["handle"]
                     self._borrowed = True
                     return self
@@ -94,6 +100,7 @@ class ActiveGeneration:
                 "resource_ids": self.resource_ids,
                 "reservation": self.reservation,
                 "llama": self.llama,
+                "standard_load": self.standard_load,
                 "submitted": time.monotonic(),
                 "thread_id": self.thread_id,
                 "run_id": self.run_id,
@@ -162,17 +169,17 @@ def end_messages(key):
         _MESSAGES.pop(key, None)
 
 
-def schedule(account_id, residents = None):
+def schedule(account_id, residents = None, standard = None):
     from core.inference.schedule import job, llama_resources
 
     with _LOCK:
         messages = {
-            (account, event): (key, "messages", submitted, (), reservation, llama)
+            (account, event): (key, "messages", submitted, (), reservation, llama, None)
             for key, (account, event, submitted, reservation, llama) in _MESSAGES.items()
             if account_id is None or account == account_id
         }
         rows = [
-            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"])
+            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"], e["standard_load"])
             for e in _matching(account_id, (), include_external = False)
             if (e["account_id"], e["event"]) not in messages
         ]
@@ -180,17 +187,22 @@ def schedule(account_id, residents = None):
     now = time.monotonic()
     jobs = []
     holders, waiting = {}, []
-    for key, kind, submitted, resources, reservation, llama in rows:
+    for key, kind, submitted, resources, reservation, llama, load in rows:
         # Reading the timestamp must never consume a grant from the serving loop.
         start = getattr(reservation, "admitted_at", submitted)
         if start is not None:
             start = max(start, submitted)
         if llama is not None:
             resources = llama_resources(llama)
+        worker = standard.get(load) if standard and load else None
+        if worker:
+            resources, model = worker
         row = job("generation", key, kind, now, submitted, start, resources)
         jobs.append(row)
         if account_id is not None:
             continue
+        if worker:
+            row.update(model_id = model["id"], model_label = model["name"])
         if hasattr(reservation, "schedule_status"):
             reason, held, blocked = reservation.schedule_status()
             if reason:
@@ -208,6 +220,9 @@ def schedule(account_id, residents = None):
         if residents is not None and llama is not None:
             resident = residents.get(id(llama))
             if resident is not None and resident[0] is getattr(llama, "_process", None):
+                # Raw completions bypass admission. Its count would understate this server's work.
+                if reservation is None:
+                    resident[1].pop("busy_slots", None)
                 row.update(model_id = resident[1]["id"], model_label = resident[1]["name"])
     for row, queue in waiting:
         if queue in holders:
