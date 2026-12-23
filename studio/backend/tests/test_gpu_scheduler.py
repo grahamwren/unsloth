@@ -599,3 +599,60 @@ async def test_repeated_cancellation_cannot_drop_cleanup():
     unblock.set()
     await busy
     await until(cleaned.is_set)
+
+
+@pytest.mark.anyio
+async def test_engine_switch_retries_after_render_outside_router_lock(arbiter, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import diffusion_engine_router as router
+    from routes.inference import _run_image_transition
+
+    arbiter.acquire_for(arbiter.DIFFUSION)
+    attempted, unloaded = threading.Event(), threading.Event()
+    engine = SimpleNamespace(unload = unloaded.set)
+    monkeypatch.setattr(router, "_active_engine_name", router.ENGINE_DIFFUSERS)
+    monkeypatch.setattr(router, "_fallback_reason", None)
+    monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: engine)
+
+    def switch():
+        attempted.set()
+        return router._activate(router.ENGINE_SD_CPP, None)
+
+    with arbiter.generation(arbiter.DIFFUSION):
+        task = asyncio.create_task(_run_image_transition(switch))
+        await until(attempted.is_set)
+        await asyncio.sleep(0.1)
+        assert not task.done() and not unloaded.is_set()
+        assert router._transition_lock.acquire(False)
+        router._transition_lock.release()
+    assert await asyncio.wait_for(task, 2) is engine
+    assert unloaded.is_set()
+
+
+@pytest.mark.anyio
+async def test_chat_cannot_take_video_between_accepted_clips(arbiter, monkeypatch):
+    from routes import video
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    arbiter.acquire_for(arbiter.VIDEO)
+    clips = [object(), object()]
+    monkeypatch.setattr(video, "_VIDEO_QUEUE", clips)
+
+    async def load():
+        return await arbiter.schedule_load(arbiter.CHAT, lambda: arbiter.acquire_for(arbiter.CHAT), {})
+
+    async with inference_lifecycle_gate():
+        with pytest.raises(HTTPException) as refused:
+            await asyncio.wait_for(load(), 1)
+    assert refused.value.status_code == 409
+    assert arbiter.holds(arbiter.VIDEO)
+    task = asyncio.create_task(load())
+    for _ in range(2):
+        await asyncio.sleep(0.1)
+        assert not task.done()
+        with arbiter.generation(arbiter.VIDEO):
+            clips.pop()
+            await asyncio.sleep(0.1)
+            assert arbiter.holds(arbiter.VIDEO)
+    await asyncio.wait_for(task, 2)
+    assert arbiter.holds(arbiter.CHAT)

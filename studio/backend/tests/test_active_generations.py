@@ -1780,9 +1780,9 @@ def test_anthropic_passthrough_registers_nothing_until_its_body_starts():
     assert not inf_mod._CANCEL_REGISTRY
 
     src = inspect.getsource(inf_mod._anthropic_passthrough_stream)
-    assert src.index("async def _stream()") < src.index("_tracker.__enter__()")
+    assert src.index("async def _stream()") < src.index("await _tracker.admit()")
     # message_start is sent inside the teardown try, whose finally releases the tracker.
-    assert src.index("_tracker.__enter__()") < src.index("_release_admission(tracker = _tracker)")
+    assert src.index("await _tracker.admit()") < src.index("_release_admission(tracker = _tracker)")
 
 
 def test_audio_generation_is_visible_to_the_swap_gate(monkeypatch):
@@ -2964,3 +2964,52 @@ def test_deleting_an_external_tool_chat_still_stops_it():
     stopped, _ = _run_external_tool_chat(during)
 
     assert stopped == 1
+
+
+@pytest.mark.parametrize("route", ["responses", "completions", "messages", "chat"])
+def test_gpu_handoff_returns_slots_before_any_decode(monkeypatch, route):
+    _route_gate()
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core.inference import gpu_arbiter as arb
+    from core.inference.llama_admission import LlamaAdmissionQueue
+    from models.inference import ChatCompletionRequest, ChatMessage, ResponsesRequest
+    from routes import inference
+
+    queue = LlamaAdmissionQueue("draining")
+    monkeypatch.setattr(inference, "get_llama_admission_queue", lambda key: queue)
+    monkeypatch.setattr(arb, "holds", lambda name: name == arb.CHAT)
+    model = "org/M-GGUF"
+    messages = [ChatMessage(role = "user", content = "hi")]
+
+    async def run():
+        if route == "responses":
+            _install_responses_stream_mock(monkeypatch, [])
+            payload = ResponsesRequest(input = "hi", stream = True, model = model)
+            response = await inference._responses_stream(payload, messages, _NeverDisconnectedRequest())
+        elif route == "completions":
+            _install_completions_stream_mock(monkeypatch, [])
+            request = _CompletionsRequest({"prompt": "hi", "stream": True, "model": model, "max_tokens": 8})
+            response = await inference.openai_completions(request, "tester")
+        elif route == "messages":
+            response = await inference._anthropic_plain_stream(
+                *_anthropic_stream_args(["33"]), "msg_1", model
+            )
+        else:
+            _standard_chat_stubs(monkeypatch, SimpleNamespace(
+                active_model_name = "org/M",
+                models = {"org/M": {"chat_template_info": {"template": "chatml"}}},
+            ))
+            payload = ChatCompletionRequest(model = "org/M", messages = messages)
+            with pytest.raises(HTTPException) as exc:
+                await inference.openai_chat_completions(payload, _ChatRequest(), current_subject = "tester")
+            assert exc.value.status_code == 409
+            return
+        body = "".join([str(chunk) async for chunk in response.body_iterator])
+        assert "error" in body or "failed" in body
+
+    with arb.drain([arb.CHAT]):
+        asyncio.run(run())
+    assert active_generations.count() == 0
+    assert queue.snapshot().active == 0

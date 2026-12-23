@@ -731,6 +731,26 @@ def _check_loading(owner):
         return
     if loading:
         raise Busy("GPU model is loading.")
+    if owner == VIDEO:
+        check_video_work()
+
+
+def check_video_work():
+    from core.inference.gpu_scheduler import Busy
+    import sys
+    from core.inference.llama_keepwarm import inference_lifecycle_busy
+
+    # Keep the model through the gap between accepted clips. The next
+    # clip needs the lifecycle gate, so never park its holder here.
+    routes = sys.modules.get("routes.video")
+    if routes and routes.queued_video_count():
+        if inference_lifecycle_busy():
+            from fastapi import HTTPException
+            raise HTTPException(409, "Video work pending.", headers = {"Retry-After": "2"})
+        raise Busy("Video work pending.")
+    video = sys.modules.get("core.inference.video")
+    if video and video.generation_in_flight():
+        raise Busy("Video generation in progress.")
 
 
 @contextmanager

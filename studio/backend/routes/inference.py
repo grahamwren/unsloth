@@ -58371,9 +58371,27 @@ def _unload_native_video_sharing_the_sd_cpp_tree(policy: str = "off", evicted = 
             raise gpu_arbiter.refusal_for(slots, "video")
         logger.info("Unloading the native video model: the Images load replaces its sd.cpp build")
         with gpu_arbiter.drain([gpu_arbiter.VIDEO]):
+            gpu_arbiter.check_video_work()
             video.unload()
             gpu_arbiter.release(gpu_arbiter.VIDEO)
             gpu_arbiter.note_evictions(slots, evicted)
+
+
+async def _run_image_transition(fn, *args):
+    """Retry a busy switch only after releasing the preflight and engine locks."""
+    from core.inference import gpu_arbiter
+    from core.inference.chat_swap_kv import raise_if_load_cancelled
+    from core.inference.gpu_scheduler import Busy
+
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except Busy:
+        return await gpu_arbiter.schedule_load(
+            gpu_arbiter.DIFFUSION,
+            functools.partial(fn, *args),
+            {},
+            check = lambda: raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED),
+        )
 
 
 def _activate_checked(check, activate):
@@ -59340,7 +59358,7 @@ async def load_diffusion_model_gated(
         preflight = preparing_load_token()
         if off_torch is not None and pending_name == ENGINE_SD_CPP:
             # Checked under the preflight lock, so a cancelled load never unloads the video model.
-            await asyncio.to_thread(
+            await _run_image_transition(
                 run_unless_load_cancelled,
                 _DIFFUSION_LOAD_CANCELLED,
                 _unload_native_video_sharing_the_sd_cpp_tree,
@@ -59350,7 +59368,7 @@ async def load_diffusion_model_gated(
         raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED)
         # Pick the engine for this host (diffusers on GPU, native sd.cpp otherwise), installing sd-cli if needed, BEFORE evicting chat.
         # Under Always the switch re-checks under the router's transition lock: another load may have landed meanwhile.
-        engine = await asyncio.to_thread(
+        engine = await _run_image_transition(
             _activate_unless_cancelled,
             preflight,
             functools.partial(refuse_replacing_media, DIFFUSION, multi_model_mode, media_names)

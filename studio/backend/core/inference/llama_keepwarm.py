@@ -536,6 +536,10 @@ def cancel_preview_serializer_wait(scope) -> None:
     scope[_UNTRACKED_SCOPE_KEY] = True
 
 
+def inference_lifecycle_busy() -> bool:
+    return _lifecycle_lock.locked()
+
+
 def inference_lifecycle_gate():
     """Process-wide gate held by model swaps: inference on any loop cannot start mid-load."""
     return _unload_gate()
