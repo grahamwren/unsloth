@@ -680,9 +680,11 @@ _scheduled = ContextVar("scheduled_gpu_handoff", default = False)
 @contextmanager
 def generation(owner: str):
     """Share the resident across batches. CPU-only backends have no GPU claim."""
+    from core.inference.gpu_scheduler import scheduler
+
     with _activity_lock:
         tracked = holds(owner)
-        if tracked and owner in _draining:
+        if tracked and (owner in _draining or (owner == CHAT and scheduler.chat_should_yield())):
             from fastapi import HTTPException
             raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
         if tracked:
@@ -705,7 +707,7 @@ def drain(owners):
     owners = set(owners)
     with _activity_lock:
         if owners.intersection(_running) or owners.intersection(_draining):
-            raise Busy("GPU work is still running.")
+            raise Busy("GPU work is still running.", chat = CHAT in owners and CHAT in _running)
         _draining.update(owners)
     try:
         yield
@@ -731,16 +733,26 @@ def _check_loading(owner):
         raise Busy("GPU model is loading.")
 
 
-def evict_idle(owner):
-    """Called under _lock after the existing account and placement checks."""
+@contextmanager
+def reserve_victims(owners):
+    """Fence every chosen victim before the first irreversible unload."""
     from core.inference.gpu_residency import image_swap_owns_chat_load_gate
+
+    targets = set(owners)
+    if image_swap_owns_chat_load_gate.get():
+        targets.discard(CHAT)
+    with drain(targets):
+        if _scheduled.get():
+            for name in targets:
+                _check_loading(name)
+        yield
+
+
+def evict_idle(owner, *, reserved = False):
+    """Called under _lock after the existing account and placement checks."""
     from core.inference.gpu_scheduler import Busy
 
-    # Explicit chat tool swaps suspend their own chat under the lifecycle gates.
-    swap = owner == CHAT and image_swap_owns_chat_load_gate.get()
-    with nullcontext() if swap else drain([owner]):
-        if _scheduled.get():
-            _check_loading(owner)
+    with nullcontext() if reserved else reserve_victims([owner]):
         try:
             _EVICTORS[owner]()
         except GpuOwnerBusyError as exc:
@@ -782,7 +794,7 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
     )
 
 
-async def schedule_training(kind, start, *, cleanup = None, check = None):
+async def schedule_training(kind, start, *, cleanup = None, check = None, keep_chat = None):
     """Hold a short exclusive claim through teardown and spawn. Live training
     then uses Studio's existing placement and VRAM lending rules."""
     from core.inference.gpu_scheduler import Busy, scheduler
@@ -792,16 +804,23 @@ async def schedule_training(kind, start, *, cleanup = None, check = None):
         require_live_account()
         if check:
             check()
-        with drain(_EVICTORS):
-            # Synchronize with a registration already inside acquire_for.
-            # Never retain the arbiter lock across teardown, joins or spawn.
+        from core.export import get_export_backend
+        if get_export_backend().is_export_active():
+            raise Busy("Export in progress.")
+        # Probe before fencing. A long download must not repeatedly refuse
+        # unrelated generations on every queue retry.
+        with _lock:
+            held = residents()
+            epoch = _owner_epoch
+        for owner in held:
+            _check_loading(owner)
+        targets = set(_EVICTORS)
+        if CHAT in held and keep_chat and keep_chat():
+            targets.remove(CHAT)
+        with drain(targets):
             with _lock:
-                held = residents()
-            for owner in held:
-                _check_loading(owner)
-            from core.export import get_export_backend
-            if get_export_backend().is_export_active():
-                raise Busy("Export in progress.")
+                if _owner_epoch != epoch:
+                    raise Busy("GPU placement changed.")
             return start()
 
     return await scheduler.run(kind, attempt, background = True, cleanup = cleanup)
@@ -932,11 +951,12 @@ def acquire_for(
             if busy:
                 raise GpuBusyForAnotherAccountError(others[-1], busy)
             sink = evicted if evicted is not None else eviction_sink.get()
-            for name in others:
-                logger.info("gpu_arbiter: evicting %s for %s", name, owner)
-                unloading = resident_slots(name) if sink is not None else []
-                evict_idle(name)
-                note_evictions(unloading, sink)
+            with reserve_victims(others):
+                for name in others:
+                    logger.info("gpu_arbiter: evicting %s for %s", name, owner)
+                    unloading = resident_slots(name) if sink is not None else []
+                    evict_idle(name, reserved = True)
+                    note_evictions(unloading, sink)
         _release_idle_restyle_server()
         if owner != VIDEO and not (coreside and VIDEO in _residents):
             # A resident H3 sd-server sits outside every owner's teardown.

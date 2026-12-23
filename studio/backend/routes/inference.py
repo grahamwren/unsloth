@@ -5944,7 +5944,18 @@ class _TrackedCancel:
 
     async def admit(self, reservation = None):
         """Release an already granted or queued llama slot on every entry failure."""
+        from core.inference.gpu_scheduler import scheduler
+        from core.inference.gpu_arbiter import CHAT, holds
+
         try:
+            if self._gpu and self._active is not None and not self._active.external and holds(CHAT):
+                deadline = time.monotonic() + 30
+                while scheduler.chat_should_yield():
+                    if self.event.is_set() or time.monotonic() >= deadline:
+                        raise HTTPException(409, "GPU handoff pending.", headers = {"Retry-After": "1"})
+                    await asyncio.sleep(0.05)
+                if not holds(CHAT):
+                    raise HTTPException(409, "Chat model unloaded during GPU handoff.")
             return self.__enter__()
         except BaseException:
             if reservation is not None:
@@ -15168,12 +15179,15 @@ async def _settle_unpriced_mlx_load(
         GpuOwnerBusyError,
         MultiModelAlwaysRefusal,
     )
+    from core.inference.gpu_scheduler import Busy
     from core.inference.gpu_residency import settle_unpriced_chat_beside_media
     try:
         await asyncio.to_thread(settle_unpriced_chat_beside_media, policy, allow_evict = allow_evict)
-    except (MultiModelAlwaysRefusal, GpuOwnerBusyError) as exc:
+    except (MultiModelAlwaysRefusal, GpuOwnerBusyError, Busy) as exc:
         await asyncio.to_thread(backend.unload_model, identifier)
         await asyncio.to_thread(backend._shutdown_subprocess, 5.0)
+        if isinstance(exc, Busy):
+            raise HTTPException(409, str(exc), headers = {"Retry-After": "2"}) from exc
         if isinstance(exc, GpuBusyForAnotherAccountError):
             raise exc.as_http_exception() from exc
         raise

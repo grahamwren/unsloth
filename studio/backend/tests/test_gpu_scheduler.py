@@ -468,3 +468,82 @@ async def test_swap_owns_handoff_through_restore(arbiter):
             assert not loaded.is_set()
     await asyncio.wait_for(pending, 2)
     assert loaded.is_set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("training", [True, False])
+async def test_continuous_chat_cannot_starve_transition(arbiter, training):
+    from routes.inference import _TrackedCancel
+
+    arbiter.acquire_for(arbiter.CHAT)
+    stop = asyncio.Event()
+    ran = threading.Event()
+
+    async def chat(offset):
+        await asyncio.sleep(offset)
+        while not stop.is_set():
+            tracker = _TrackedCancel(threading.Event())
+            try:
+                await tracker.admit()
+            except HTTPException:
+                return
+            try:
+                await asyncio.sleep(0.15)
+            finally:
+                tracker.__exit__(None, None, None)
+
+    clients = [asyncio.create_task(chat(offset)) for offset in (0, 0.05, 0.1)]
+    await asyncio.sleep(0.12)
+    try:
+        if training:
+            start = arbiter.schedule_training("training", ran.set)
+        else:
+            start = arbiter.schedule_load(
+                arbiter.VIDEO, lambda: arbiter.acquire_for_request(arbiter.VIDEO, ran.set), {}
+            )
+        await asyncio.wait_for(start, 3)
+        assert ran.is_set()
+    finally:
+        stop.set()
+        await asyncio.gather(*clients)
+
+
+@pytest.mark.anyio
+async def test_training_can_keep_compatible_chat(arbiter):
+    arbiter.acquire_for(arbiter.CHAT)
+    with arbiter.generation(arbiter.CHAT):
+        await asyncio.wait_for(arbiter.schedule_training(
+            "training", lambda: None, keep_chat = lambda: True
+        ), 1)
+
+
+@pytest.mark.parametrize("policy", ["fit", "off"])
+def test_busy_second_victim_leaves_idle_resident_alive(arbiter, monkeypatch, policy):
+    from core.inference import gpu_residency
+
+    monkeypatch.setattr(arbiter, "physical_gpu_ids", lambda ids: frozenset(ids) if ids else None)
+    monkeypatch.setattr(gpu_residency, "foreign_on", lambda *args: 0)
+    gone = []
+    for n, owner in enumerate((arbiter.DIFFUSION, arbiter.VIDEO)):
+        monkeypatch.setitem(arbiter._EVICTORS, owner, lambda owner = owner: gone.append(owner))
+        arbiter.acquire_for(owner, gpu_ids = [n], policy = "fit")
+    with arbiter.generation(arbiter.VIDEO), pytest.raises(Busy):
+        arbiter.acquire_for(arbiter.CHAT, policy = policy, evict_first = True)
+    assert not gone
+
+
+@pytest.mark.anyio
+async def test_mlx_busy_settlement_rolls_back(arbiter, monkeypatch):
+    from core.inference import gpu_residency
+    from routes import inference
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gpu_residency, "_on_metal", lambda: True)
+    monkeypatch.setattr(gpu_residency, "foreign_on", lambda *args: 0)
+    arbiter.acquire_for(arbiter.DIFFUSION)
+    calls = []
+    backend = SimpleNamespace(unload_model = calls.append, _shutdown_subprocess = lambda t: calls.append("stop"))
+    with arbiter.generation(arbiter.DIFFUSION), pytest.raises(HTTPException) as refused:
+        await inference._settle_unpriced_mlx_load(backend, "model", "fit", allow_evict = True)
+    assert refused.value.status_code == 409
+    assert calls == ["model", "stop"]

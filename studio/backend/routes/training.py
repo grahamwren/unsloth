@@ -3389,6 +3389,41 @@ async def start_training(
             hardware.current_chat_only_verdict()[0]
         )
 
+        def _can_keep_resident_models():
+            from routes.training_vram import can_keep_chat_during_training
+            if (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
+                # Per-card sizing below assumes one process: free resident models rather than guess.
+                return False, {"mode": "multi_process", "reason": "multi_process"}
+            members = batch_members or [training_kwargs]
+            return can_keep_chat_during_training(
+                model_name = training_kwargs["model_name"],
+                hf_token = hf_token,
+                training_type = training_kwargs["training_type"],
+                load_in_4bit = training_kwargs["load_in_4bit"],
+                batch_size = sum(m["batch_size"] for m in members),
+                max_seq_length = training_kwargs["max_seq_length"],
+                lora_rank = sum(m["lora_r"] for m in members),
+                target_modules = training_kwargs["target_modules"],
+                gradient_checkpointing = training_kwargs["gradient_checkpointing"],
+                optimizer = training_kwargs["optim"],
+                gpu_ids = training_kwargs["gpu_ids"],
+            )
+
+        keeping_chat = False
+
+        def _keep_chat():
+            nonlocal keeping_chat
+            from routes.training_vram import summarize_resident_chat
+
+            keeping_chat = False
+            resident = summarize_resident_chat()
+            if resident["any"] and not resident.get("managed_engine") and not resident.get("loading"):
+                try:
+                    keeping_chat, _ = _can_keep_resident_models()
+                except Exception as exc:
+                    logger.warning("Cannot price concurrent chat for training: %s", exc)
+            return keeping_chat
+
         # before_spawn hook: runs only after start_training's guards pass.
         def _free_vram_for_training() -> None:
             if cpu_training:
@@ -3455,30 +3490,13 @@ async def start_training(
                 logger.warning("Could not unload the Decision API model for training: %s", e)
 
             try:
-                from routes.training_vram import (
-                    can_keep_chat_during_training,
-                    coordinate_models_for_training,
-                )
+                from routes.training_vram import coordinate_models_for_training, free_prompt_upsampler_for_training
 
-                def _can_keep_resident_models():
-                    if (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
-                        # Per-card sizing below assumes one process: free resident models rather than guess.
-                        return False, {"mode": "multi_process", "reason": "multi_process"}
-                    members = batch_members or [training_kwargs]
-                    return can_keep_chat_during_training(
-                        model_name = training_kwargs["model_name"],
-                        hf_token = hf_token,
-                        training_type = training_kwargs["training_type"],
-                        load_in_4bit = training_kwargs["load_in_4bit"],
-                        batch_size = sum(m["batch_size"] for m in members),
-                        max_seq_length = training_kwargs["max_seq_length"],
-                        lora_rank = sum(m["lora_r"] for m in members),
-                        target_modules = training_kwargs["target_modules"],
-                        gradient_checkpointing = training_kwargs["gradient_checkpointing"],
-                        optimizer = training_kwargs["optim"],
-                        gpu_ids = training_kwargs["gpu_ids"],
-                    )
-
+                if keeping_chat:
+                    # The scheduler admitted concurrent decodes on this basis.
+                    # A later memory reading cannot authorize tearing them down.
+                    free_prompt_upsampler_for_training(reason = "training start")
+                    return
                 freed = coordinate_models_for_training(_can_keep_resident_models)
                 if freed:
                     logger.info("Freed models for training: %s", freed)
@@ -3565,7 +3583,9 @@ async def start_training(
             from core.inference.gpu_arbiter import schedule_training
             if cpu_training:
                 return await asyncio.to_thread(_run_backend_start)
-            return await schedule_training("training", _run_backend_start, check = check_start)
+            return await schedule_training(
+                "training", _run_backend_start, check = check_start, keep_chat = _keep_chat
+            )
 
         try:
             start_task = asyncio.create_task(admitted_start())

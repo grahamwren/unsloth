@@ -23,6 +23,10 @@ _swap = ContextVar("gpu_chat_swap", default = None)
 class Busy(RuntimeError):
     """A transient conflict before work started. Only this signal permits a retry."""
 
+    def __init__(self, message = "GPU busy", *, chat = False):
+        self.chat = chat
+        super().__init__(message)
+
 
 @dataclass(eq = False)
 class _Job:
@@ -36,6 +40,7 @@ class _Job:
     started: bool = False
     abandoned: bool = False
     retry_at: float = 0
+    waiting_for_chat: bool = False
 
     def overlaps(self, other):
         # Export uses an independent worker. Only training tears it down,
@@ -75,6 +80,14 @@ class Scheduler:
             with self._lock:
                 self._swap = None
 
+    def chat_should_yield(self):
+        """Give a conflicting writer a gap after a short batching grace period."""
+        with self._lock:
+            if self._swap:
+                return False
+            now = self._clock()
+            return any(job.waiting_for_chat and now - job.submitted >= 0.5 for job in self._jobs)
+
     def snapshot(self, account):
         with self._lock:
             return [
@@ -113,7 +126,7 @@ class Scheduler:
         devices = None,
         account = None,
         background = False,
-        timeout = 120,
+        timeout = 1800,
         check = None,
         cleanup = None,
     ):
@@ -181,8 +194,9 @@ class Scheduler:
                                 if not job.started:
                                     raise expired()
                         return await asyncio.shield(future)
-                    except Busy:
+                    except Busy as exc:
                         with self._lock:
+                            job.waiting_for_chat = exc.chat
                             job.retry_at = self._clock() + 0.05
                 await asyncio.sleep(min(0.05, remaining))
         finally:

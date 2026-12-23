@@ -1302,7 +1302,7 @@ def _record_evicted(slots: list[dict], evicted: Optional[list], freed: list[str]
 
 
 def _evict_resident(
-    name: str, acting: Optional[str], evicted: Optional[list], freed: list[str]
+    name: str, acting: Optional[str], evicted: Optional[list], freed: list[str], *, reserved = False
 ) -> None:
     """Evict one whole resident. Caller holds the arbiter lock."""
     busy = foreign_on(name, acting)
@@ -1310,7 +1310,7 @@ def _evict_resident(
         raise arb.GpuBusyForAnotherAccountError(name, busy)
     slots = arb.resident_slots(name) or [{"kind": _MEDIA_KIND.get(name, "chat"), "model": ""}]
     logger.info("gpu_arbiter: evicting %s to make room", name)
-    arb.evict_idle(name)
+    arb.evict_idle(name, reserved = reserved)
     _record_evicted(slots, evicted, freed)
 
 
@@ -1464,7 +1464,12 @@ def _evict_or_refuse_locked(
     if spare_chat and arb.CHAT in names:
         raise arb.GpuOwnerBusyError(arb.CHAT)
     for name in names:
-        _evict_resident(name, acting, evicted, [])
+        busy = foreign_on(name, acting)
+        if busy:
+            raise arb.GpuBusyForAnotherAccountError(name, busy)
+    with arb.reserve_victims(names):
+        for name in names:
+            _evict_resident(name, acting, evicted, [], reserved = True)
 
 
 def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) -> None:
@@ -1648,5 +1653,4 @@ def coreside_locked(
         rest = [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
         if spare_chat and arb.CHAT in rest:
             raise arb.GpuOwnerBusyError(arb.CHAT)
-        for name in rest:
-            _evict_resident(name, acting, evicted, [])
+        _evict_or_refuse_locked(rest, policy, allow_evict, acting, evicted)
