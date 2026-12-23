@@ -707,3 +707,31 @@ def test_server_pid_is_tracked_until_exit(studio, monkeypatch):
     runtime.shutdown()
     assert process.poll() is not None
     assert events[-1] == ("forget", process.pid)
+
+
+@pytest.mark.parametrize("npu_installed", [True, False])
+def test_hub_checks_each_decision_package_offline(studio, monkeypatch, npu_installed):
+    if not npu_installed:
+        (fastflowlm.package(OMNI).files.folder / "model.q4nx").unlink()
+
+    def native_files(checkpoint, local_only):
+        assert local_only
+        if npu_installed or checkpoint.name != "d1-omni-2b":
+            raise FileNotFoundError
+
+    monkeypatch.setattr(runtime, "_native_files", native_files)
+    path = "/api/settings/systemone/catalog"
+    response = studio.client.get(path)
+    assert response.status_code == 200
+    rows = response.json()
+    variants = {(row["name"], row["backend"]): row for row in rows}
+    assert len(variants) == len(rows)
+    assert variants[D1.name, "fastflowlm"]["cached"]
+    assert variants[OMNI.name, "fastflowlm"]["cached"] is npu_installed
+    gguf = variants["d1-omni-2b", "llama.cpp"]
+    assert gguf["cached"] is not npu_installed
+    assert gguf["size_bytes"] == 2_172_345_280
+    assert ("clef", "llama.cpp") in variants
+    assert ("clef", "pytorch") in variants
+    assert not (studio.root / "started").exists()
+    assert run_as(AccountContext("user", "test"), studio.client.get, path).status_code == 403

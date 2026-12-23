@@ -922,6 +922,33 @@ def is_cached(checkpoint: Checkpoint) -> bool:
     return all((folder / name).is_file() for name in _WEIGHT_FILES)
 
 
+def hub_variants():
+    """Built-in packages only. Never resolve Auto, remote connections or owner directories."""
+    from utils.systemone_settings import runtime_unavailable_reason
+
+    from .catalog import clef_unsupported_reason
+    from .native_worker import resolve_binary, reuse_found_binary
+
+    torch = runtime_unavailable_reason() is None
+    clef = clef_unsupported_reason(wait = False) is None
+    with reuse_found_binary():
+        binary = resolve_binary()
+        for entry in CHECKPOINTS.values():
+            if _is_flm(entry):
+                # The local manifest supplies both the exact package size and completeness.
+                plan = download_plan(entry)
+                yield entry, not plan.get("error"), plan["cached"], plan["size_bytes"] or entry.download_bytes
+                continue
+            if entry.backend == "pytorch":
+                available = torch and (entry.layout != "clef" or clef)
+                yield entry, available, is_cached(entry), entry.download_bytes
+            if native := _native_target(entry):
+                available = bool(binary) and _native_unavailable(entry, native) is None
+                yield native, available, is_cached(native), native.download_bytes
+            if mlx := _mlx_target(entry):
+                yield mlx, True, is_cached(mlx), mlx.download_bytes
+
+
 def _mlx_plan(checkpoint: Checkpoint) -> dict[str, Any]:
     # One repo per plan, the base first; the settings page asks again once that download is done.
     cached = is_cached(checkpoint)

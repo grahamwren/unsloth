@@ -898,6 +898,16 @@ class SystemOneSettingsPayload(BaseModel):
     expected_model: Optional[str] = None
 
 
+class DecisionVariant(BaseModel):
+    name: str
+    label: Optional[str]
+    repo: str
+    backend: str
+    size_bytes: int
+    cached: bool
+    available: bool
+
+
 class SystemOneDownloadPlan(BaseModel):
     fastflowlm: Optional[str] = Field(default = None, exclude_if = lambda value: value is None)
     repo: Optional[str] = None
@@ -2214,6 +2224,24 @@ async def list_systemone_connections(
         )
         for row, models in await asyncio.to_thread(catalog.decision_connections)
         for model in models
+    ]
+
+
+@_owner_settings_router.get("/systemone/catalog")
+def decision_catalog(current_subject: str = Depends(get_current_subject)) -> list[DecisionVariant]:
+    from core.systemone.laya_runtime import hub_variants
+
+    return [
+        DecisionVariant(
+            name = model.name,
+            label = model.label,
+            repo = model.source,
+            backend = model.backend,
+            size_bytes = size,
+            cached = cached,
+            available = available,
+        )
+        for model, available, cached, size in hub_variants()
     ]
 
 
