@@ -105,8 +105,19 @@ test("the download goes through the manager with the exact files and one scope",
     /acceptedState === "running" \|\| acceptedState === "complete"/,
   );
   assert.match(SECTION, /resolveSystemOneDownload\(model, backend\)\.then/);
-  assert.match(SECTION, /\[enabled, model, backend, mlxAvailable, downloadDone\]/);
+  assert.match(
+    SECTION,
+    /\[enabled, model, backend, mlxAvailable, downloadDone, pulling, loadError\]/,
+  );
   assert.match(SECTION, /await resyncSettingsAfterError/);
+});
+
+test("Decision downloads rejoin NPU jobs and expose progress, cancellation and repair", () => {
+  assert.match(SECTION, /return followNpuDownload\(next\.fastflowlm\)/);
+  assert.match(SECTION, /followNpuDownload\(model, \{ follow: true, percent \}\)/);
+  assert.match(SECTION, /npuDownloadLabel\(progress\[id\]/);
+  assert.match(SECTION, /cancelNpuDownload\(id\)/);
+  assert.match(SECTION, /if \(plan\?\.fastflowlm && !plan\.cached\) action = "download"/);
 });
 
 test("environment overrides lock their control and say why", () => {
