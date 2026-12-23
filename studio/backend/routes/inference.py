@@ -23085,6 +23085,24 @@ async def _load_npu_model(
     return _npu_load_response(resident, "loaded", resident.flm_args)
 
 
+def _recheck_queued_chat_load(on_reload_confirmed):
+    """Preflight already passed. Retry only work admitted while the gate was open."""
+    from core.inference.gpu_scheduler import Busy
+    from utils.account_context import current_account_id
+
+    try:
+        account_access.require_idle_other_accounts()
+        if on_reload_confirmed is not None:
+            on_reload_confirmed(cancel = False)
+    except HTTPException as exc:
+        reason = exc.detail.get("error") if isinstance(exc.detail, dict) else None
+        if exc.status_code != 409 or reason not in ("active_generations", "gpu_busy"):
+            raise
+        # Foreign media can also cause gpu_busy. Do not fence chat for it.
+        chat = reason == "active_generations" or bool(active_generations.foreign_count(current_account_id()))
+        raise Busy("Generation in progress.", chat = chat) from exc
+
+
 @_records_replaced_unloads
 async def _load_model_impl(
     request: LoadRequest,
@@ -23935,9 +23953,7 @@ async def _load_model_impl(
                     _raise_if_scoped_load_cancelled()
                     # The scheduler opens the lifecycle gate between attempts.
                     # Revalidate before any model is displaced.
-                    account_access.require_idle_other_accounts()
-                    if serving and on_reload_confirmed is not None:
-                        on_reload_confirmed(cancel = False)
+                    _recheck_queued_chat_load(on_reload_confirmed if serving else None)
                     # A trainer may have spawned while this load waited.
                     if _training_is_active():
                         _check_training(placement)

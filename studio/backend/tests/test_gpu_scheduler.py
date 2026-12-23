@@ -944,3 +944,83 @@ async def test_cancelled_load_keeps_lifecycle_until_worker_exits(arbiter):
     finally:
         release.set()
     await until(lambda: not inference_lifecycle_busy())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("training", [True, False])
+async def test_aged_writer_drains_replies_longer_than_batch_windows(arbiter, monkeypatch, training):
+    from core.inference.gpu_scheduler import scheduler
+    from contextlib import ExitStack
+
+    now = [0.0]
+    monkeypatch.setattr(scheduler, "_clock", lambda: now[0])
+    arbiter.acquire_for(arbiter.CHAT)
+    if training:
+        work = arbiter.schedule_training("training", lambda: None)
+    else:
+        work = arbiter.schedule_load(arbiter.VIDEO, lambda: arbiter.acquire_for(arbiter.VIDEO), {})
+    with ExitStack() as active:
+        active.enter_context(arbiter.generation(arbiter.CHAT))
+        task = asyncio.create_task(work)
+        await until(lambda: any(j.waiting_for_chat for j in scheduler._jobs))
+        # A ten-second reply can bridge every early drain window. Simulate
+        # a batch arrival every half second until all old replies finish.
+        last_reply = 10
+        for tick in range(1, 85):
+            now[0] = tick / 2
+            if not scheduler.chat_should_yield():
+                with arbiter.generation(arbiter.CHAT):
+                    last_reply = now[0] + 10
+            if now[0] >= last_reply:
+                break
+    await asyncio.wait_for(task, 2)
+    assert 30 < last_reply <= 40
+    assert not scheduler.chat_should_yield()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("conflict", ["own", "foreign", "denied"])
+async def test_queued_reload_retries_only_generation_conflicts(arbiter, monkeypatch, conflict):
+    from routes import inference
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    ready = threading.Event()
+    checks = []
+    registered = threading.Event()
+
+    def account_check():
+        if conflict == "denied":
+            raise HTTPException(403, "Access revoked")
+        if conflict == "foreign" and not ready.is_set():
+            raise arbiter.GpuBusyForAnotherAccountError(arbiter.CHAT, 1).as_http_exception()
+
+    def reload_check(*, cancel):
+        assert not cancel
+        if conflict == "own" and not ready.is_set():
+            raise inference._active_generations_conflict("Reload", 1, [])
+
+    def claim():
+        checks.append(1)
+        if len(checks) == 1:
+            raise Busy()
+        inference._recheck_queued_chat_load(reload_check)
+        registered.set()
+
+    async def load():
+        async with inference_lifecycle_gate():
+            await arbiter.schedule_load(arbiter.CHAT, claim, {})
+
+    monkeypatch.setattr(inference.account_access, "require_idle_other_accounts", account_check)
+    task = asyncio.create_task(load())
+    if conflict == "denied":
+        with pytest.raises(HTTPException) as exc:
+            await asyncio.wait_for(task, 2)
+        assert exc.value.status_code == 403 and not registered.is_set()
+        return
+    await until(lambda: len(checks) >= 3 or task.done())
+    if task.done():
+        await task
+    assert not registered.is_set()
+    ready.set()
+    await asyncio.wait_for(task, 2)
+    assert registered.is_set()

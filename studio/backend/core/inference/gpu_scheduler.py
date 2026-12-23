@@ -89,7 +89,12 @@ class Scheduler:
             # One window for all writers. Staggered submissions must not
             # keep the batch closed for the length of a long reply.
             oldest = next((j for j in self._jobs if j.waiting_for_chat), None)
-            return oldest is not None and 0.5 <= (now - oldest.submitted) % 3 < 2
+            if oldest is None:
+                return False
+            age = now - oldest.submitted
+            # Once promoted, the writer must see a full drain even when
+            # every reply outlasts the initial batching windows.
+            return age >= 30 or 0.5 <= age % 3 < 2
 
     def snapshot(self, account):
         with self._lock:
@@ -160,7 +165,7 @@ class Scheduler:
                         if job.abandoned:
                             return
                         if not gate.start_attempt():
-                            raise Busy("Inference activity in progress.")
+                            raise Busy("Inference activity in progress.", chat = job.waiting_for_chat)
                 try:
                     return work()
                 finally:
