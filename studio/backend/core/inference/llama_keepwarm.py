@@ -540,9 +540,46 @@ def inference_lifecycle_busy() -> bool:
     return _lifecycle_lock.locked()
 
 
-def inference_lifecycle_gate():
-    """Process-wide gate held by model swaps: inference on any loop cannot start mid-load."""
-    return _unload_gate()
+_load_gate_owner = contextvars.ContextVar("load_gate_owner", default = None)
+
+
+class _LoadGate:
+    """Only the load task may suspend its gate between handoff attempts."""
+    def __init__(self):
+        self.task = asyncio.current_task()
+        self.held = False
+
+    def try_acquire(self):
+        if not self.held:
+            self.held = _lifecycle_lock.acquire(blocking = False)
+        return self.held
+
+    async def acquire(self):
+        while not self.try_acquire():
+            await asyncio.sleep(0.02)
+
+    def release(self):
+        if self.held:
+            self.held = False
+            _lifecycle_lock.release()
+
+
+def current_load_gate():
+    gate = _load_gate_owner.get()
+    return gate if gate and gate.task is asyncio.current_task() else None
+
+
+@contextlib.asynccontextmanager
+async def inference_lifecycle_gate():
+    """Protect a model swap, allowing unrelated inference between GPU attempts."""
+    gate = _LoadGate()
+    await gate.acquire()
+    token = _load_gate_owner.set(gate)
+    try:
+        yield
+    finally:
+        _load_gate_owner.reset(token)
+        gate.release()
 
 
 def model_load_gate():

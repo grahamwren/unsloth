@@ -23933,6 +23933,11 @@ async def _load_model_impl(
 
                 def claim_chat():
                     _raise_if_scoped_load_cancelled()
+                    # The scheduler opens the lifecycle gate between attempts.
+                    # Revalidate before any model is displaced.
+                    account_access.require_idle_other_accounts()
+                    if serving and on_reload_confirmed is not None:
+                        on_reload_confirmed(cancel = False)
                     # A trainer may have spawned while this load waited.
                     if _training_is_active():
                         _check_training(placement)

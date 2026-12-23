@@ -738,15 +738,11 @@ def _check_loading(owner):
 def check_video_work():
     from core.inference.gpu_scheduler import Busy
     import sys
-    from core.inference.llama_keepwarm import inference_lifecycle_busy
 
     # Keep the model through the gap between accepted clips. The next
     # clip needs the lifecycle gate, so never park its holder here.
     routes = sys.modules.get("routes.video")
     if routes and routes.queued_video_count():
-        if inference_lifecycle_busy():
-            from fastapi import HTTPException
-            raise HTTPException(409, "Video work pending.", headers = {"Retry-After": "2"})
         raise Busy("Video work pending.")
     video = sys.modules.get("core.inference.video")
     if video and video.generation_in_flight():
@@ -806,7 +802,8 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
             devices = await asyncio.to_thread(physical_gpu_ids, placement.get("gpu_ids"))
         except BaseException:
             if cleanup:
-                await asyncio.to_thread(cleanup)
+                from contextvars import copy_context
+                await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, copy_context().run, cleanup))
             raise
         devices = devices or placement.get("need_mib")
     return await scheduler.run(

@@ -139,6 +139,8 @@ class Scheduler:
         job = _Job(kind, account, devices, background, self._clock())
 
         job.swap = _swap.get()
+        from core.inference.llama_keepwarm import current_load_gate
+        gate = current_load_gate()
 
         def expired():
             return HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
@@ -153,6 +155,12 @@ class Scheduler:
             try:
                 if self._clock() >= job.submitted + timeout:
                     raise expired()
+                if gate is not None:
+                    with self._lock:
+                        if job.abandoned:
+                            return
+                        if not gate.try_acquire():
+                            raise Busy("Inference activity in progress.")
                 return work()
             finally:
                 with self._lock:
@@ -180,6 +188,8 @@ class Scheduler:
                 remaining = job.submitted + timeout - self._clock()
                 if remaining <= 0:
                     raise expired()
+                if gate is not None and job.swap is None:
+                    gate.release()
                 if self._claim(job):
                     try:
                         future = loop.run_in_executor(None, copy_context().run, attempt)
@@ -201,6 +211,12 @@ class Scheduler:
                         with self._lock:
                             job.waiting_for_chat = exc.chat
                             job.retry_at = self._clock() + 0.05
+                if gate is not None:
+                    # A tool swap already suspended its chat and cannot
+                    # reopen the gate until restore. Never queue under it.
+                    if job.swap is not None:
+                        raise HTTPException(409, "GPU busy during chat swap.", headers = {"Retry-After": "2"})
+                    gate.release()
                 await asyncio.sleep(min(0.05, remaining))
         finally:
             with self._lock:

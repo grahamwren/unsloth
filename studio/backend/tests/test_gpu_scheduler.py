@@ -647,12 +647,11 @@ async def test_chat_cannot_take_video_between_accepted_clips(arbiter, monkeypatc
     async def load():
         return await arbiter.schedule_load(arbiter.CHAT, lambda: arbiter.acquire_for(arbiter.CHAT), {})
 
-    async with inference_lifecycle_gate():
-        with pytest.raises(HTTPException) as refused:
-            await asyncio.wait_for(load(), 1)
-    assert refused.value.status_code == 409
-    assert arbiter.holds(arbiter.VIDEO)
-    task = asyncio.create_task(load())
+    async def gated_load():
+        async with inference_lifecycle_gate():
+            await load()
+
+    task = asyncio.create_task(gated_load())
     for _ in range(2):
         await asyncio.sleep(0.1)
         assert not task.done()
@@ -740,3 +739,89 @@ async def test_monitored_llama_refusal_finishes_monitor(arbiter, monkeypatch):
         ):
             pytest.fail("draining model reached")
     assert monitor.active_count() == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("render", ["diffusion", "video"])
+async def test_queued_chat_releases_lifecycle_for_inference(arbiter, render):
+    from core.inference.llama_keepwarm import (
+        inference_lifecycle_gate, inference_lifecycle_busy, LlamaKeepWarmMiddleware,
+    )
+
+    served, tried = threading.Event(), threading.Event()
+    arbiter.acquire_for(render)
+
+    async def app(scope, receive, send):
+        served.set()
+
+    def claim():
+        assert inference_lifecycle_busy()
+        tried.set()
+        arbiter.acquire_for(arbiter.CHAT)
+
+    async def load():
+        async with inference_lifecycle_gate():
+            await arbiter.schedule_load(arbiter.CHAT, claim, {})
+            assert inference_lifecycle_busy()
+
+    with arbiter.generation(render):
+        task = asyncio.create_task(load())
+        await until(tried.is_set)
+        await asyncio.wait_for(LlamaKeepWarmMiddleware(app)(
+            {"type": "http", "method": "POST", "path": "/v1/chat/completions"}, None, None
+        ), 1)
+        assert served.is_set() and not task.done()
+    await asyncio.wait_for(task, 2)
+    assert not inference_lifecycle_busy()
+
+
+@pytest.mark.anyio
+async def test_placement_cancel_cleanup_survives_second_cancel(arbiter, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
+    entered, release, cleaned = threading.Event(), threading.Event(), threading.Event()
+
+    def probe(ids):
+        entered.set()
+        release.wait(3)
+
+    monkeypatch.setattr(arbiter, "physical_gpu_ids", probe)
+    task = asyncio.create_task(arbiter.schedule_load(
+        arbiter.CHAT, lambda: None, {"policy": "fit"}, cleanup = cleaned.set
+    ))
+    await until(entered.is_set)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await until(cleaned.is_set)
+
+
+@pytest.mark.anyio
+async def test_executor_backlog_does_not_own_lifecycle_gate(arbiter):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference.llama_keepwarm import inference_lifecycle_gate, inference_lifecycle_busy
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
+    release, entered = threading.Event(), threading.Event()
+    blocked = loop.run_in_executor(None, release.wait, 3)
+
+    async def load():
+        async with inference_lifecycle_gate():
+            entered.set()
+            await arbiter.schedule_load(arbiter.CHAT, lambda: None, {})
+            assert inference_lifecycle_busy()
+
+    task = asyncio.create_task(load())
+    try:
+        await until(entered.is_set)
+        assert not inference_lifecycle_busy()
+    finally:
+        release.set()
+        await blocked
+        await task
