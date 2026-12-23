@@ -315,12 +315,12 @@ export function useModelMemory(
     () => 0,
   );
 
-  // Vulkan iGPU and Apple: no VRAM ceiling, draw nothing. ROCm APU GTT is not flagged shared.
+  // Only a measured VRAM-only APU has a fixed ceiling. A GTT view moves with host usage.
   const inferenceGpu = useInferenceGpuInfo();
   const budgetIsDedicatedVram =
     !inferenceGpu.sharedMemory &&
-    // A ROCm APU's pool moves with host usage; reported apart from shared_memory.
-    !inferenceGpu.unifiedMemory &&
+    (!inferenceGpu.unifiedMemory ||
+      (inferenceGpu.dedicatedMemoryTotalGb > 0 && inferenceGpu.memorySharedGb === 0)) &&
     inferenceGpu.backend !== "mlx";
 
   // Cached and shared, so a long list costs one request.

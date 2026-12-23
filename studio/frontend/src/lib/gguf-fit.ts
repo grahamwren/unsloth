@@ -89,9 +89,11 @@ export function classifyGgufFit(
   // would make it unreachable; a warning tier, not a claim the load will be admitted.
   if (required <= gpuGb) return "marginal";
   // Spilled layers may use only the GPU budget, never the reserve (vram_budget_settings.py).
-  // A Metal load budget describes the same physical pool as host RAM.
-  if (unifiedLoadBudgetGb != null && unifiedLoadBudgetGb >= 0) return "oom";
+  // systemRamGb excludes the GPU-visible host segment. A shared budget caps
+  // the combined load too: Metal has no second pool, a capped APU may have room.
   const combined = budget + (systemRamGb ?? 0);
+  if (unifiedLoadBudgetGb != null && unifiedLoadBudgetGb >= 0 && required > unifiedLoadBudgetGb)
+    return "oom";
   if (required <= combined) return "partial";
   return "oom";
 }

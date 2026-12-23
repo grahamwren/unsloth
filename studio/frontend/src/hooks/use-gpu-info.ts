@@ -45,7 +45,7 @@ export interface GpuInfo {
   available: boolean;
   budgetKnown: boolean;
   sharedMemory: boolean;
-  /** A unified host pool (ROCm APU) is not a VRAM ceiling for fit verdicts. */
+  /** Integrated hardware. See memorySharedGb for the overlap with host RAM. */
   unifiedMemory: boolean;
   /** Carried on the GPU-less path too. Empty until system info arrives. */
   backend: string;
@@ -73,7 +73,7 @@ export interface GpuInfo {
   /** Lowest visible ordinal, where bare "cuda" diffusion lands; not maxDeviceMemoryGb if mixed. */
   loadDeviceMemoryGb: number;
   loadDeviceSharedMemory: boolean;
-  /** Includes Linux ROCm APUs, which report only unified_memory; offload frees nothing on either. */
+  /** Includes ROCm APUs even when their entire reported heap is reserved. */
   loadDeviceSharesHostMemory: boolean;
   /** How many GPUs memoryTotalGb sums over, for the loader's per-card VRAM reserve. */
   deviceCount: number;
@@ -150,16 +150,17 @@ function appleUnifiedLoadBudgetGb(
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
+  allowHostSpill: boolean,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
     SHARED_POOL_OS_RESERVE_MIN_GB,
     totals.total * SHARED_POOL_OS_RESERVE_FRACTION,
   );
-  const usableGb = Math.min(
-    totals.total,
-    totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
-  );
+  // A GGUF can spill beyond a capped HIP heap. The loader still needs its
+  // OS reserve, and the GPU's host-backed segment is already in freeGb.
+  const combined = totals.dedicated + (freeGb ?? totals.shared) - reserveGb;
+  const usableGb = allowHostSpill ? combined : Math.min(totals.total, combined);
   return Math.max(0, Math.floor(usableGb * 4) / 4);
 }
 
@@ -238,7 +239,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
+  // A measured VRAM-only APU has no overlap with the OS pool.
   const sharedPool =
     !appleHost &&
     memoryTotals.shared > 0 &&
@@ -247,7 +248,7 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals)
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, gpuData.backend === "rocm")
         : null;
   return {
     ...base,

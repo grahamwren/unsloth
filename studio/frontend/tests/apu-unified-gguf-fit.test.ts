@@ -270,3 +270,71 @@ test("the tight-fit hint no longer names a Mac", () => {
   assert.ok(hint);
   assert.doesNotMatch(hint, /\bMac\b/);
 });
+
+test("the chat header and quant picker can spill beyond a capped ROCm heap without counting GTT twice", async () => {
+  const { chatGgufFit } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  const gpu = inferenceOn({
+    available: true,
+    backend: "rocm",
+    devices: [{
+      index: 0, name: "AMD Radeon 8060S", memory_total_gb: 64,
+      shared_memory: true, unified_memory: true, shared_memory_host_backed_gb: 32,
+    }],
+  }, { totalGb: 95, availableGb: 72 });
+  assert.equal(gpu.systemRamAvailableGb, 40);
+  for (const loadFreesResident of [false, true]) {
+    for (const [need, verdict] of [[76, "partial"], [96, "oom"]] as const) {
+      assert.equal(fitOn(gpu, need, loadFreesResident), verdict);
+      assert.equal(chatGgufFit(bytesRequiring(need), gpu, { loadFreesResident }), verdict);
+    }
+  }
+});
+
+test("the optional chat memory bar can use a verified 96 GiB VRAM heap, never a GTT window", async () => {
+  const modelMemory = await import("../src/lib/model-memory.ts");
+  const hooksForBar = loadWithStubs<typeof import("../src/hooks/use-model-memory.ts")>(
+    new URL("../src/hooks/use-model-memory.ts", import.meta.url),
+    {
+      react: {
+        useState: () => [null, () => {}],
+        useMemo: (read: () => unknown) => read(),
+        useEffect: () => {},
+        useSyncExternalStore: () => 0,
+      },
+      "./use-gpu-info": hooks,
+      "@/features/chat/api/chat-api": {},
+      "@/features/chat/stores/chat-runtime-keys": {},
+      "@/features/chat/stores/chat-runtime-store": {
+        useChatRuntimeStore: Object.assign(() => true, { getState: () => ({}) }),
+        readPersistedGpuMemoryMode: () => "auto",
+        readPersistedSpeculativeType: () => undefined,
+      },
+      "@/features/hub/lib/model-identity": {
+        normalizeModelIdentity: String,
+        normalizeGgufVariantIdentity: String,
+      },
+      "@/features/model-picker/model-config/per-model-config": { listPerModelConfigs: () => [] },
+      "@/features/settings/api/vram-budget": {},
+      "@/lib/model-memory": modelMemory,
+    },
+  );
+  const gpu = inferenceOn({
+    available: true, backend: "rocm", devices: [{
+      index: 0, name: "AMD Radeon 8060S", memory_total_gb: 96,
+      unified_memory: true, shared_memory: false, shared_memory_host_backed_gb: 0,
+      vram_free_gb: 96 - 48_780_070_912 / GiB,
+    }],
+  }, { totalGb: 32_626_808 / 1024 ** 2, availableGb: 18_319_112 / 1024 ** 2 });
+  const bar = (size: number) => hooksForBar.useModelMemory(
+    { repoId: "example/test-GGUF", quant: "Q4_K_M", sizeBytes: size * GiB },
+    gpu.memoryTotalGb,
+  );
+  assert.equal(bar(38).status, "fits");
+  assert.equal(bar(98).status, "model-exceeds");
+  assert.equal(fitOn(gpu, 100), "partial");
+  assert.equal(fitOn(gpu, 120), "oom");
+  strixHaloRocm();
+  assert.equal(bar(38).status, "unknown");
+});
