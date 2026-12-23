@@ -678,13 +678,13 @@ _scheduled = ContextVar("scheduled_gpu_handoff", default = False)
 
 
 @contextmanager
-def generation(owner: str):
+def generation(owner: str, *, continuation = False):
     """Share the resident across batches. CPU-only backends have no GPU claim."""
     from core.inference.gpu_scheduler import scheduler
 
     with _activity_lock:
         tracked = holds(owner)
-        if tracked and (owner in _draining or (owner == CHAT and scheduler.chat_should_yield())):
+        if tracked and (owner in _draining or (owner == CHAT and not continuation and scheduler.chat_should_yield())):
             from fastapi import HTTPException
             raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
         if tracked:

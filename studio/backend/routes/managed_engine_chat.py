@@ -462,7 +462,7 @@ async def managed_tool_chat(
     tracker = api._TrackedCancel.for_payload(
         cancel, payload, payload.cancel_id, payload.session_id, completion_id
     )
-    tracker.__enter__()
+    await tracker.admit(monitor_id = monitor_id)
 
     async def events():
         client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
@@ -756,7 +756,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
     )
     cancel = threading.Event()
     tracker = api._TrackedCancel(cancel, model = public, kind = "completions")
-    tracker.__enter__()
+    await tracker.admit(monitor_id = monitor_id)
     client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
     watcher = asyncio.create_task(
         api._await_cancel_or_disconnect_then_close_client(

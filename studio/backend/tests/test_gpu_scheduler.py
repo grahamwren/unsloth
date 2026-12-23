@@ -683,3 +683,60 @@ def test_priced_idle_image_suffices_beside_busy_chat(arbiter, monkeypatch, forei
     with arb.generation(arb.CHAT):
         arb.acquire_for(arb.VIDEO, policy = "fit", need_mib = {0: 2048})
     assert set(arb.residents()) == {arb.CHAT, arb.VIDEO}
+
+
+@pytest.mark.anyio
+async def test_admitted_audio_continues_and_long_chat_allows_new_batches(arbiter, monkeypatch):
+    from core.inference.gpu_scheduler import scheduler
+    from core.inference.orchestrator import InferenceOrchestrator
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from routes.inference import _TrackedCancel
+
+    now = [0.0]
+    monkeypatch.setattr(scheduler, "_clock", lambda: now[0])
+    arbiter.acquire_for(arbiter.CHAT)
+    backend = SimpleNamespace(
+        active_model_name = "music",
+        _gen_lock = threading.Lock(),
+        _ensure_subprocess_alive = lambda: True,
+        _reserve_worker = lambda reason: nullcontext(),
+        _wait_worker_idle = lambda **kw: False,
+    )
+    with _TrackedCancel(threading.Event(), kind = "audio"):
+        task = asyncio.create_task(arbiter.schedule_load(
+            arbiter.VIDEO, lambda: arbiter.acquire_for(arbiter.VIDEO), {}
+        ))
+        try:
+            await until(lambda: any(j.waiting_for_chat for j in scheduler._jobs))
+            now[0] = 0.8
+            assert scheduler.chat_should_yield()
+            with pytest.raises(RuntimeError, match = "Cannot start audio"):
+                await asyncio.to_thread(InferenceOrchestrator.generate_audio_response, backend, "")
+            now[0] = 2.5
+            tracker = _TrackedCancel(threading.Event())
+            await asyncio.wait_for(tracker.admit(), 1)
+            tracker.__exit__(None, None, None)
+            assert not task.done()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions = True)
+
+
+@pytest.mark.anyio
+async def test_monitored_llama_refusal_finishes_monitor(arbiter, monkeypatch):
+    from routes import inference
+    from types import SimpleNamespace
+    from core.inference.api_monitor import ApiMonitor
+
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    mid = monitor.start(endpoint = "/v1/embeddings", method = "POST", model = "m", prompt = "x")
+    arbiter.acquire_for(arbiter.CHAT)
+    with arbiter.drain([arbiter.CHAT]), pytest.raises(HTTPException):
+        async with inference._monitored_llama_call(
+            SimpleNamespace(base_url = "http://x", _api_key = None, _auth_headers = {}),
+            "/v1/embeddings", request = None, monitor_id = mid, model = "m", kind = "embeddings",
+        ):
+            pytest.fail("draining model reached")
+    assert monitor.active_count() == 0

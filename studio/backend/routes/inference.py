@@ -5942,7 +5942,13 @@ class _TrackedCancel:
             external = external,
         )
 
-    async def admit(self, reservation = None):
+    async def __aenter__(self):
+        return await self.admit()
+
+    async def __aexit__(self, *exc):
+        return self.__exit__(*exc)
+
+    async def admit(self, reservation = None, *, monitor_id = None):
         """Release an already granted or queued llama slot on every entry failure."""
         from core.inference.gpu_scheduler import scheduler
         from core.inference.gpu_arbiter import CHAT, holds
@@ -5960,6 +5966,8 @@ class _TrackedCancel:
         except BaseException:
             if reservation is not None:
                 reservation.cancel()
+            if monitor_id is not None:
+                api_monitor.fail(monitor_id, "Generation admission interrupted.")
             raise
 
     def __enter__(self):
@@ -6444,7 +6452,7 @@ class _LlamaUpstream:
 async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id, model, kind):
     upstream = _LlamaUpstream(llama_backend, path, cancel_event = threading.Event(), request = request)
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
-    tracker.__enter__()
+    await tracker.admit(monitor_id = monitor_id)
     # Must stay the last statement before the try that decrements it.
     _direct_llama_request_started()
     try:
@@ -26872,7 +26880,16 @@ async def generate_stream(
         )
         # Registered inside the generator, under its unregistering finally, so an unstarted body leaks nothing.
         _tracker = _TrackedCancel(cancel_event, model = backend.active_model_name)
-        _tracker.__enter__()
+        try:
+            await _tracker.admit()
+        except BaseException as exc:
+            await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
+            if not isinstance(exc, HTTPException):
+                raise
+            mark_response_failed(_gs_scope)
+            yield f"data: {json.dumps({'error': exc.detail})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
         try:
             gen = backend.generate_chat_response(
                 messages = request.messages,
@@ -27989,7 +28006,7 @@ async def _generate_tts_wav(
     # generations and tore the model down mid-generation. Both GGUF and subprocess paths observe
     # the request event. An /audio/run cancel_id (POST /audio/cancel) is registered for the whole
     # run by _dispatch_audio_run; otherwise the disconnect watcher below is the cancellation source.
-    with _TrackedCancel(
+    async with _TrackedCancel(
         _audio_cancel,
         thread_id = getattr(payload, "thread_id", None),
         model = model_name,
@@ -29418,7 +29435,7 @@ async def _run_separation(
     try:
         await asyncio.to_thread(staging.mkdir, parents = True)
         cancel = _audio_run_event()
-        with _TrackedCancel(cancel, model = model_name, kind = "audio"):
+        async with _TrackedCancel(cancel, model = model_name, kind = "audio"):
             if cancel.is_set():
                 raise HTTPException(status_code = 499, detail = "Audio generation cancelled")
             watcher = asyncio.create_task(_await_disconnect_then_cancel(request, cancel))
@@ -46424,7 +46441,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
     cancel_event = threading.Event()
     # Resolving waits behind a running generation, so the request is cancellable from here on.
     tracker = _TrackedCancel(cancel_event, completion_id, model = model_name, kind = "completions")
-    tracker.__enter__()
+    await tracker.admit()
     watcher = asyncio.create_task(_await_disconnect_then_cancel(request, cancel_event))
     try:
         # Every prompt first (an invalid one is a 400), tracked until a cancel ends the thread.

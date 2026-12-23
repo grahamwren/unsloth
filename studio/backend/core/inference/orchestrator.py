@@ -4598,7 +4598,7 @@ class InferenceOrchestrator:
         # returns. Keep the audio.cpp / music model resident until it does.
         from core.inference.gpu_arbiter import CHAT, generation
 
-        with self._gen_lock, generation(CHAT):
+        with self._gen_lock, generation(CHAT, continuation = True):
             with self._reserve_worker("audio generation is in progress"):
                 idle = self._wait_worker_idle(cancel_event = cancel_event)
                 if cancel_event is not None and cancel_event.is_set():

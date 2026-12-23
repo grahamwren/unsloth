@@ -86,7 +86,10 @@ class Scheduler:
             if self._swap:
                 return False
             now = self._clock()
-            return any(job.waiting_for_chat and now - job.submitted >= 0.5 for job in self._jobs)
+            # One window for all writers. Staggered submissions must not
+            # keep the batch closed for the length of a long reply.
+            oldest = next((j for j in self._jobs if j.waiting_for_chat), None)
+            return oldest is not None and 0.5 <= (now - oldest.submitted) % 3 < 2
 
     def snapshot(self, account):
         with self._lock:
