@@ -30,6 +30,12 @@ _REQUIRED_DIRS = ("encoder", "tokenizer")
 # laya 0.3.5 ships inside Studio (see vendor/README.md), so the Decision API never installs anything.
 _VENDORED_LAYA = Path(__file__).resolve().parent.parent.parent / "vendor" / "laya"
 
+
+class _LoadThread(threading.Thread):
+    # Contention belongs to this attempt only. The very next request can retry.
+    npu_busy: str | None = None
+
+
 _state_lock = threading.Lock()
 _run_lock = threading.Lock()
 # Hold through the answer, including the gap between the loader publishing and _decide.
@@ -38,7 +44,7 @@ _admission = threading.BoundedSemaphore(MAX_PENDING)
 _agent = None
 _loaded: Checkpoint | None = None
 _device_name: str | None = None
-_loader: threading.Thread | None = None
+_loader: _LoadThread | None = None
 _loading: Checkpoint | None = None
 # A llama.cpp or MLX engine load that holds (or is taking) the GPU claim, until its agent is published or dropped.
 _gpu_load = False
@@ -1669,6 +1675,15 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
     try:
         agent, device = _load_checkpoint(checkpoint)
     except Exception as exc:
+        if _is_flm(checkpoint):
+            from core.inference.npu_backend import NpuBusy
+
+            if isinstance(exc, NpuBusy):
+                with _state_lock:
+                    if _loader is threading.current_thread():
+                        _loader.npu_busy = str(exc)
+                    _loading = None
+                return
         message = f"Could not load {checkpoint.name}: {type(exc).__name__}: {exc}"
         with _state_lock:
             stale = _unloads != unloads
@@ -1830,7 +1845,7 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
     )
 
 
-def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threading.Thread | None:
+def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> _LoadThread | None:
     global _loader, _loading
     # Asked before _state_lock: the training backend takes its own lock.
     if not _is_flm(checkpoint):
@@ -1880,7 +1895,7 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
             _loading = None
         raise Unavailable(503, "model_loading", f"{checkpoint.name} is downloading", retry_after = 5)
     with _state_lock:
-        _loader = threading.Thread(
+        _loader = _LoadThread(
             target = _load, args = (checkpoint, unloads), name = "systemone-load", daemon = True
         )
         _loader.start()
@@ -1892,6 +1907,8 @@ def _agent_for(checkpoint: Checkpoint, wait: float):
     loader = _ensure_loading(checkpoint)
     if loader is not None:
         loader.join(wait)
+        if loader.npu_busy and _unloads == unloads:
+            raise Unavailable(409, "npu_busy", loader.npu_busy, retry_after = 1)
         # An unload while this waited (a settings change) wins over a load of the old checkpoint.
         if loader.is_alive() or _unloads != unloads or _ensure_loading(checkpoint) is not None:
             raise Unavailable(

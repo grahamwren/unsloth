@@ -528,14 +528,40 @@ def test_managed_pull_replay_cancel_and_storage_guards(studio, monkeypatch):
     assert not studio.backend._decision_users
 
 
+def test_chat_startup_does_not_block_decisions_or_owner_unload(studio, monkeypatch):
+    # Keep first-use device detection outside the contention window.
+    assert studio.client.get("/api/settings/systemone").is_success
+    started, release = threading.Event(), threading.Event()
+
+    def loading(model_id):
+        started.set()
+        assert release.wait(10)
+        raise npu_backend.NpuError("chat cancelled")
+
+    monkeypatch.setattr(studio.backend, "_model", loading)
+    with ThreadPoolExecutor(2) as pool:
+        chat = pool.submit(studio.backend.load, "chat")
+        try:
+            assert started.wait(2)
+            request = {"model": D1.name, "state": "refund", "questions": QUESTIONS}
+            busy = pool.submit(studio.client.post, "/v1/systemone", json = request).result(timeout = 2)
+            assert busy.status_code == 409 and busy.headers["retry-after"] == "1"
+            unload = pool.submit(studio.client.post, "/api/settings/systemone/unload")
+            assert unload.result(timeout = 2).is_success
+        finally:
+            release.set()
+        with pytest.raises(npu_backend.NpuError, match = "cancelled"):
+            chat.result()
+
+
 def test_chat_and_decision_residency_are_exclusive(studio, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(studio.backend, "resident", lambda: object())
-        with (
-            pytest.raises(npu_backend.NpuBusy, match = "chat"),
-            studio.backend.decision_use(D1.name, serving = True),
-        ):
-            pytest.fail("must not evict chat")
+        with pytest.raises(runtime.Unavailable, match = "chat") as busy:
+            decide()
+        assert busy.value.status == 409 and busy.value.retry_after == 1
+        assert not runtime.status()["error"]
+        assert not (studio.root / "started").exists()
     decide()
     assert_reserved(studio)
     with pytest.raises(npu_backend.NpuBusy, match = "decision"):

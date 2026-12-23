@@ -504,6 +504,7 @@ class LemonadeNpuBackend:
         self._loaded: Optional[_Loaded] = None
         self._loading: Optional[str] = None
         self._downloads = 0
+        self._decision_lock = threading.Lock()
         self._decision_users: dict[str, bool] = {}  # tag -> serving (otherwise downloading)
         self._downloads_lock = threading.Lock()
         self._load_cancelled = threading.Event()
@@ -551,27 +552,35 @@ class LemonadeNpuBackend:
     @contextmanager
     def decision_use(self, tag: str, *, serving: bool):
         """Keep Storage and chat from taking a decision package or its NPU during use."""
-        with self._lock:
-            if tag in self._decision_users:
-                raise NpuBusy(f"{tag} is in use. Wait for the download or unload the decision model.")
-            if serving and (self.is_loaded or self._loading):
-                raise NpuBusy("Unload the NPU chat model before starting FastFlowLM decisions.")
-            self._decision_users[tag] = serving
+        # Chat holds _lock through startup. Never make System One wait for it under its run lock.
+        if not self._lock.acquire(blocking = False):
+            raise NpuBusy("The NPU is busy. Retry when the current operation finishes.")
+        try:
+            with self._decision_lock:
+                if tag in self._decision_users:
+                    raise NpuBusy(f"{tag} is in use. Wait for the download or unload the decision model.")
+                if serving and (self.is_loaded or self._loading):
+                    raise NpuBusy("Unload the NPU chat model before starting FastFlowLM decisions.")
+                self._decision_users[tag] = serving
+        finally:
+            self._lock.release()
         try:
             yield
         finally:
-            with self._lock:
+            with self._decision_lock:
                 del self._decision_users[tag]
 
     def _check_chat_device(self) -> None:
-        if any(self._decision_users.values()):
-            raise NpuBusy("Unload the FastFlowLM decision model before loading NPU chat.")
+        with self._decision_lock:
+            if any(self._decision_users.values()):
+                raise NpuBusy("Unload the FastFlowLM decision model before loading NPU chat.")
 
     def _check_decision_delete(self, name: str) -> None:
         from core.inference.flm_host import model_id
-        for tag in self._decision_users:
-            if name in (tag, model_id(tag)):
-                raise NpuBusy(f"{tag} is in use. Cancel its download or unload it before deleting.")
+        with self._decision_lock:
+            for tag in self._decision_users:
+                if name in (tag, model_id(tag)):
+                    raise NpuBusy(f"{tag} is in use. Cancel its download or unload it before deleting.")
 
     def decision_runtime(self) -> tuple[Optional[Path], Path, Optional[str]]:
         """Discover the same binary and store as chat, without starting or upgrading Lemonade."""
@@ -1498,7 +1507,7 @@ class LemonadeNpuBackend:
     def delete_downloaded(self) -> tuple[int, list[str]]:
         """Delete every downloaded model through lemond, so its registry matches the disk."""
         # A failed pull keeps its files to resume, but lemond calls that model not downloaded.
-        with self._lock:
+        with self._decision_lock:
             if self._decision_users:
                 return 0, ["Cancel the FastFlowLM download or unload the decision model before clearing NPU storage."]
         on_disk = {checkpoint for _, checkpoint in self.model_folders() if checkpoint is not None}
