@@ -65,7 +65,7 @@ test("Try stays closed when the backend refuses the model", async () => {
 
 test("Hub configuration carries an exact variant without changing settings or opening Try", () => {
   const sent = backendStoring("d1:2b");
-  const request = { model: "d1-omni-2b", backend: "llama.cpp" } as const;
+  const request = { available: true, model: "d1-omni-2b", backend: "llama.cpp" } as const;
   useSettingsDialogStore.getState().openDialog("api-keys", {
     scrollTarget: "api-keys-decision-api",
     decisionVariant: request,

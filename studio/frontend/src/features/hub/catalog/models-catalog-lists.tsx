@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { discoverPlaceholder } from "../lib/decision-variants";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import {
@@ -110,6 +111,7 @@ export function DiscoverList({
   query,
   scrollElement,
   scrollMargin = 0,
+  decisionOnly = false,
   suppressEmptyState = false,
   sentinelRef,
   searchError,
@@ -137,6 +139,7 @@ export function DiscoverList({
   query: string;
   scrollElement: HTMLDivElement | null;
   scrollMargin?: number;
+  decisionOnly?: boolean;
   suppressEmptyState?: boolean;
   sentinelRef: Ref<HTMLDivElement>;
   searchError: string | null;
@@ -169,90 +172,97 @@ export function DiscoverList({
       ? RESULT_CARD_MOBILE_HEIGHT_PX
       : RESULT_CARD_HEIGHT_PX;
 
+  const placeholder = discoverPlaceholder({
+    decisionOnly,
+    suppressEmptyState,
+    online,
+    searchError,
+    hasMore,
+    isLoading,
+  });
+
   return (
     <>
-      {online || discoverRows.length > 0 ? (
-        discoverRows.length > 0 ? (
-          <>
-            <VirtualRows
-              items={discoverRows}
-              scrollElement={scrollElement}
-              scrollMargin={scrollMargin}
-              columns={columns}
-              rowHeight={rowHeight}
-              cellHeight={cellHeight}
-              getKey={(row) => row.id}
-              renderRow={(row) =>
-                isSplit ? (
-                  <ResultSplitRow
-                    row={row}
-                    deviceType={deviceType}
-                    isDataset={isDataset}
-                    selected={row.id === selectedId}
-                    showFormatDot={showFormatDots}
-                    onSelect={onSelect}
-                  />
-                ) : (
-                  <ResultCard
-                    row={row}
-                    deviceType={deviceType}
-                    isDataset={isDataset}
-                    showFormatDot={showFormatDots}
-                    onSelect={onSelect}
-                  />
-                )
-              }
-            />
-            {/* searchFailure, not `online`: that is the backoff TTL, which
+      {!decisionOnly && discoverRows.length > 0 ? (
+        <>
+          <VirtualRows
+            items={discoverRows}
+            scrollElement={scrollElement}
+            scrollMargin={scrollMargin}
+            columns={columns}
+            rowHeight={rowHeight}
+            cellHeight={cellHeight}
+            getKey={(row) => row.id}
+            renderRow={(row) =>
+              isSplit ? (
+                <ResultSplitRow
+                  row={row}
+                  deviceType={deviceType}
+                  isDataset={isDataset}
+                  selected={row.id === selectedId}
+                  showFormatDot={showFormatDots}
+                  onSelect={onSelect}
+                />
+              ) : (
+                <ResultCard
+                  row={row}
+                  deviceType={deviceType}
+                  isDataset={isDataset}
+                  showFormatDot={showFormatDots}
+                  onSelect={onSelect}
+                />
+              )
+            }
+          />
+          {/* searchFailure, not `online`: that is the backoff TTL, which
                 lapses on a timer, so the notice and its Retry vanished before
                 anything had proved recovery. The cause clears on success. It
                 covers the avatar and card case too, which marks the same origin
                 without the listing ever failing. */}
-            {(hasMore || searchError || searchFailure) && (
-              <DiscoverFetchMoreFooter
-                hasActiveFilters={hasActiveFilters}
-                isLoadingMore={isLoadingMore}
-                onFetchMore={onFetchMore}
-                // searchFailure too: infinite scroll is gated on reachability, so the button would be inert.
-                failed={Boolean(searchError || searchFailure)}
-                failureText={searchFailure?.message ?? searchError ?? ""}
-                onRetry={onRetry}
-              />
-            )}
-          </>
-        ) : suppressEmptyState ? null : searchError ? (
-          <NetworkErrorState
-            message={searchError}
-            failure={searchFailure}
-            onRetry={onRetry}
-            resourceLabel={isDataset ? "datasets" : "models"}
-          />
-        ) : hasMore ? (
-          <DiscoverFetchMoreState
-            scannedCount={scannedCount}
-            hasActiveFilters={hasActiveFilters}
-            isLoadingMore={isLoadingMore}
-            onFetchMore={onFetchMore}
-            onClearFilters={onClearFilters}
-          />
-        ) : isLoading ? (
-          <SkeletonList />
-        ) : (
-          <EmptyState
-            icon={query.trim() ? Search01Icon : CubeIcon}
-            title={
-              query.trim()
-                ? `No matching ${isDataset ? "datasets" : "models"}`
-                : `No ${isDataset ? "datasets" : "models"} available`
-            }
-            body={
-              query.trim()
-                ? "Try a broader search or remove some filters."
-                : "The current filters are excluding every result."
-            }
-          />
-        )
-      ) : suppressEmptyState ? null : (
+          {(hasMore || searchError || searchFailure) && (
+            <DiscoverFetchMoreFooter
+              hasActiveFilters={hasActiveFilters}
+              isLoadingMore={isLoadingMore}
+              onFetchMore={onFetchMore}
+              // searchFailure too: infinite scroll is gated on reachability, so the button would be inert.
+              failed={Boolean(searchError || searchFailure)}
+              failureText={searchFailure?.message ?? searchError ?? ""}
+              onRetry={onRetry}
+            />
+          )}
+        </>
+      ) : placeholder === "error" ? (
+        <NetworkErrorState
+          message={searchError ?? ""}
+          failure={searchFailure}
+          onRetry={onRetry}
+          resourceLabel={isDataset ? "datasets" : "models"}
+        />
+      ) : placeholder === "more" ? (
+        <DiscoverFetchMoreState
+          scannedCount={scannedCount}
+          hasActiveFilters={hasActiveFilters}
+          isLoadingMore={isLoadingMore}
+          onFetchMore={onFetchMore}
+          onClearFilters={onClearFilters}
+        />
+      ) : placeholder === "loading" ? (
+        <SkeletonList />
+      ) : placeholder === "empty" ? (
+        <EmptyState
+          icon={query.trim() ? Search01Icon : CubeIcon}
+          title={
+            query.trim()
+              ? `No matching ${isDataset ? "datasets" : "models"}`
+              : `No ${isDataset ? "datasets" : "models"} available`
+          }
+          body={
+            query.trim()
+              ? "Try a broader search or remove some filters."
+              : "The current filters are excluding every result."
+          }
+        />
+      ) : placeholder === "offline" ? (
         <NetworkErrorState
           // The raw SDK error includes the request URL (with the query), so prefer the classified one.
           message={searchFailure ? "" : (searchError ?? "")}
@@ -261,9 +271,9 @@ export function DiscoverList({
           onSwitchDevice={onSwitchDevice}
           resourceLabel={isDataset ? "datasets" : "models"}
         />
-      )}
+      ) : null}
 
-      <div ref={sentinelRef} className="h-px" />
+      {!decisionOnly && <div ref={sentinelRef} className="h-px" />}
     </>
   );
 }

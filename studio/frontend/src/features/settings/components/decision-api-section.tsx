@@ -79,6 +79,7 @@ import {
 } from "../api/systemone";
 import {
   DECISION_MODEL_LABELS,
+  decisionSelection,
   isClefDecisionModel,
 } from "../lib/decision-model-labels";
 import {
@@ -162,7 +163,8 @@ export function DecisionApiSection({
   const [error, setError] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
-  const variant = useSettingsDialogStore((s) => s.decisionVariant);
+  const requested = useSettingsDialogStore((s) => s.decisionVariant);
+  const variant = requested && decisionSelection(requested);
   const decisionTryRequested = useSettingsDialogStore(
     (s) => s.decisionTryRequested,
   );
@@ -339,7 +341,9 @@ export function DecisionApiSection({
       const nextModel = patch.model ?? settings?.model;
       const nextBackend =
         patch.backend ??
-        (patch.model && backend === "fastflowlm" ? "auto" : backend);
+        (patch.model && isDecisionDownload(patch.model)
+          ? "fastflowlm"
+          : patch.model && backend === "fastflowlm" ? "auto" : backend);
       const settingsPatch =
         downloadAfter && settings
           ? {
@@ -608,6 +612,12 @@ export function DecisionApiSection({
 
       <div>
         {errorLine}
+        {requested && !variant && (
+          <SettingsRow
+            label={modelLabel(requested.model)}
+            description={`${decisionRuntimeLabel(requested.backend)} is unavailable on this device.`}
+          />
+        )}
         {variant && (
           <SettingsRow
             label={modelLabel(variant.model)}

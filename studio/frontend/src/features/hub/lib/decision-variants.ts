@@ -99,3 +99,37 @@ export function matchesNpuChat(
       !model.supports_reasoning)
   );
 }
+
+export interface DecisionInventory {
+  session: string | null;
+  rows: DecisionVariant[];
+  failed: boolean;
+}
+
+export function failedCatalog(
+  previous: DecisionInventory,
+  session: string,
+  status?: number,
+): DecisionInventory {
+  const retain =
+    previous.session === session && status !== 401 && status !== 403;
+  return { session, rows: retain ? previous.rows : [], failed: true };
+}
+
+/** A local section replaces the terminal empty message, never the remote search's controls. */
+export function discoverPlaceholder(state: {
+  decisionOnly: boolean;
+  suppressEmptyState: boolean;
+  online: boolean;
+  searchError: string | null;
+  hasMore: boolean;
+  isLoading: boolean;
+}) {
+  if (!state.decisionOnly) {
+    if (!state.online) return "offline";
+    if (state.searchError) return "error";
+    if (state.hasMore) return "more";
+    if (state.isLoading) return "loading";
+  }
+  return state.suppressEmptyState ? null : "empty";
+}

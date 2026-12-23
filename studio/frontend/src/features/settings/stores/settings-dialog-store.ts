@@ -98,7 +98,7 @@ export interface TrainingApiRequest {
 export type ArchivedShelf = "chats" | "images" | "videos" | "audio";
 
 interface OpenDialogOptions {
-  decisionVariant?: { model: string; backend: Exclude<SystemOneBackend, "auto"> };
+  decisionVariant?: { available: boolean; model: string; backend: Exclude<SystemOneBackend, "auto"> };
   memoryScope?: { projectId: string | null };
   scrollTarget?: SettingsScrollTarget;
   focusFallback?: HTMLElement | null;

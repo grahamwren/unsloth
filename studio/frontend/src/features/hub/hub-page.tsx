@@ -1066,7 +1066,11 @@ export function ModelsPage() {
   const deferredFormatFilter = useDeferredValue(formatFilter);
   const deferredCapabilityFilters = useDeferredValue(capabilityFilters);
 
-  const decisionVariants = useDecisionCatalog(!isDatasetMode, tab);
+  const {
+    rows: decisionVariants,
+    failed: decisionsFailed,
+    retry: retryDecisions,
+  } = useDecisionCatalog(!isDatasetMode, tab);
   const decisionRepos = useMemo(
     () => new Set(decisionVariants.map((row) => row.repo.toLowerCase())),
     [decisionVariants],
@@ -1076,37 +1080,73 @@ export function ModelsPage() {
     : inventoryCapabilities;
   const decisionOnly =
     !isDatasetMode && picks.length === 1 && picks[0] === "decision";
-  const decisions = decisionRows(
-    decisionVariants,
-    formatFilter,
-    !isDiscoverTab,
-    query,
-    picks,
-  ).filter(
-    (row) =>
-      !isDiscoverTab ||
-      showNpuCatalog ||
-      (!activeChannel?.finetunableOnly &&
-        !hasSearchFilters &&
-        (uploaderPick === null || ownerScope === "all") &&
-        (!fitOnDeviceOnly ||
-          row.cached ||
-          row.backend === "fastflowlm" ||
-          rowFitsDevice({
-            id: row.repo,
-            downloads: 0,
-            likes: 0,
-            isGguf: row.backend === "llama.cpp",
-            estimatedSizeBytes: row.size_bytes,
-          }))),
+  const decisions = useMemo(
+    () =>
+      decisionRows(
+        decisionVariants,
+        formatFilter,
+        !isDiscoverTab,
+        query,
+        picks,
+      ).filter(
+        (row) =>
+          !isDiscoverTab ||
+          showNpuCatalog ||
+          (!activeChannel?.finetunableOnly &&
+            !hasSearchFilters &&
+            (uploaderPick === null || ownerScope === "all") &&
+            (!fitOnDeviceOnly ||
+              row.cached ||
+              row.backend === "fastflowlm" ||
+              rowFitsDevice({
+                id: row.repo,
+                downloads: 0,
+                likes: 0,
+                isGguf: row.backend === "llama.cpp",
+                estimatedSizeBytes: row.size_bytes,
+              }))),
+      ),
+    [
+      decisionVariants,
+      formatFilter,
+      isDiscoverTab,
+      query,
+      picks,
+      showNpuCatalog,
+      activeChannel,
+      hasSearchFilters,
+      uploaderPick,
+      ownerScope,
+      fitOnDeviceOnly,
+      rowFitsDevice,
+    ],
   );
-  const decisionList =
-    decisions.length > 0 ? (
-      <DecisionCatalog
-        rows={decisions}
-        showAll={decisionOnly || !!query.trim() || !isDiscoverTab}
-      />
-    ) : null;
+  const showAllDecisions = decisionOnly || !!query.trim() || !isDiscoverTab;
+  const decisionList = useMemo(() => {
+    if (!decisions.length && !decisionsFailed) return null;
+    return (
+      <>
+        {decisionsFailed && (
+          <div
+            role="alert"
+            className="flex items-center gap-3 px-3 py-2 text-ui-13"
+          >
+            Couldn’t refresh Decision models.
+            <button
+              type="button"
+              className="cursor-pointer underline"
+              onClick={retryDecisions}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {decisions.length > 0 && (
+          <DecisionCatalog rows={decisions} showAll={showAllDecisions} />
+        )}
+      </>
+    );
+  }, [decisions, decisionsFailed, retryDecisions, showAllDecisions]);
 
   const hasQuery = deferredDebouncedQuery.trim() !== "";
   const mode: DiscoverMode = isModelDiscover
@@ -2417,6 +2457,25 @@ export function ModelsPage() {
     setAllModelsView,
   ]);
 
+  const discoverHeader = useMemo(
+    () => (
+      <>
+        {catalogHeader}
+        {decisionList}
+      </>
+    ),
+    [catalogHeader, decisionList],
+  );
+  const deviceHeader = useMemo(
+    () => (
+      <>
+        {downloadedHeader}
+        {decisionList}
+      </>
+    ),
+    [downloadedHeader, decisionList],
+  );
+
   // The NPU list always splits; its pane follows ?npu, never a Hub repo left open in ?model.
   const detailOpen = showNpuCatalog ? selectedNpu !== null : urlModel !== null;
   const splitMode = showNpuCatalog || allModelsView === "split";
@@ -2537,19 +2596,10 @@ export function ModelsPage() {
               state={catalogState}
               pagination={catalogPagination}
               handlers={catalogHandlers}
+              decisionOnly={decisionOnly}
               suppressEmptyState={!!decisionList}
-              header={
-                <>
-                  {catalogHeader}
-                  {decisionList}
-                </>
-              }
-              downloadedHeader={
-                <>
-                  {downloadedHeader}
-                  {decisionList}
-                </>
-              }
+              header={discoverHeader}
+              downloadedHeader={deviceHeader}
               resetScrollKey={filterResetSignature}
               discoverView={allModelsView}
               inventorySort={inventorySort}

@@ -656,7 +656,7 @@ export function ModelSearchFiltersControl({
     ? onDeviceModels && onDevice.capabilities.length > 0
     : modalities.length > 0 ||
       (modelSections && capabilities.length > 0) ||
-      uploadersChanged ||
+      (showModelFilters && uploadersChanged) ||
       ((showModelFilters || datasetSections) && hasModelSearchFilters(value));
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -778,7 +778,7 @@ export function ModelSearchFiltersControl({
             </>
           )}
           {/* The Hub search's own scope, so it stays on ModelScope too; datasets take none. */}
-          {modelSections && (
+          {showModelFilters && (
             <SegmentedRow
               label="Uploader"
               about="Unsloth lists Unsloth's own uploads. All uploaders searches every account on the Hub; a search starts there."

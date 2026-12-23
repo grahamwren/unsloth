@@ -100,6 +100,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   header,
   downloadedHeader,
   scrollHeader,
+  decisionOnly = false,
   suppressEmptyState = false,
   resetScrollKey,
   discoverView,
@@ -111,6 +112,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   header?: ReactNode;
   downloadedHeader?: ReactNode;
   scrollHeader?: ReactNode;
+  decisionOnly?: boolean;
   suppressEmptyState?: boolean;
   resetScrollKey?: string;
   discoverView: AllModelsView;
@@ -435,6 +437,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 query={query}
                 scrollElement={discoverScrollEl}
                 scrollMargin={discoverHeaderHeight}
+                decisionOnly={decisionOnly}
                 suppressEmptyState={suppressEmptyState}
                 sentinelRef={sentinelRef}
                 searchError={searchError}

@@ -3,10 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { decisionSelection } from "../src/features/settings/lib/decision-model-labels.ts";
 import {
   decisionDetails,
   matchesNpuChat,
   decisionRows,
+  discoverPlaceholder,
+  failedCatalog,
   type DecisionVariant,
 } from "../src/features/hub/lib/decision-variants.ts";
 
@@ -96,4 +99,58 @@ test("NPU chat rows stay separate when combining Decision with other capabilitie
   assert.equal(matchesNpuChat(vision, ["decision"]), false);
   assert.equal(matchesNpuChat(vision, ["decision", "vision"]), true);
   assert.equal(matchesNpuChat(vision, ["decision", "text"]), false);
+});
+
+test("only the available Clef runtime can be selected in Decision settings", () => {
+  for (const backend of ["pytorch", "llama.cpp"] as const) {
+    const variant = { model: "clef-flash", backend };
+    assert.equal(decisionSelection({ ...variant, available: false }), null);
+    assert.deepEqual(
+      decisionSelection({ ...variant, available: true }),
+      variant,
+    );
+  }
+});
+
+test("a failed refresh retains only the current owner's rows and auth failures clear them", () => {
+  const previous = { session: "a", rows: [gguf], failed: false };
+  assert.deepEqual(failedCatalog(previous, "a", 503), {
+    ...previous,
+    failed: true,
+  });
+  assert.deepEqual(failedCatalog(previous, "b", 503).rows, []);
+  for (const code of [401, 403])
+    assert.deepEqual(failedCatalog(previous, "a", code).rows, []);
+});
+
+test("mixed Discover still shows Hub problems, progress and more results", () => {
+  const mixed = {
+    decisionOnly: false,
+    suppressEmptyState: true,
+    online: true,
+    searchError: null,
+    hasMore: false,
+    isLoading: false,
+  };
+  assert.equal(discoverPlaceholder(mixed), null);
+  assert.equal(discoverPlaceholder({ ...mixed, online: false }), "offline");
+  assert.equal(
+    discoverPlaceholder({ ...mixed, searchError: "failed" }),
+    "error",
+  );
+  assert.equal(discoverPlaceholder({ ...mixed, hasMore: true }), "more");
+  assert.equal(discoverPlaceholder({ ...mixed, isLoading: true }), "loading");
+  assert.equal(
+    discoverPlaceholder({ ...mixed, decisionOnly: true, online: false }),
+    null,
+  );
+  assert.equal(
+    discoverPlaceholder({
+      ...mixed,
+      decisionOnly: true,
+      suppressEmptyState: false,
+      online: false,
+    }),
+    "empty",
+  );
 });

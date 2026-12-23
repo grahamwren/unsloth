@@ -12,6 +12,7 @@ import {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
   getAuthToken,
+  getAuthSessionEpoch,
   getAuthSessionMark,
 } from "./session";
 
@@ -67,6 +68,18 @@ export function useTsidpSessionMark(): string | null {
   return useSyncExternalStore(
     subscribeSession,
     () => sessionAccount(getAuthToken())?.tsidp ? getAuthSessionMark() : null,
+    () => null,
+  );
+}
+
+export function useOwnerSessionMark(): string | null {
+  return useSyncExternalStore(
+    subscribeSession,
+    () => {
+      const account = sessionAccount(getAuthToken());
+      if (!account?.isOwner) return null;
+      return JSON.stringify([account.username, getAuthSessionMark(), getAuthSessionEpoch()]);
+    },
     () => null,
   );
 }

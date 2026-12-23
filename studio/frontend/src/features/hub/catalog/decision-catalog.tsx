@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { authFetch, useIsAccountOwner } from "@/features/auth";
+import { authFetch } from "@/features/auth";
+import { useOwnerSessionMark } from "@/features/auth/account-session";
 import {
   isDecisionDownload,
   useNpuCatalogStore,
@@ -13,38 +14,48 @@ import { useSettingsDialogStore } from "@/features/settings/stores/settings-dial
 import { useInventoryVersion } from "../stores/inventory-events";
 import {
   decisionDetails,
+  failedCatalog,
+  type DecisionInventory,
   type DecisionVariant,
 } from "../lib/decision-variants";
 
-const EMPTY: DecisionVariant[] = [];
+const EMPTY: DecisionInventory = { session: null, rows: [], failed: false };
 
 export function useDecisionCatalog(models: boolean, tab: string) {
-  const owner = useIsAccountOwner();
+  const session = useOwnerSessionMark();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const settingsOpen = useSettingsDialogStore((s) => s.open);
   const pulling = useNpuCatalogStore((s) =>
     Object.keys(s.progress).some(isDecisionDownload),
   );
   const inventoryVersion = useInventoryVersion();
-  const [rows, setRows] = useState(EMPTY);
+  const [inventory, setInventory] = useState(EMPTY);
   useEffect(() => {
-    if (!owner || !models) {
-      setRows(EMPTY);
+    if (!session || !models) {
+      setInventory(EMPTY);
       return;
     }
     if (settingsOpen) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const fail = (status?: number) => {
+      if (!signal.aborted)
+        setInventory((prev) => failedCatalog(prev, session, status));
+    };
     void authFetch("/api/settings/systemone/catalog", { signal })
       .then(async (res) => {
-        const data = res.ok ? await res.json() : EMPTY;
-        if (!signal.aborted) setRows(Array.isArray(data) ? data : EMPTY);
+        if (!res.ok) return fail(res.status);
+        const rows = await res.json();
+        if (!Array.isArray(rows)) return fail();
+        if (!signal.aborted) setInventory({ session, rows, failed: false });
       })
-      .catch(() => {
-        if (!signal.aborted) setRows(EMPTY);
-      });
+      .catch(() => fail());
     return () => controller.abort();
-  }, [owner, models, tab, settingsOpen, pulling, inventoryVersion]);
-  return owner && models ? rows : EMPTY;
+  }, [session, models, tab, settingsOpen, pulling, inventoryVersion, attempt]);
+  const current =
+    models && session && inventory.session === session ? inventory : EMPTY;
+  return { rows: current.rows, failed: current.failed, retry };
 }
 
 export function DecisionCatalog({
@@ -93,7 +104,11 @@ export function DecisionCatalog({
               onClick={() =>
                 useSettingsDialogStore.getState().openDialog("api-keys", {
                   scrollTarget: "api-keys-decision-api",
-                  decisionVariant: { model: row.name, backend: row.backend },
+                  decisionVariant: {
+                    model: row.name,
+                    backend: row.backend,
+                    available: row.available,
+                  },
                 })
               }
             >

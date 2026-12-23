@@ -26,3 +26,13 @@ export function decisionRuntimeLabel(backend: string): string {
   if (backend === "fastflowlm") return "FastFlowLM";
   return backend === "mlx" ? "MLX" : backend;
 }
+
+export function decisionSelection<T extends string>(request: {
+  model: string;
+  backend: T;
+  available: boolean;
+}) {
+  return request.available
+    ? { model: request.model, backend: request.backend }
+    : null;
+}
