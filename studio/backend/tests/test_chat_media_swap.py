@@ -1214,3 +1214,14 @@ def test_edit_only_generator_leaves_chat_loaded(monkeypatch):
     with pytest.raises(swap.SwapUnavailable, match = "only edits images"):
         asyncio.run(trip.run())
     assert chat.resident and not events
+
+
+def test_embedding_conflict_does_not_report_an_image_or_video_job():
+    from core.inference.gpu_scheduler import scheduler
+
+    log = Log()
+    chat = FakeChat(log)
+    trip = _trip(chat, FakeImage(log, chat = chat))
+    with scheduler.embedding(), pytest.raises(swap.SwapUnavailable, match = "GPU is busy"):
+        asyncio.run(trip.run())
+    assert chat.resident and not log

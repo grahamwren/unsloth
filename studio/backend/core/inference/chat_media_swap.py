@@ -325,7 +325,7 @@ class RoundTrip:
                 with scheduler.chat_swap():
                     return await self._run_held(snap, gate, total)
             except Busy as exc:
-                raise SwapUnavailable(ERR_MEDIA_BUSY) from exc
+                raise SwapUnavailable("Error: the GPU is busy. Try again shortly.") from exc
         finally:
             await gate.aclose()
 
