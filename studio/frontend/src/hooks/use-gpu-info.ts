@@ -86,7 +86,7 @@ export interface GpuInfo {
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
-  /** Capacity for GGUF fit when a host limit is smaller than a measured GTT heap. */
+  /** Host RAM cap used for conservative fit estimates. GPU residency may exceed it. */
   unifiedHostLimitGb?: number;
   /** Apple: `min(working set, free) * 0.85` (`_apple_metal_memory_budget_bytes`). Other host-shared pools: the pool less the OS reserve; null otherwise. */
   unifiedLoadBudgetGb?: number | null;

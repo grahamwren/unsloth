@@ -1175,19 +1175,21 @@ function TabButton({
 
 function FitBadge({
   status,
+  hostEstimate,
   estimateGb,
   sharedBudgetGb,
   revealOnHover = false,
   compact = false,
 }: {
   status: PickerFitStatus | null | undefined;
+  hostEstimate?: boolean;
   sharedBudgetGb?: number | null;
   estimateGb?: number;
   revealOnHover?: boolean;
   compact?: boolean;
 }) {
   const t = useT();
-  const verdict = pickerFitVerdict(status, sharedBudgetGb);
+  const verdict = pickerFitVerdict(status, sharedBudgetGb, hostEstimate);
   if (!verdict) {
     return null;
   }
@@ -1216,7 +1218,7 @@ function FitBadge({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {estimateGb != null && sharedBudgetGb != null && (
-          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, sharedBudgetGb))}</span>
+          <span className="block">{t(hostEstimate ? "picker.hostLoadEstimate" : "picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, sharedBudgetGb))}</span>
         )}
         {t(verdict.hintKey)}
       </TooltipContent>
@@ -5054,7 +5056,7 @@ export function ComposerModelPicker({
         ? (hubCheckpointFit.get(row.id.toLowerCase())?.status ?? null)
         : null;
     // No GPU: every load runs from RAM, so `ram` is no overage.
-    const dimmed = isOverBudget(fit) && !(fit === "ram" && noGpu) && !isChosen;
+    const dimmed = inferenceGpu.unifiedHostLimitGb == null && isOverBudget(fit) && !(fit === "ram" && noGpu) && !isChosen;
     const offerOpen = offer?.key === row.key;
     const paramLabel =
       row.kind === "hub" ? (hubParams.get(row.id.toLowerCase()) ?? null) : null;
@@ -5274,6 +5276,7 @@ export function ComposerModelPicker({
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
                   <FitBadge
+                    hostEstimate={(row.hub?.isGguf ? inferenceGpu : gpuInfo).unifiedHostLimitGb != null}
                     estimateGb={hubCheckpointFit.get(row.id.toLowerCase())?.estimateGb}
                     sharedBudgetGb={row.hub?.isGguf ? sharedBudgetGb : gpuInfo.unifiedLoadBudgetGb}
                     status={fit}
@@ -5839,7 +5842,7 @@ export function ComposerModelPicker({
               className={cn(
                 "truncate font-mono text-xs",
                 !onDevice &&
-                  fit === "oom" &&
+                  inferenceGpu.unifiedHostLimitGb == null && fit === "oom" &&
                   "!text-gray-500 dark:!text-gray-400",
               )}
             >
@@ -5859,7 +5862,8 @@ export function ComposerModelPicker({
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
             <FitBadge
-              status={fit}
+              hostEstimate={inferenceGpu.unifiedHostLimitGb != null}
+              status={loaded && inferenceGpu.unifiedHostLimitGb != null ? null : fit}
               sharedBudgetGb={sharedBudgetGb}
               estimateGb={sharedBudgetGb != null ? ggufVariantLoadGb(variant) : undefined}
             />
@@ -6788,7 +6792,7 @@ export function ComposerModelPicker({
                   {formatGroup(formatFilter, false)}
                   <DropdownMenuSeparator />
                   <Hint
-                    label={t("composerModelPicker.filter.fitOnlyHint")}
+                    label={inferenceGpu.unifiedHostLimitGb != null ? t("picker.hostEstimateHint") : t("composerModelPicker.filter.fitOnlyHint")}
                     side="left"
                   >
                     <DropdownMenuItem
@@ -6818,7 +6822,7 @@ export function ComposerModelPicker({
                           />
                         ) : null}
                       </span>
-                      {t("composerModelPicker.filter.fitOnly")}
+                      {inferenceGpu.unifiedHostLimitGb != null ? t("picker.hostEstimateFilter") : t("composerModelPicker.filter.fitOnly")}
                     </DropdownMenuItem>
                   </Hint>
                 </NonModalDropdownMenu>

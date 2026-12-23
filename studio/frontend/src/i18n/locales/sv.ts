@@ -1198,6 +1198,10 @@ export const sv = {
   },
   picker: {
     unifiedTightFit: "Snäv passform",
+    hostEstimateFilter: "Inom uppskattad RAM-gräns",
+    fitUncertain: "Osäkert om modellen ryms",
+    hostEstimateHint: "GPU:n kan använda mer än containerns RAM-gräns. Modellen kan kanske laddas, men mängden ledigt GPU-minne är osäker.",
+    hostLoadEstimate: "Beräknad användning {estimate} · Försiktig RAM-uppskattning {budget}",
     sharedLoadEstimate: "Beräknad användning {estimate} · Studio-budget {budget}",
     unifiedTightFitHint: "Kan laddas med kortare kontext eller köras långsammare på den här datorn.",
     residentToRun: "för att köra",

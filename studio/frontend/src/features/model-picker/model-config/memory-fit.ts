@@ -92,6 +92,7 @@ export interface MemoryFitCapacity {
   systemRamReserveDeficitGb?: number;
   /** GPU and host draw on the same memory, so an offloaded byte is not a freed one. */
   singleMemoryPool: boolean;
+  hostEstimate?: boolean;
   /** Resident bytes freed by unload. Free-memory verdicts only. */
   reclaimableTotalBytes?: number;
   reclaimableGpuBytes?: number;
@@ -343,6 +344,7 @@ export function resolveMemoryFit(
     advisory: resolveMemoryAdvisory(estimate, {
       cpuOnly,
       singleMemoryPool,
+      hostEstimate: capacity.hostEstimate,
       totalFit,
       combinedFit,
       hostShareFit,
@@ -360,6 +362,7 @@ export function resolveMemoryFit(
 interface AdvisoryVerdicts {
   cpuOnly?: boolean;
   singleMemoryPool: boolean;
+  hostEstimate?: boolean;
   totalFit: MemoryFitVerdict;
   combinedFit: MemoryFitVerdict;
   hostShareFit: MemoryFitVerdict;
@@ -459,6 +462,10 @@ export function resolveMemoryAdvisory(
     return null;
   }
   if (verdicts.singleMemoryPool) {
+    if (verdicts.hostEstimate && (verdicts.totalFit === "exceeds" ||
+        verdicts.hostPressured || verdicts.gpuPressured || verdicts.contextShrinks)) {
+      return { tone: "warn", text: tr("picker.hostEstimateHint") };
+    }
     if (verdicts.totalFit === "exceeds") {
       return {
         tone: "warn",

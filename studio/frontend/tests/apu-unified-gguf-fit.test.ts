@@ -118,6 +118,7 @@ test("the 8060S pod keeps physical GTT telemetry but prices GGUF loads within it
   );
   for (const [availableGb, vramFreeGb, expected] of [
     [15.25, 108.66, 12],
+    [13.63, 67, 10.25],
     [9.01, 103.57, 5.75],
     [3, 103.57, 0],
     [0, 103.57, 0],
@@ -141,7 +142,7 @@ test("the 8060S pod keeps physical GTT telemetry but prices GGUF loads within it
     for (const loadFreesResident of [false, true]) {
       for (const [size, verdict] of [
         [2, expected > 0 ? "fits" : "marginal"],
-        [8, expected === 12 ? "fits" : "marginal"],
+        [8, expected >= 10.2 ? "fits" : "marginal"],
         [18, "oom"],
       ] as const) {
         assert.equal(
@@ -415,7 +416,7 @@ test("Hub checkpoint estimates track shared memory pressure and stay silent befo
   const model = { totalParams: 13e9, isGguf: false } as Parameters<typeof useHubModelVram>[0];
   const gpu = strixHaloRocm({ totalGb: 16, availableGb: 15.25 });
   assert.deepEqual(useHubModelVram(model, gpu).vramInfo, {
-    est: 13.1, status: "exceeds", sharedBudgetGb: 12,
+    est: 13.1, status: "exceeds", sharedBudgetGb: 12, hostEstimate: true,
   });
   assert.equal(useHubModelVram(model, strixHaloRocm()).vramInfo?.status, "fits");
   assert.equal(useHubModelVram(model, { ...gpu, available: false, budgetKnown: false }).vramInfo, null);

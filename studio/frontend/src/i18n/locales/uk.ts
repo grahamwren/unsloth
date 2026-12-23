@@ -1248,6 +1248,10 @@ export const uk = {
   },
   picker: {
     unifiedTightFit: "Впритул",
+    hostEstimateFilter: "У межах оцінки ОЗП",
+    fitUncertain: "Може не вміститися",
+    hostEstimateHint: "GPU може перевищити ліміт ОЗП контейнера. Модель може завантажитися, але обсяг доступної пам’яті GPU невідомий.",
+    hostLoadEstimate: "Орієнтовне використання пам’яті {estimate} · Обережна оцінка ОЗП {budget}",
     sharedLoadEstimate: "Орієнтовне використання пам’яті {estimate} · Бюджет Studio {budget}",
     unifiedTightFitHint:
       "Може завантажитися з коротшим контекстом або працювати повільніше на цьому комп’ютері.",

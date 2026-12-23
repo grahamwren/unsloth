@@ -13,6 +13,7 @@ import type { SelectedModelView } from "../types";
 export interface ModelVramInfo {
   est: number;
   sharedBudgetGb?: number;
+  hostEstimate?: boolean;
   status: VramFitStatus;
 }
 
@@ -36,7 +37,7 @@ export function useHubModelVram(
       est,
       gpu.available ? (sharedBudgetGb ?? gpu.memoryTotalGb) : 0,
     );
-    return { est, status, sharedBudgetGb };
+    return { est, status, sharedBudgetGb, hostEstimate: gpu.unifiedHostLimitGb != null };
   }, [gpu, selectedModel]);
 
   return { vramInfo };

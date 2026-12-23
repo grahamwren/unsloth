@@ -1146,6 +1146,10 @@ export const ptBR = {
   },
   picker: {
     unifiedTightFit: "Ajuste apertado",
+    hostEstimateFilter: "Dentro da estimativa de RAM",
+    fitUncertain: "Capacidade incerta",
+    hostEstimateHint: "A GPU pode exceder o limite de RAM do contêiner. O modelo pode carregar, mas a memória disponível na GPU é incerta.",
+    hostLoadEstimate: "Carga estimada {estimate} · Estimativa conservadora de RAM {budget}",
     sharedLoadEstimate: "Carga estimada {estimate} · Orçamento do Studio {budget}",
     unifiedTightFitHint: "Pode carregar com um contexto menor ou rodar mais devagar neste computador.",
     residentToRun: "para rodar",

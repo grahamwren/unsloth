@@ -19,7 +19,7 @@ test("every quant list and cached GGUF row marks the quant each loaded model run
   assert.match(picker, /<LocalModelDeviceRow[\s\S]*?loadedQuants=\{\s*isGguf && !directGguf \? loadedQuantsFor\(m\.id\) : EMPTY_LOADED_QUANTS\s*\}/);
   assert.match(
     picker,
-    /loadedQuants\?\.some\(\(q\) => ggufVariantsMatchForPicker\(q, v\.quant\)\) \? \(\s*<span[^>]*>\s*loaded\s*<\/span>/,
+    /const running = loadedQuants\?\.some\(\(q\) => ggufVariantsMatchForPicker\(q, v\.quant\)\);[\s\S]*?running \? \(\s*<span[^>]*>\s*loaded\s*<\/span>/,
   );
   assert.match(
     picker,

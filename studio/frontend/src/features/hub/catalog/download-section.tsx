@@ -28,6 +28,7 @@ export function DownloadSection({
   gpuCount,
   audioCppCardGb,
   systemRamGb,
+  hostEstimate,
   sharedMemory,
   unifiedLoadBudgetGb,
   cachePath,
@@ -65,6 +66,7 @@ export function DownloadSection({
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  hostEstimate?: boolean;
   sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
@@ -100,6 +102,7 @@ export function DownloadSection({
         gpuCount={gpuCount}
         audioCppCardGb={audioCppCardGb}
         systemRamGb={systemRamGb}
+        hostEstimate={hostEstimate}
         sharedMemory={sharedMemory}
         unifiedLoadBudgetGb={unifiedLoadBudgetGb}
         cachePath={cachePath}

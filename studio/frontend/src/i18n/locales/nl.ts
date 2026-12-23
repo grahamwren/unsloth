@@ -1252,6 +1252,10 @@ export const nl = {
   },
   picker: {
     unifiedTightFit: "Krap",
+    hostEstimateFilter: "Binnen de RAM-schatting",
+    fitUncertain: "Onzeker of het past",
+    hostEstimateHint: "De GPU kan meer gebruiken dan de RAM-limiet van de container. Het model kan mogelijk laden, maar de beschikbare GPU-geheugenruimte is onzeker.",
+    hostLoadEstimate: "Geschat gebruik {estimate} · Voorzichtige RAM-schatting {budget}",
     sharedLoadEstimate: "Geschat gebruik {estimate} · Studio-budget {budget}",
     unifiedTightFitHint:
       "Wordt op deze computer mogelijk geladen met een kortere context of werkt langzamer.",

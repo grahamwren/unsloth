@@ -726,6 +726,8 @@ const CapabilityScope = createContext<readonly (keyof ModelCapabilities)[] | nul
   null,
 );
 
+const HostEstimate = createContext(false);
+
 /** Unified budget: non-null only on host-shared pools (Apple, APU, iGPU), where `marginal` means past it, not the VRAM Budget. */
 const UnifiedLoadBudget = createContext<number | null>(null);
 
@@ -739,23 +741,27 @@ function loadsOnAudioCpp(repoId: string): boolean {
 }
 
 function PickerScopes({
+  hostEstimate,
   capabilityScope,
   unifiedLoadBudgetGb,
   audioCppCardGb,
   children,
 }: {
   capabilityScope: readonly (keyof ModelCapabilities)[] | null;
+  hostEstimate: boolean;
   unifiedLoadBudgetGb: number | null;
   audioCppCardGb: number;
   children: ReactNode;
 }) {
   return (
     <CapabilityScope.Provider value={capabilityScope}>
-      <UnifiedLoadBudget.Provider value={unifiedLoadBudgetGb}>
-        <AudioCppCard.Provider value={audioCppCardGb}>
-          {children}
-        </AudioCppCard.Provider>
-      </UnifiedLoadBudget.Provider>
+      <HostEstimate.Provider value={hostEstimate}>
+        <UnifiedLoadBudget.Provider value={unifiedLoadBudgetGb}>
+          <AudioCppCard.Provider value={audioCppCardGb}>
+            {children}
+          </AudioCppCard.Provider>
+        </UnifiedLoadBudget.Provider>
+      </HostEstimate.Provider>
     </CapabilityScope.Provider>
   );
 }
@@ -929,7 +935,8 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const verdict = pickerFitVerdict(status, unifiedLoadBudgetGb);
+  const hostEstimate = useContext(HostEstimate);
+  const verdict = pickerFitVerdict(status, unifiedLoadBudgetGb, hostEstimate);
   if (!verdict) return null;
   return (
     <Tooltip delayDuration={0}>
@@ -958,7 +965,7 @@ function VramBadge({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {estimateGb != null && displayBudgetGb != null && (
-          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, displayBudgetGb))}</span>
+          <span className="block">{t(hostEstimate ? "picker.hostLoadEstimate" : "picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, displayBudgetGb))}</span>
         )}
         {t(verdict.hintKey)}
       </TooltipContent>
@@ -1262,7 +1269,7 @@ export function ModelRow({
   loaded = false,
   onClick,
   companionTable = false,
-  vramStatus,
+  vramStatus: forecast,
   vramEst,
   sharedBudgetGb,
   vramBudget,
@@ -1322,14 +1329,18 @@ export function ModelRow({
   className?: string;
 }) {
   const t = useT();
-  const exceeds = isOverBudget(vramStatus);
+  const hostEstimate = useContext(HostEstimate);
+  const vramStatus = hostEstimate && loaded ? null : forecast;
+  const exceeds = isOverBudget(vramStatus) && !hostEstimate;
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
   const showVramTooltip =
     vramEst != null && vramEst > 0 && gpuGb != null && gpuGb > 0;
   const vramTooltipText =
-    showVramTooltip && vramStatus && sharedBudgetGb != null && !vramBudget
-      ? t("picker.sharedLoadEstimate", sharedLoadEstimate(vramEst, sharedBudgetGb))
+    hostEstimate && vramStatus && (sharedBudgetGb == null || vramBudget)
+      ? t("picker.hostEstimateHint")
+      : showVramTooltip && vramStatus && sharedBudgetGb != null && !vramBudget
+      ? t(hostEstimate ? "picker.hostLoadEstimate" : "picker.sharedLoadEstimate", sharedLoadEstimate(vramEst, sharedBudgetGb))
       : showVramTooltip && vramStatus
       ? exceeds
         // "memory", not "VRAM": a `partial` GGUF splits across VRAM and RAM.
@@ -2825,6 +2836,7 @@ function GgufVariantExpander({
   const [hasVision, setHasVision] = useState<boolean | undefined>(undefined);
   const capabilityScope = useContext(CapabilityScope);
   // Diffusion loads never read it; keeping it out stops memory drift from re-planning downloads.
+  const hostEstimate = useContext(HostEstimate);
   const chatLoadBudgetGb = useContext(UnifiedLoadBudget);
   const unifiedLoadBudgetGb =
     diffusionLoad || loadsOnAudioCpp(repoId) ? null : chatLoadBudgetGb;
@@ -3273,7 +3285,8 @@ function GgufVariantExpander({
           group != null &&
           effectiveRecommendedByGroup.get(group.key) === v.quant;
         const fit = getVariantFit(v);
-        const oom = fit === "oom";
+        const running = loadedQuants?.some((q) => ggufVariantsMatchForPicker(q, v.quant));
+        const oom = fit === "oom" && !hostEstimate;
         const residentGb = audioCardGb > 0 ? v.estimated_resident_gb : null;
         const expectedBytes = ggufVariantExpectedBytes(v);
         const variantContext = ggufVariantContextLength(v, nativeContext);
@@ -3324,7 +3337,7 @@ function GgufVariantExpander({
                 <span className="ml-1.5 text-ui-9 font-sans font-medium text-amber-700 dark:text-amber-300">
                   incomplete
                 </span>
-              ) : loadedQuants?.some((q) => ggufVariantsMatchForPicker(q, v.quant)) ? (
+              ) : running ? (
                 <span className="ml-1.5 text-ui-9 font-sans font-medium text-green-600/90 dark:text-green-400/80">
                   loaded
                 </span>
@@ -3350,13 +3363,15 @@ function GgufVariantExpander({
               ) : null}
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
-              <VramBadge
-                status={
-                  diffusionLoad ? mediaGgufPickerStatus(fit) : fit
-                }
-                displayBudgetGb={sharedGgufLimitGb({ gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb })}
-                estimateGb={unifiedLoadBudgetGb != null ? ggufVariantLoadGb(v) : undefined}
-              />
+              {!(hostEstimate && running) && (
+                <VramBadge
+                  status={
+                    diffusionLoad ? mediaGgufPickerStatus(fit) : fit
+                  }
+                  displayBudgetGb={sharedGgufLimitGb({ gpuGb, gpuCount, budgetFraction, unifiedLoadBudgetGb })}
+                  estimateGb={unifiedLoadBudgetGb != null ? ggufVariantLoadGb(v) : undefined}
+                />
+              )}
               {residentGb ? (
                 <ResidentText
                   value={residentGbLabel(residentGb)}
@@ -7087,12 +7102,13 @@ export function HubModelPicker({
             aria-hidden={true}
             className="pointer-events-none size-3.5 rounded-full border-muted-foreground/70 [&_svg]:!size-2.5"
           />
-          Only show models that fit
+          {expanderBudgetGpu.unifiedHostLimitGb != null ? "Within RAM estimate" : "Only show models that fit"}
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom">
-        Hides models larger than this device's memory budget. Downloaded models
-        stay visible.
+        {expanderBudgetGpu.unifiedHostLimitGb != null
+          ? "Uses a conservative RAM estimate. Larger models may still load on the GPU."
+          : "Hides models larger than this device's memory budget."} Downloaded models stay visible.
       </TooltipContent>
     </Tooltip>
   );
@@ -8029,6 +8045,7 @@ export function HubModelPicker({
 
   return (
     <PickerScopes
+      hostEstimate={expanderBudgetGpu.unifiedHostLimitGb != null}
       capabilityScope={capabilityScope}
       audioCppCardGb={audioCardGb}
       unifiedLoadBudgetGb={diffusionLoad ? null : inferenceGpu.unifiedLoadBudgetGb ?? null}

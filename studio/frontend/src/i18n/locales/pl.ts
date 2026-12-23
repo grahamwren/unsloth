@@ -1250,6 +1250,10 @@ export const pl = {
   },
   picker: {
     unifiedTightFit: "Ciasne dopasowanie",
+    hostEstimateFilter: "W granicach szacowanej pamięci RAM",
+    fitUncertain: "Niepewna pojemność",
+    hostEstimateHint: "GPU może przekroczyć limit RAM kontenera. Model może się załadować, ale ilość dostępnej pamięci GPU jest niepewna.",
+    hostLoadEstimate: "Szacowane zużycie {estimate} · Ostrożne oszacowanie RAM {budget}",
     sharedLoadEstimate: "Szacowane zużycie {estimate} · Budżet Studio {budget}",
     unifiedTightFitHint:
       "Może wczytać się z krótszym kontekstem lub działać wolniej na tym komputerze.",

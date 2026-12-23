@@ -1147,6 +1147,10 @@ export const de = {
   },
   picker: {
     unifiedTightFit: "Knapp",
+    hostEstimateFilter: "Innerhalb der RAM-Schätzung",
+    fitUncertain: "Unklar, ob es passt",
+    hostEstimateHint: "Die GPU kann mehr als das RAM-Limit des Containers nutzen. Das Modell könnte laden, aber der verfügbare GPU-Speicher ist ungewiss.",
+    hostLoadEstimate: "Geschätzter Bedarf {estimate} · Konservative RAM-Schätzung {budget}",
     sharedLoadEstimate: "Geschätzter Bedarf {estimate} · Studio-Budget {budget}",
     unifiedTightFitHint: "Lädt auf diesem Computer eventuell nur mit kürzerem Kontext oder läuft langsamer.",
     residentToRun: "zum Ausführen",

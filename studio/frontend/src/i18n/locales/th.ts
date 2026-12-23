@@ -1194,6 +1194,10 @@ export const th = {
   },
   picker: {
     unifiedTightFit: "พอดีแบบเฉียดฉิว",
+    hostEstimateFilter: "ภายในค่าประมาณ RAM",
+    fitUncertain: "ยังไม่แน่ใจว่าพอหรือไม่",
+    hostEstimateHint: "GPU อาจใช้หน่วยความจำเกินขีดจำกัด RAM ของคอนเทนเนอร์ โมเดลอาจโหลดได้ แต่ยังไม่ทราบปริมาณหน่วยความจำ GPU ที่ใช้ได้",
+    hostLoadEstimate: "การใช้งานโดยประมาณ {estimate} · ค่าประมาณ RAM แบบเผื่อไว้ {budget}",
     sharedLoadEstimate: "การใช้งานโดยประมาณ {estimate} · งบหน่วยความจำ Studio {budget}",
     unifiedTightFitHint: "อาจโหลดด้วยบริบทที่สั้นลงหรือทำงานช้าลงบนคอมพิวเตอร์เครื่องนี้",
     residentToRun: "สำหรับการรัน",

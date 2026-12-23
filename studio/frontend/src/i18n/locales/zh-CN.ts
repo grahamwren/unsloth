@@ -1143,6 +1143,10 @@ export const zhCN = {
   },
   picker: {
     unifiedTightFit: "勉强可用",
+    hostEstimateFilter: "在内存估算范围内",
+    fitUncertain: "能否容纳尚不确定",
+    hostEstimateHint: "GPU 用量可能超过容器的内存限制。模型可能可以加载，但可用 GPU 内存尚不确定。",
+    hostLoadEstimate: "预计占用 {estimate} · 保守的内存估算 {budget}",
     sharedLoadEstimate: "预计占用 {estimate} · Studio 内存预算 {budget}",
     unifiedTightFitHint: "在这台电脑上可能以更短的上下文加载，或运行更慢。",
     residentToRun: "运行所需",

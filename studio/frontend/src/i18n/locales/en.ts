@@ -1150,6 +1150,10 @@ export const en = {
   },
   picker: {
     unifiedTightFit: "Tight fit",
+    hostEstimateFilter: "Within RAM estimate",
+    fitUncertain: "Fit uncertain",
+    hostEstimateHint: "GPU usage can exceed the container RAM limit. The model may load, but available GPU memory is uncertain.",
+    hostLoadEstimate: "Estimated load {estimate} · Conservative RAM estimate {budget}",
     sharedLoadEstimate: "Estimated load {estimate} · Studio budget {budget}",
     unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
     residentToRun: "to run",

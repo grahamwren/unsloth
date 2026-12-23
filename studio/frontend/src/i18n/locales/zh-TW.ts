@@ -1189,6 +1189,10 @@ export const zhTW = {
   },
   picker: {
     unifiedTightFit: "勉強可容納",
+    hostEstimateFilter: "在記憶體估算範圍內",
+    fitUncertain: "能否容納尚不確定",
+    hostEstimateHint: "GPU 用量可能超過容器的記憶體限制。模型可能可以載入，但可用的 GPU 記憶體尚不確定。",
+    hostLoadEstimate: "預估用量 {estimate} · 保守的記憶體估算 {budget}",
     sharedLoadEstimate: "預估用量 {estimate} · Studio 記憶體預算 {budget}",
     unifiedTightFitHint:
       "在這台電腦上可能會以較短的上下文載入，或執行速度較慢。",

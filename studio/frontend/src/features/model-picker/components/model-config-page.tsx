@@ -5033,6 +5033,7 @@ export function ModelConfigPage({
             systemRamReserveDeficitGb={memorySystemRamReserveDeficitGb}
             isUnifiedMemory={isAppleUnifiedMemory}
             singleMemoryPool={singleMemoryPool}
+            hostEstimate={inferenceGpu.unifiedHostLimitGb != null}
             reclaimableTotalBytes={reclaimableCredit.totalBytes}
             reclaimableGpuBytes={reclaimableCredit.gpuBytes}
             expanded={memoryBreakdownOpen}

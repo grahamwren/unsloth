@@ -1144,6 +1144,10 @@ export const ar = {
   },
   picker: {
     unifiedTightFit: "ملاءمة محدودة",
+    hostEstimateFilter: "ضمن تقدير الذاكرة",
+    fitUncertain: "السعة غير مؤكدة",
+    hostEstimateHint: "قد يتجاوز استخدام وحدة الرسومات حد ذاكرة الحاوية. قد يتم تحميل النموذج، لكن ذاكرة الرسومات المتاحة غير مؤكدة.",
+    hostLoadEstimate: "الاستخدام المقدّر {estimate} · تقدير متحفظ للذاكرة {budget}",
     sharedLoadEstimate: "الاستخدام المقدّر {estimate} · ميزانية Studio ‏{budget}",
     unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على هذا الجهاز.",
     residentToRun: "للتشغيل",

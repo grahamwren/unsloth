@@ -187,6 +187,7 @@ export function QuantBadge({
   fit,
   lookupTableBytes = 0,
   showFit = true,
+  hostEstimate,
   sharedMemory,
   unifiedLoadBudgetGb,
   estimateGb,
@@ -197,6 +198,7 @@ export function QuantBadge({
   fit: GgufFitClass;
   lookupTableBytes?: number;
   showFit?: boolean;
+  hostEstimate?: boolean;
   sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   estimateGb?: number;
@@ -207,11 +209,15 @@ export function QuantBadge({
   const meta = FIT_BADGE[fit];
   const sharedWarning = (sharedMemory || unifiedLoadBudgetGb != null) &&
     (fit === "marginal" || fit === "partial" || fit === "oom");
-  const hint = !sharedWarning ? meta.tooltip : fit === "oom"
+  const iconTone = hostEstimate && sharedWarning
+    ? FIT_BADGE.marginal.iconClassName
+    : meta.iconClassName;
+  const hint = hostEstimate && sharedWarning ? t("picker.hostEstimateHint")
+    : !sharedWarning ? meta.tooltip : fit === "oom"
     ? t("modelConfigPage.memoryEstimate.advisory.sharedExceeds")
     : t("picker.unifiedTightFitHint");
   const comparison = sharedWarning && unifiedLoadBudgetGb != null && estimateGb != null
-    ? t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))
+    ? t(hostEstimate ? "picker.hostLoadEstimate" : "picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))
     : null;
   const [tooltipArmed, setTooltipArmed] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
@@ -234,7 +240,7 @@ export function QuantBadge({
           <HugeiconsIcon
             icon={InformationCircleIcon}
             strokeWidth={2.25}
-            className={cn("size-3.5 shrink-0", meta.iconClassName)}
+            className={cn("size-3.5 shrink-0", iconTone)}
           />
         )}
         <span className="cap-centered min-w-0 truncate">{quant}</span>
@@ -247,7 +253,7 @@ export function QuantBadge({
           <HugeiconsIcon
             icon={InformationCircleIcon}
             strokeWidth={2.25}
-            className={cn("size-3.5 shrink-0", meta.iconClassName)}
+            className={cn("size-3.5 shrink-0", iconTone)}
           />
         )}
         <span className="cap-centered">{quant}</span>
@@ -603,6 +609,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked,
   liveActive,
   showFitInfo,
+  hostEstimate,
   sharedMemory,
   unifiedLoadBudgetGb,
   onSelect,
@@ -614,6 +621,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked: boolean;
   liveActive: boolean;
   showFitInfo: boolean;
+  hostEstimate?: boolean;
   sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   onSelect: (quant: string) => void;
@@ -662,6 +670,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
           fit={item.fit}
           lookupTableBytes={item.lookupTableBytes}
           showFit={showFitInfo}
+          hostEstimate={hostEstimate}
           sharedMemory={sharedMemory}
           unifiedLoadBudgetGb={unifiedLoadBudgetGb}
           estimateGb={item.estimateGb}
@@ -730,6 +739,7 @@ export function GgufDownloadCard({
   gpuCount,
   audioCppCardGb,
   systemRamGb,
+  hostEstimate,
   sharedMemory,
   unifiedLoadBudgetGb,
   cachePath,
@@ -754,6 +764,7 @@ export function GgufDownloadCard({
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  hostEstimate?: boolean;
   sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
@@ -1282,7 +1293,8 @@ export function GgufDownloadCard({
                     estimateGb={ggufVariantLoadGb(selected)}
                     fit={selectedFit ?? "oom"}
                     lookupTableBytes={ggufVariantLookupTableBytes(selected)}
-                    showFit={showFitInfo}
+                    showFit={showFitInfo && !(hostEstimate && selectedIsActive)}
+                    hostEstimate={hostEstimate}
                     sharedMemory={sharedMemory}
                     unifiedLoadBudgetGb={displayBudgetGb}
                   />
@@ -1370,7 +1382,8 @@ export function GgufDownloadCard({
                       (isActive && item.key === activeVariantKey)
                     }
                     liveActive={liveActive}
-                    showFitInfo={showFitInfo}
+                    showFitInfo={showFitInfo && !(hostEstimate && isActive && item.key === activeVariantKey)}
+                    hostEstimate={hostEstimate}
                     sharedMemory={sharedMemory}
                     unifiedLoadBudgetGb={displayBudgetGb}
                     onSelect={handleSelectVariant}

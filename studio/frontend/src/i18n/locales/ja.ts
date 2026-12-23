@@ -1144,6 +1144,10 @@ export const ja = {
   },
   picker: {
     unifiedTightFit: "ぎりぎり",
+    hostEstimateFilter: "RAM の見積もり内",
+    fitUncertain: "収まるか不明",
+    hostEstimateHint: "GPU の使用量はコンテナの RAM 上限を超える場合があります。モデルを読み込める可能性はありますが、利用可能な GPU メモリは不明です。",
+    hostLoadEstimate: "推定使用量 {estimate} · RAM の控えめな見積もり {budget}",
     sharedLoadEstimate: "推定使用量 {estimate} · Studio のメモリ予算 {budget}",
     unifiedTightFitHint: "このコンピューターでは短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
     residentToRun: "実行に必要",

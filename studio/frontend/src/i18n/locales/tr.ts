@@ -1236,6 +1236,10 @@ export const tr = {
   },
   picker: {
     unifiedTightFit: "Sınırda",
+    hostEstimateFilter: "RAM tahmini dahilinde",
+    fitUncertain: "Sığıp sığmayacağı belirsiz",
+    hostEstimateHint: "GPU kullanımı konteynerin RAM sınırını aşabilir. Model yüklenebilir ancak kullanılabilir GPU belleği belirsiz.",
+    hostLoadEstimate: "Tahmini kullanım {estimate} · Temkinli RAM tahmini {budget}",
     sharedLoadEstimate: "Tahmini kullanım {estimate} · Studio bütçesi {budget}",
     unifiedTightFitHint:
       "Bu bilgisayarda daha kısa bir bağlamla yüklenebilir veya daha yavaş çalışabilir.",

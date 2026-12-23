@@ -1180,6 +1180,10 @@ export const he = {
   },
   picker: {
     unifiedTightFit: "התאמה צפופה",
+    hostEstimateFilter: "במסגרת הערכת ה-RAM",
+    fitUncertain: "הקיבולת אינה ודאית",
+    hostEstimateHint: "השימוש בזיכרון ה-GPU עשוי לחרוג ממגבלת ה-RAM של הקונטיינר. ייתכן שהמודל ייטען, אך כמות זיכרון ה-GPU הזמין אינה ודאית.",
+    hostLoadEstimate: "שימוש משוער {estimate} · הערכת RAM שמרנית {budget}",
     sharedLoadEstimate: "שימוש משוער {estimate} · תקציב Studio ‏{budget}",
     unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר במחשב הזה.",
     residentToRun: "להרצה",

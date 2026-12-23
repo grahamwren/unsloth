@@ -90,6 +90,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   isolateFirstCapability,
   datasetModalities,
   onDatasetModalitiesChange,
+  hostEstimate,
   fitOnDeviceOnly,
   onFitOnDeviceOnlyChange,
   onManageLocalFolders,
@@ -142,6 +143,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   datasetModalities: DatasetModality[];
   onDatasetModalitiesChange: (value: DatasetModality[]) => void;
   /** Shared with the chat model selector: hide models over the device budget. */
+  hostEstimate?: boolean;
   fitOnDeviceOnly: boolean;
   onFitOnDeviceOnlyChange: (value: boolean) => void;
   onManageLocalFolders: () => void;
@@ -596,11 +598,13 @@ export const ModelsToolbar = memo(function ModelsToolbar({
                           aria-hidden={true}
                           className="pointer-events-none size-3.5 rounded-full [&_svg]:!size-2.5"
                         />
-                        Only show models that fit
+                        {hostEstimate ? "Within RAM estimate" : "Only show models that fit"}
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="bottom">
-                      Hides models larger than this device's memory budget.
+                      {hostEstimate
+                        ? "Uses a conservative RAM estimate. Larger models may still load on the GPU."
+                        : "Hides models larger than this device's memory budget."}{" "}
                       Downloaded models stay visible.
                     </TooltipContent>
                   </Tooltip>

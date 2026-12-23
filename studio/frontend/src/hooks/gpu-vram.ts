@@ -22,7 +22,7 @@ export interface GpuMemoryTotalsGb {
   total: number;
 }
 
-/** A container can see the whole GTT heap while only being allowed to charge part of it. */
+/** A smaller container RAM limit informs host estimates without bounding GPU residency. */
 export function unifiedHostLimitGb(
   devices: readonly MemoryTotalDevice[],
   hostGb: number,

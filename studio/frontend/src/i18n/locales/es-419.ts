@@ -1249,6 +1249,10 @@ export const es419 = {
   },
   picker: {
     unifiedTightFit: "Ajuste justo",
+    hostEstimateFilter: "Dentro de la estimación de RAM",
+    fitUncertain: "Capacidad incierta",
+    hostEstimateHint: "La GPU puede superar el límite de RAM del contenedor. El modelo podría cargarse, pero se desconoce la memoria disponible en la GPU.",
+    hostLoadEstimate: "Carga estimada {estimate} · Estimación conservadora de RAM {budget}",
     sharedLoadEstimate: "Carga estimada {estimate} · Presupuesto de Studio {budget}",
     unifiedTightFitHint:
       "Puede cargarse con un contexto más corto o funcionar más lento en esta computadora.",

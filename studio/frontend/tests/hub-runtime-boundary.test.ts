@@ -108,7 +108,7 @@ test("residency remains a cache mutation safety input", () => {
   );
   assert.match(
     hubPage,
-    /checkpointId: isSpeechOnlyStatus\(status\)\s*\? null\s*: resolveInferenceCheckpointId\(status\),/,
+    /const checkpointId = isSpeechOnlyStatus\(status\)\s*\? null\s*: resolveInferenceCheckpointId\(status\);[\s\S]*?adoptResidentModelStatus\([\s\S]*?checkpointId,/,
   );
   assert.match(hubPage, /speechOnly: isSpeechOnlyStatus\(status\),/);
   assert.doesNotMatch(hubPage, /setCheckpoint\(status\.active_model/);

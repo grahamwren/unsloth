@@ -64,8 +64,23 @@ export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
 export function pickerFitVerdict(
   status: PickerFitStatus | null | undefined,
   sharedBudgetGb?: number | null,
+  hostEstimate = false,
 ): FitVerdict | null {
   if (!status) return null;
+  if (
+    hostEstimate &&
+    (status === "oom" ||
+      status === "exceeds" ||
+      status === "partial" ||
+      status === "marginal" ||
+      status === "tight")
+  ) {
+    return {
+      labelKey: "picker.fitUncertain",
+      hintKey: "picker.hostEstimateHint",
+      tone: AMBER,
+    };
+  }
   if (sharedBudgetGb != null) {
     if (status === "oom") {
       return {

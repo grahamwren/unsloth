@@ -1243,6 +1243,10 @@ export const cs = {
   },
   picker: {
     unifiedTightFit: "Těsně se vejde",
+    hostEstimateFilter: "V rámci odhadu RAM",
+    fitUncertain: "Kapacita je nejistá",
+    hostEstimateHint: "GPU může překročit limit RAM kontejneru. Model se možná načte, ale dostupná paměť GPU je nejistá.",
+    hostLoadEstimate: "Odhad využití {estimate} · Opatrný odhad RAM {budget}",
     sharedLoadEstimate: "Odhad využití {estimate} · Rozpočet Studia {budget}",
     unifiedTightFitHint:
       "Na tomto počítači se model může načíst s kratším kontextem nebo běžet pomaleji.",

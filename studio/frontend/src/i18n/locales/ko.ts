@@ -1143,6 +1143,10 @@ export const ko = {
   },
   picker: {
     unifiedTightFit: "빠듯함",
+    hostEstimateFilter: "RAM 추정치 이내",
+    fitUncertain: "메모리 충족 여부 불확실",
+    hostEstimateHint: "GPU 사용량이 컨테이너 RAM 한도를 초과할 수 있습니다. 모델을 로드할 수도 있지만 사용 가능한 GPU 메모리는 확실하지 않습니다.",
+    hostLoadEstimate: "예상 사용량 {estimate} · 보수적인 RAM 추정치 {budget}",
     sharedLoadEstimate: "예상 사용량 {estimate} · Studio 메모리 예산 {budget}",
     unifiedTightFitHint: "이 컴퓨터에서는 더 짧은 컨텍스트로 로드되거나 느리게 실행될 수 있습니다.",
     residentToRun: "실행에 필요",

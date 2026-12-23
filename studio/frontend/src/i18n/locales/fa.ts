@@ -1238,6 +1238,10 @@ export const fa = {
   },
   picker: {
     unifiedTightFit: "جای تنگ",
+    hostEstimateFilter: "در محدودهٔ برآورد رم",
+    fitUncertain: "ظرفیت نامشخص",
+    hostEstimateHint: "مصرف GPU ممکن است از محدودیت رم کانتینر بیشتر باشد. شاید مدل بارگیری شود، اما میزان حافظهٔ در دسترس GPU مشخص نیست.",
+    hostLoadEstimate: "مصرف تخمینی {estimate} · برآورد محافظه‌کارانهٔ رم {budget}",
     sharedLoadEstimate: "مصرف تخمینی {estimate} · بودجهٔ Studio ‏{budget}",
     unifiedTightFitHint:
       "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این رایانه کندتر اجرا شود.",

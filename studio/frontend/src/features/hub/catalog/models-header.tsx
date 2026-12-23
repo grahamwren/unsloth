@@ -46,6 +46,7 @@ export function ModelsHeader({
   isDataset,
   gpuMemory,
   ramLabel,
+  ramLimited,
   coreLabel,
   onTitleClick,
 }: {
@@ -54,6 +55,7 @@ export function ModelsHeader({
   isDataset: boolean;
   gpuMemory: ReturnType<typeof hubGpuMemory>;
   ramLabel: string;
+  ramLimited: boolean;
   coreLabel: string;
   onTitleClick: () => void;
 }) {
@@ -125,7 +127,7 @@ export function ModelsHeader({
             </PopoverContent>
           </Popover>
         ) : gpuPill}
-        <StatPill icon={RamMemoryIcon} label="RAM" value={ramLabel} />
+        <StatPill icon={RamMemoryIcon} label={ramLimited ? "container RAM limit" : "RAM"} value={ramLabel} />
         <StatPill icon={CpuIcon} label="CPU" value={coreLabel} />
       </div>
     </header>

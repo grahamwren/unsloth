@@ -117,6 +117,7 @@ interface LocalOnDeviceCardProps {
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  hostEstimate?: boolean;
   unifiedLoadBudgetGb?: number | null;
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
@@ -271,6 +272,7 @@ export function LocalOnDeviceCard({
   gpuCount,
   audioCppCardGb,
   systemRamGb,
+  hostEstimate,
   unifiedLoadBudgetGb,
   unsupportedReason,
   onRun,
@@ -593,7 +595,8 @@ export function LocalOnDeviceCard({
                           lookupTableBytes={ggufVariantLookupTableBytes(
                             selectedVariant,
                           )}
-                          showFit={showFitInfo}
+                          hostEstimate={hostEstimate}
+                          showFit={showFitInfo && !(hostEstimate && isActive && ggufVariantsMatch(activeGgufVariant, selectedVariant.quant))}
                         />
                       ) : (
                         <span className="text-ui-12p5 text-muted-foreground">
@@ -670,7 +673,8 @@ export function LocalOnDeviceCard({
                               lookupTableBytes={ggufVariantLookupTableBytes(
                                 variant,
                               )}
-                              showFit={showFitInfo}
+                              hostEstimate={hostEstimate}
+                              showFit={showFitInfo && !(hostEstimate && isActive && ggufVariantsMatch(activeGgufVariant, variant.quant))}
                               variant="menu"
                               tooltipMode="lazy"
                             />

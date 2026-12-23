@@ -350,19 +350,22 @@ function ModelStatusChips({
 
   const vramTone = vramInfo
     ? vramInfo.status === "exceeds"
-      ? "danger"
+      ? vramInfo.hostEstimate ? "warning" : "danger"
       : vramInfo.status === "tight"
         ? "warning"
         : "success"
     : "success";
   const vramLabel = vramInfo
     ? vramInfo.status === "exceeds"
-      ? `Over ${vramInfo.sharedBudgetGb != null ? "Studio" : "VRAM"} budget · ~${vramInfo.est} GB`
+      ? vramInfo.hostEstimate ? `Fit uncertain · ~${vramInfo.est} GiB`
+      : `Over ${vramInfo.sharedBudgetGb != null ? "Studio" : "VRAM"} budget · ~${vramInfo.est} GB`
       : vramInfo.status === "tight"
         ? `Tight fit · ~${vramInfo.est} GB`
         : `Likely fits · ~${vramInfo.est} GB`
     : "";
-  const vramDetail = vramInfo
+  const vramDetail = vramInfo?.hostEstimate
+    ? "GPU allocations can exceed the container RAM limit. Actual fit depends on the driver and workload."
+    : vramInfo
     ? vramInfo.status === "exceeds"
       ? "A 4-bit load is likely to exceed the current GPU budget. Higher-precision loads need even more."
       : vramInfo.status === "tight"
@@ -475,7 +478,7 @@ function ModelStatusChips({
             {vramInfo.sharedBudgetGb == null
               ? `Estimated 4-bit memory load is around ${vramInfo.est} GB.`
               : `Estimated memory load is around ${vramInfo.est} GiB.`}
-            {vramInfo.sharedBudgetGb != null && ` Studio budget is ${vramInfo.sharedBudgetGb} GiB.`}
+            {vramInfo.sharedBudgetGb != null && ` ${vramInfo.hostEstimate ? "Conservative RAM estimate" : "Studio budget"} is ${vramInfo.sharedBudgetGb} GiB.`}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               {vramDetail}
             </span>
@@ -495,6 +498,7 @@ export type ModelInspectorRuntime = {
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  hostEstimate?: boolean;
   sharedMemory?: boolean;
   unifiedLoadBudgetGb?: number | null;
 };
@@ -540,6 +544,7 @@ export const ModelInspector = memo(function ModelInspector({
     gpuCount,
     audioCppCardGb,
     systemRamGb,
+    hostEstimate,
     sharedMemory,
     unifiedLoadBudgetGb,
   } = runtime;
@@ -862,6 +867,7 @@ export const ModelInspector = memo(function ModelInspector({
               gpuCount={gpuCount}
               audioCppCardGb={audioCppCardGb}
               systemRamGb={systemRamGb}
+              hostEstimate={hostEstimate}
               unifiedLoadBudgetGb={runsOnMediaRuntime ? null : unifiedLoadBudgetGb}
               preferredFile={preferredGgufFile}
               preferredFileIntent={preferredGgufFileIntent}
@@ -896,6 +902,7 @@ export const ModelInspector = memo(function ModelInspector({
               gpuCount={gpuCount}
               audioCppCardGb={audioCppCardGb}
               systemRamGb={systemRamGb}
+              hostEstimate={hostEstimate}
               sharedMemory={sharedMemory}
               unifiedLoadBudgetGb={
                 runsOnMediaRuntime ? null : unifiedLoadBudgetGb
@@ -1009,7 +1016,7 @@ export const ModelInspector = memo(function ModelInspector({
           isGguf={model.isGguf}
           chatOnly={chatOnly && !mlxRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={vramInfo}
+          vramInfo={hostEstimate && isActive ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(

@@ -63,3 +63,13 @@ test("shared picker warnings never promise that offloading will work", async () 
   }
   assert.equal(pickerFitVerdict("oom", null)?.hintKey, "composerModelPicker.fit.offloadsHint");
 });
+
+test("a host-based estimate alone cannot establish GPU fit on capped ROCm", async () => {
+  const { pickerFitVerdict } = await import("../src/features/model-picker/components/model-selector/fit-verdict.ts");
+  for (const status of ["oom", "exceeds", "partial", "marginal", "tight"] as const) {
+    const verdict = pickerFitVerdict(status, 10.25, true);
+    assert.equal(verdict?.labelKey, "picker.fitUncertain");
+    assert.equal(verdict?.hintKey, "picker.hostEstimateHint");
+  }
+  assert.equal(pickerFitVerdict("oom", 10.25)?.hintKey, "modelConfigPage.memoryEstimate.advisory.sharedExceeds");
+});

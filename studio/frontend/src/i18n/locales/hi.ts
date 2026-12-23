@@ -1145,6 +1145,10 @@ export const hi = {
   },
   picker: {
     unifiedTightFit: "तंग फ़िट",
+    hostEstimateFilter: "RAM अनुमान के भीतर",
+    fitUncertain: "फ़िट होना अनिश्चित है",
+    hostEstimateHint: "GPU का उपयोग कंटेनर की RAM सीमा से ज़्यादा हो सकता है। मॉडल लोड हो सकता है, लेकिन उपलब्ध GPU मेमोरी अनिश्चित है।",
+    hostLoadEstimate: "अनुमानित उपयोग {estimate} · RAM का सतर्क अनुमान {budget}",
     sharedLoadEstimate: "अनुमानित उपयोग {estimate} · Studio का बजट {budget}",
     unifiedTightFitHint: "इस कंप्यूटर पर छोटे कॉन्टेक्स्ट के साथ लोड हो सकता है या धीमा चल सकता है।",
     residentToRun: "चलाने के लिए",

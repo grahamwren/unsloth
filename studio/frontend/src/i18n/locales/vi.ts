@@ -1242,6 +1242,10 @@ export const vi = {
   },
   picker: {
     unifiedTightFit: "Sát giới hạn",
+    hostEstimateFilter: "Trong mức RAM ước tính",
+    fitUncertain: "Chưa chắc đủ bộ nhớ",
+    hostEstimateHint: "GPU có thể dùng nhiều hơn giới hạn RAM của vùng chứa. Mô hình có thể tải được, nhưng chưa rõ dung lượng bộ nhớ GPU khả dụng.",
+    hostLoadEstimate: "Mức dùng ước tính {estimate} · Ước tính RAM thận trọng {budget}",
     sharedLoadEstimate: "Mức dùng ước tính {estimate} · Ngân sách Studio {budget}",
     unifiedTightFitHint:
       "Có thể được nạp với ngữ cảnh ngắn hơn hoặc chạy chậm hơn trên máy tính này.",

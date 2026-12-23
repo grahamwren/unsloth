@@ -314,3 +314,20 @@ test("the shared warning compares against the binding fraction, and shared audio
     } else assert.match(text, /sharedExceeds/);
   }
 });
+
+test("the Hub explains a conservative AMD estimate and skips forecasts for the running quant", () => {
+  for (const isActive of [false, true]) {
+    const tree = loadCard(undefined, [{ ...VARIANTS[2], quant: "Q8_XL", downloaded: true, size_bytes: 40 * GiB }]).GgufDownloadCard({
+      repoId: "example/Qwen4-GGUF", gpuGb: 16, unifiedLoadBudgetGb: 10.25,
+      hostEstimate: true, isActive, activeQuant: isActive ? "Q8_XL" : null,
+    });
+    const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+    const text = JSON.stringify((trigger?.type as (props: unknown) => unknown)(trigger?.props));
+    assert.doesNotMatch(text, /sharedExceeds|still works|sharedLoadEstimate/);
+    if (isActive) assert.equal(trigger?.props.showFit, false);
+    else {
+      assert.match(text, /hostEstimateHint/);
+      assert.match(text, /10.25 GiB/);
+    }
+  }
+});

@@ -296,6 +296,7 @@ export function MemoryEstimateRow({
   systemRamReserveDeficitGb,
   isUnifiedMemory,
   singleMemoryPool,
+  hostEstimate,
   reclaimableTotalBytes,
   reclaimableGpuBytes,
   expanded,
@@ -323,6 +324,7 @@ export function MemoryEstimateRow({
   systemRamReserveDeficitGb?: number;
   isUnifiedMemory: boolean;
   singleMemoryPool: boolean;
+  hostEstimate?: boolean;
   reclaimableTotalBytes?: number;
   reclaimableGpuBytes?: number;
   expanded: boolean;
@@ -388,6 +390,7 @@ export function MemoryEstimateRow({
       usableSystemRamKnown,
       systemRamReserveDeficitGb,
       singleMemoryPool,
+      hostEstimate,
       reclaimableTotalBytes,
       reclaimableGpuBytes,
     },
@@ -448,6 +451,8 @@ export function MemoryEstimateRow({
           tone={
             overCapacity
               ? MEMORY_VALUE_TONE.exceeds
+              : hostEstimate && !cpuOnly && totalFit === "exceeds"
+                ? MEMORY_VALUE_TONE.tight
               : MEMORY_VALUE_TONE[singleMemoryPool || cpuOnly ? totalFit : gpuFit]
           }
         />

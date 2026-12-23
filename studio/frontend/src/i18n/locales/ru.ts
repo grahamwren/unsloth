@@ -1146,6 +1146,10 @@ export const ru = {
   },
   picker: {
     unifiedTightFit: "Впритык",
+    hostEstimateFilter: "В пределах оценки ОЗУ",
+    fitUncertain: "Может не поместиться",
+    hostEstimateHint: "GPU может использовать больше памяти, чем лимит ОЗУ контейнера. Модель может загрузиться, но объём доступной памяти GPU неизвестен.",
+    hostLoadEstimate: "Оценка расхода памяти {estimate} · Осторожная оценка ОЗУ {budget}",
     sharedLoadEstimate: "Оценка расхода памяти {estimate} · Бюджет Studio {budget}",
     unifiedTightFitHint: "На этом компьютере может загрузиться с более коротким контекстом или работать медленнее.",
     residentToRun: "для запуска",

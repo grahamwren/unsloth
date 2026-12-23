@@ -1242,6 +1242,10 @@ export const id = {
   },
   picker: {
     unifiedTightFit: "Pas-pasan",
+    hostEstimateFilter: "Dalam perkiraan RAM",
+    fitUncertain: "Kapasitas belum pasti",
+    hostEstimateHint: "Penggunaan GPU dapat melebihi batas RAM kontainer. Model mungkin dapat dimuat, tetapi memori GPU yang tersedia belum pasti.",
+    hostLoadEstimate: "Perkiraan penggunaan {estimate} · Estimasi RAM konservatif {budget}",
     sharedLoadEstimate: "Perkiraan penggunaan {estimate} · Anggaran Studio {budget}",
     unifiedTightFitHint:
       "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",

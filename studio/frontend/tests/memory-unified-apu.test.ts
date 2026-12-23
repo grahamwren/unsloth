@@ -511,7 +511,7 @@ test("the 8060S with a 512 MiB framebuffer and 112 GiB GTT stays within Linux RA
   }
 });
 
-test("the 8060S pod's GPU view cannot exceed the 16 GiB host limit", () => {
+test("the 8060S pod conservatively estimates fit from its 16 GiB host limit", () => {
   const devices = [{
     ...APU_POOL.devices[0], memoryTotalGb: 112, memoryFreeGb: 103.57,
     sharedMemory: true, sharedMemoryHostBackedGb: 112,
@@ -579,4 +579,17 @@ test("the 8060S load panel checks GPU and CPU placement against their own free b
   assert.equal(resolveFreeGpuCapacityGb({
     ...APU_POOL, devices: [{ ...device, memoryFreeKnown: false, memoryFreeGb: 0 }],
   }).known, false);
+});
+
+test("the 8060S model settings warn about uncertain GPU fit without relaxing the host check", () => {
+  const result = resolveMemoryFit({
+    totalBytes: 44807 * 1024 ** 2, gpuBytes: 36488 * 1024 ** 2,
+    kvEstimable: true, drafterKvUnsized: false, adaptersUnsized: false, moeOffloadUnmodelled: false,
+  }, {
+    gpuCapacityGb: 15.52, totalCapacityGb: 16, systemRamCapacityGb: 16,
+    freeGpuCapacityGb: 10.25, usableSystemRamGb: 10.25,
+    singleMemoryPool: true, hostEstimate: true,
+  }, enText);
+  assert.equal(result.totalFit, "exceeds");
+  assert.match(result.advisory?.text ?? "", /GPU usage can exceed the container RAM limit/);
 });

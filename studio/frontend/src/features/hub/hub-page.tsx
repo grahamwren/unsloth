@@ -104,7 +104,7 @@ import type {
   HfSortDirection,
   HfSortKey,
 } from "./hooks/use-hub-model-search";
-import { hubGpuMemory } from "./lib/gpu-memory";
+import { hubGpuMemory, reportedGpuResidencyGb } from "./lib/gpu-memory";
 import { useHubModelVram } from "./hooks/use-hub-model-vram";
 import { useModelsSelection } from "./hooks/use-models-selection";
 import { resolveSelectionUrlSync } from "./lib/selection-resolution";
@@ -127,7 +127,7 @@ import {
 import { inventoryRowMatches } from "./lib/inventory-search";
 import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
-import { residentModelIdMatches } from "./lib/model-identity";
+import { ggufVariantsMatch, residentModelIdMatches } from "./lib/model-identity";
 import {
   createHubModelConfigHandoff,
   type HubModelRunSelection,
@@ -494,6 +494,11 @@ export function ModelsPage() {
   const fitOnDeviceOnly = useChatRuntimeStore((s) => s.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore((s) => s.setFitOnDeviceOnly);
 
+  const [gpuResidency, setGpuResidency] = useState<{
+    checkpoint: string;
+    quant: string | null;
+    gib: number;
+  } | null>(null);
   const residentStatusSeq = useRef(0);
   const residentStatusSupersession = useRef<RefreshSupersession>({
     latest: null,
@@ -532,12 +537,15 @@ export function ModelsPage() {
           if (seq !== residentStatusSeq.current)
             return supersedingRefresh(residentStatusSupersession.current, seq);
           const store = useChatRuntimeStore.getState();
+          const checkpointId = isSpeechOnlyStatus(status) ? null : resolveInferenceCheckpointId(status);
+          const gib = reportedGpuResidencyGb(status);
+          setGpuResidency(checkpointId && gib != null && !store.modelLoading
+            ? { checkpoint: checkpointId, quant: status.gguf_variant ?? null, gib }
+            : null);
           adoptResidentModelStatus(
             {
               // Null for speech models: this page also writes params.checkpoint and would make it the chat model.
-              checkpointId: isSpeechOnlyStatus(status)
-                ? null
-                : resolveInferenceCheckpointId(status),
+              checkpointId,
               speechOnly: isSpeechOnlyStatus(status),
               ggufVariant: status.gguf_variant ?? null,
             },
@@ -577,7 +585,9 @@ export function ModelsPage() {
             },
           );
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (seq === residentStatusSeq.current) setGpuResidency(null);
+        });
       registerRefresh(residentStatusSupersession.current, seq, read);
       return read;
     },
@@ -1861,10 +1871,14 @@ export function ModelsPage() {
     unifiedLoadBudgetGb: ggufGpu.unifiedLoadBudgetGb,
     budgetFraction,
   });
-  const gpuMemory = mediaSelection ? hubGpuMemory(liveGpu)
+  const residentGb = gpuResidency && !loadingModel &&
+    residentModelIdMatches(gpuResidency.checkpoint, activeCheckpoint) &&
+    ggufVariantsMatch(gpuResidency.quant, activeGgufVariant)
+    ? gpuResidency.gib : undefined;
+  const gpuMemory = mediaSelection ? hubGpuMemory(liveGpu, undefined, false, residentGb)
     : selectedModel?.isGguf && ggufLimit != null
-      ? hubGpuMemory(ggufGpu, ggufLimit, ggufGpu !== inferenceGpu)
-      : hubGpuMemory(headerGpu, undefined, gpu !== liveGpu);
+      ? hubGpuMemory(ggufGpu, ggufLimit, ggufGpu !== inferenceGpu, residentGb)
+      : hubGpuMemory(headerGpu, undefined, gpu !== liveGpu, residentGb);
   const ramLabel =
     gpu.systemRamTotalGb > 0
       ? `${Math.round(gpu.systemRamTotalGb)} GiB`
@@ -2034,6 +2048,7 @@ export function ModelsPage() {
         inferenceGpu.systemRamAvailableGb > 0
           ? inferenceGpu.systemRamAvailableGb
           : undefined,
+      hostEstimate: (mediaSelection || !selectedModel?.isGguf ? liveGpu : ggufGpu).unifiedHostLimitGb != null,
       sharedMemory: mediaSelection ? liveGpu.loadDeviceSharesHostMemory : ggufGpu.memorySharedGb > 0,
       unifiedLoadBudgetGb: ggufGpu.unifiedLoadBudgetGb ?? null,
     }),
@@ -2050,6 +2065,8 @@ export function ModelsPage() {
       inferenceGpu.systemRamAvailableGb,
       ggufGpu.unifiedLoadBudgetGb,
       ggufGpu.memorySharedGb,
+      selectedModel?.isGguf,
+      liveGpu.unifiedHostLimitGb,
       mediaSelection,
       liveGpu.loadDeviceSharesHostMemory,
     ],
@@ -2363,6 +2380,7 @@ export function ModelsPage() {
         isDataset={isDatasetMode}
         gpuMemory={gpuMemory}
         ramLabel={ramLabel}
+        ramLimited={headerGpu.unifiedHostLimitGb != null}
         coreLabel={coreLabel}
         onTitleClick={handleResetToDiscover}
       />
@@ -2389,6 +2407,7 @@ export function ModelsPage() {
         isolateFirstCapability={firstPickArmed}
         datasetModalities={datasetModalities}
         onDatasetModalitiesChange={handlePopoverModalitiesChange}
+        hostEstimate={headerGpu.unifiedHostLimitGb != null}
         fitOnDeviceOnly={fitOnDeviceOnly}
         onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
         onManageLocalFolders={handleManageLocalFolders}
