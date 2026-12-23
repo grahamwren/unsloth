@@ -278,12 +278,14 @@ def _resident(kind, instance, repo, fallback):
     return {"id": _load_id(kind, instance), "name": name}
 
 
-def _publish(resources, resident, footprint):
+def _publish(resources, resident, footprint, *, estimated = False):
     for key, memory in footprint.items():
         if key in resources:
             entry = resident.copy()
             if memory and memory > 0:
                 entry["memory_gib"] = round(memory, 3)
+                if estimated:
+                    entry["memory_estimated"] = True
             resources[key].setdefault("residents", []).append(entry)
 
 
@@ -364,7 +366,7 @@ def _media_resident(kind, state, ids, resources, active):
         key = "gpu:apple" if index == 0 and "gpu:apple" in resources else f"gpu:{index}"
         if key in footprint:
             footprint[key] = (mib - headroom) / 1024
-    _publish(resources, resident, footprint)
+    _publish(resources, resident, footprint, estimated = True)
     return resident
 
 

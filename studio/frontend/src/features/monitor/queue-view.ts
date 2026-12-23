@@ -10,6 +10,7 @@ export type Schedule = {
       id: string;
       name: string;
       memory_gib?: number;
+      memory_estimated?: boolean;
       slots?: number;
       busy_slots?: number;
     }[];
@@ -86,7 +87,7 @@ type Job = Schedule["jobs"][number];
 export function explainJob(job: Job, jobs: Job[]) {
   if (job.state === "waiting") {
     const blockers = jobs
-      .filter((j) => j.state === "running" && job.blocked_by?.includes(j.id))
+      .filter((j) => j.id !== job.id && job.blocked_by?.includes(j.id))
       .map((j) => `#${j.id.slice(-8)}`);
     return [
       job.reason || "Waiting reason unavailable",
@@ -95,6 +96,7 @@ export function explainJob(job: Job, jobs: Job[]) {
       .filter(Boolean)
       .join(" · ");
   }
+  if (job.reason) return job.reason;
   const parallel = jobs.filter(
     (j) =>
       j.id !== job.id &&
@@ -107,7 +109,6 @@ export function explainJob(job: Job, jobs: Job[]) {
     job.model_id &&
     parallel.some((j) => j.model_id && j.model_id !== job.model_id);
   return [
-    job.reason,
     shared ? "Shares loaded weights" : null,
     separate ? "Running alongside another model" : null,
   ]

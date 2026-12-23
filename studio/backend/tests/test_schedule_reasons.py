@@ -114,6 +114,7 @@ def test_idle_diffusion_and_distinct_parallel_models(framework, monkeypatch):
     gpu, = schedule.snapshot(None, [])["resources"]
     chat, image = gpu["residents"]
     assert image["memory_gib"] == 4.5 and "secret" not in repr(gpu)
+    assert image["memory_estimated"] is True
     with active_generations.ActiveGeneration(threading.Event()) as active, schedule.image_request(), schedule.render_slot():
         active.attach_reservation(None, llama)
         first, second = schedule.snapshot(None, [])["jobs"]

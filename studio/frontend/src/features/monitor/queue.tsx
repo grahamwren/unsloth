@@ -229,6 +229,7 @@ export function useQueueWidgets(
                           </span>
                           {model.memory_gib != null && (
                             <span className="shrink-0 tabular-nums">
+                              {model.memory_estimated ? "Est. " : ""}
                               {model.memory_gib.toFixed(1)} GiB
                             </span>
                           )}

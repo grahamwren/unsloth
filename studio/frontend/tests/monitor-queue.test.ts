@@ -112,7 +112,7 @@ test("only simultaneous jobs on a common resource explain parallelism", () => {
   assert.equal(explainJob({ ...chat, model_id: undefined }, [image]), "");
 });
 
-test("blockers must be visible and still running", () => {
+test("blockers must be visible and distinct, including jobs ahead in the queue", () => {
   const waiting = {
     ...snapshot.jobs[0],
     reason: "Slots full",
@@ -157,5 +157,24 @@ test("past attempts use the same time units and preserve failures", () => {
   assert.deepEqual(
     recentJobs(runs, true).map((j) => j.reason),
     ["Failed"],
+  );
+});
+
+test("scheduler evidence takes precedence over inferred sharing", () => {
+  const chat = {
+    ...snapshot.jobs[1],
+    model_id: "q",
+    reason: "Running in parallel with shared model weights.",
+  };
+  assert.equal(explainJob(chat, [chat, { ...chat, id: "peer" }]), chat.reason);
+  const priority = { ...snapshot.jobs[0], id: "first" };
+  const waiting = {
+    ...snapshot.jobs[0],
+    reason: "Another queued job has priority.",
+    blocked_by: ["first"],
+  };
+  assert.equal(
+    explainJob(waiting, [priority, waiting]),
+    "Another queued job has priority. · Blocked by #first",
   );
 });
