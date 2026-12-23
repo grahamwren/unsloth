@@ -5020,6 +5020,7 @@ export const pl = {
         backendNone: "niedostępne",
         mediaImages: "Odczytuje tekst i obrazy.",
         mediaText: "Odczytuje tylko tekst.",
+        shareModel: "Zezwól klientom API na wybór {model} jako dodatkowego modelu",
         connectionImages: "Wysyłaj obrazy",
         connectionImagesDescription:
           "Przekazuj obrazy do tego połączenia. Tylko jeśli zdalny model je czyta: serwer obsługujący tylko tekst odrzuci żądanie.",

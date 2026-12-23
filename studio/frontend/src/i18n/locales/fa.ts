@@ -4956,6 +4956,7 @@ export const fa = {
         backendNone: "در دسترس نیست",
         mediaImages: "متن و تصویر را می‌خواند.",
         mediaText: "فقط متن را می‌خواند.",
+        shareModel: "به کلاینت‌های API اجازه دهید {model} را به‌عنوان مدل اضافی انتخاب کنند",
         connectionImages: "ارسال تصاویر",
         connectionImagesDescription:
           "تصاویر را به این اتصال بفرست. فقط اگر مدل راه\u200cدور آن\u200cها را می\u200cخواند: سرور فقط\u200cمتنی درخواست را رد می\u200cکند.",

@@ -4950,6 +4950,7 @@ export const sv = {
         backendNone: "inte tillgänglig",
         mediaImages: "Läser text och bilder.",
         mediaText: "Läser bara text.",
+        shareModel: "Tillåt API-klienter att välja {model} som extra modell",
         connectionImages: "Skicka bilder",
         connectionImagesDescription:
           "Vidarebefordra bilder till den här anslutningen. Bara om fjärrmodellen läser dem: en server som bara hanterar text avvisar förfrågan.",

@@ -4971,6 +4971,7 @@ export const vi = {
         backendNone: "không khả dụng",
         mediaImages: "Đọc văn bản và hình ảnh.",
         mediaText: "Chỉ đọc văn bản.",
+        shareModel: "Cho phép ứng dụng khách API chọn {model} làm mô hình bổ sung",
         connectionImages: "Gửi hình ảnh",
         connectionImagesDescription:
           "Chuyển tiếp hình ảnh tới kết nối này. Chỉ khi mô hình từ xa đọc được: máy chủ chỉ đọc văn bản sẽ từ chối yêu cầu.",

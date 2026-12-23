@@ -4842,6 +4842,7 @@ export const he = {
         backendNone: "לא זמין",
         mediaImages: "קורא טקסט ותמונות.",
         mediaText: "קורא טקסט בלבד.",
+        shareModel: "לאפשר ללקוחות API לבחור ב־{model} כמודל נוסף",
         connectionImages: "שליחת תמונות",
         connectionImagesDescription:
           "העברת תמונות לחיבור הזה. רק אם המודל המרוחק קורא אותן: שרת טקסט בלבד ידחה את הבקשה.",

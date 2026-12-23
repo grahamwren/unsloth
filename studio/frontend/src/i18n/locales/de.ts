@@ -4819,6 +4819,7 @@ export const de = {
         backendNone: "nicht verfügbar",
         mediaImages: "Liest Text und Bilder.",
         mediaText: "Liest nur Text.",
+        shareModel: "API-Clients dürfen {model} als zusätzliches Modell auswählen",
         connectionImages: "Bilder senden",
         connectionImagesDescription:
           "Bilder an diese Verbindung weiterleiten. Nur wenn das entfernte Modell sie liest: ein reiner Textserver lehnt die Anfrage ab.",

@@ -4764,6 +4764,7 @@ export const ar = {
         backendNone: "غير متاحة",
         mediaImages: "يقرأ النصوص والصور.",
         mediaText: "يقرأ النصوص فقط.",
+        shareModel: "السماح لعملاء API باختيار {model} كنموذج إضافي",
         connectionImages: "إرسال الصور",
         connectionImagesDescription:
           "أرسِل الصور إلى هذا الاتصال. فقط إذا كان النموذج البعيد يقرأها: خادمٌ نصي فقط سيرفض الطلب.",

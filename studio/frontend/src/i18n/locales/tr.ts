@@ -4970,6 +4970,7 @@ export const tr = {
         backendNone: "kullanılamıyor",
         mediaImages: "Metin ve görüntü okur.",
         mediaText: "Yalnızca metin okur.",
+        shareModel: "API istemcilerinin ek model olarak {model} seçmesine izin ver",
         connectionImages: "Görselleri gönder",
         connectionImagesDescription:
           "Görselleri bu bağlantıya ilet. Yalnızca uzak model onları okuyorsa: yalnızca metin okuyan bir sunucu isteği reddeder.",

@@ -35,6 +35,8 @@ export type SystemOneModel = {
 };
 
 export type SystemOneSettings = {
+  enabledModels: string[];
+  selectableModels: string[];
   enabled: boolean;
   enabledLocked: boolean;
   model: string;
@@ -77,6 +79,8 @@ export type SystemOneDownloadPlan = {
 };
 
 export type SystemOneSettingsPatch = {
+  enabledModels?: string[];
+  expectedEnabledModels?: string[];
   enabled?: boolean;
   model?: string;
   device?: SystemOneDevice;
@@ -96,6 +100,10 @@ type ApiSystemOneConnection = {
 };
 
 type ApiSystemOneSettings = {
+  // biome-ignore lint/style/useNamingConvention: API schema
+  enabled_models?: string[];
+  // biome-ignore lint/style/useNamingConvention: API schema
+  selectable_models?: string[];
   enabled: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   enabled_locked: boolean;
@@ -181,6 +189,8 @@ function publishSystemOneSettings(settings: SystemOneSettings) {
 
 function toApiPatch(patch: SystemOneSettingsPatch) {
   const {
+    enabledModels,
+    expectedEnabledModels,
     expectedEnabled,
     expectedModel,
     nativeCtx,
@@ -189,6 +199,14 @@ function toApiPatch(patch: SystemOneSettingsPatch) {
   } = patch;
   return {
     ...settings,
+    ...(enabledModels !== undefined && {
+      // biome-ignore lint/style/useNamingConvention: API schema
+      enabled_models: enabledModels,
+    }),
+    ...(expectedEnabledModels !== undefined && {
+      // biome-ignore lint/style/useNamingConvention: API schema
+      expected_enabled_models: expectedEnabledModels,
+    }),
     ...(nativeCtx !== undefined && { native_ctx: nativeCtx }),
     ...(inputModalities !== undefined && {
       // biome-ignore lint/style/useNamingConvention: API schema
@@ -204,6 +222,8 @@ function toApiPatch(patch: SystemOneSettingsPatch) {
 function fromApi(settings: ApiSystemOneSettings): SystemOneSettings {
   return {
     enabled: settings.enabled,
+    enabledModels: settings.enabled_models ?? [],
+    selectableModels: settings.selectable_models ?? [],
     enabledLocked: settings.enabled_locked,
     model: settings.model,
     modelLocked: settings.model_locked,

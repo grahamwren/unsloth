@@ -4720,6 +4720,7 @@ export const ja = {
         backendNone: "利用不可",
         mediaImages: "テキストと画像を読み取ります。",
         mediaText: "テキストのみ読み取ります。",
+        shareModel: "API クライアントが追加モデルとして {model} を選択できるようにする",
         connectionImages: "画像を送信",
         connectionImagesDescription:
           "この接続に画像を転送します。リモートのモデルが画像を読む場合だけです。テキストのみのサーバーはリクエストを拒否します。",

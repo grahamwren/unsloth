@@ -4821,6 +4821,7 @@ export const fr = {
         backendNone: "indisponible",
         mediaImages: "Lit le texte et les images.",
         mediaText: "Lit uniquement le texte.",
+        shareModel: "Autoriser les clients de l’API à choisir {model} comme modèle supplémentaire",
         connectionImages: "Envoyer les images",
         connectionImagesDescription:
           "Transmet les images à cette connexion. Seulement si le modèle distant les lit : un serveur texte seul refuse la requête.",

@@ -4702,6 +4702,7 @@ export const en = {
         backendNone: "unavailable",
         mediaImages: "Reads text and images.",
         mediaText: "Reads text only.",
+        shareModel: "Allow API clients to select {model} as an additional model",
         connectionImages: "Send images",
         connectionImagesDescription:
           "Forward images to this provider. Only when the remote model reads them: a text-only server refuses the request.",

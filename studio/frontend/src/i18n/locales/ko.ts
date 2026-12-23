@@ -4736,6 +4736,7 @@ export const ko = {
         backendNone: "사용할 수 없음",
         mediaImages: "텍스트와 이미지를 읽습니다.",
         mediaText: "텍스트만 읽습니다.",
+        shareModel: "API 클라이언트가 추가 모델로 {model}을 선택하도록 허용",
         connectionImages: "이미지 전송",
         connectionImagesDescription:
           "이 연결로 이미지를 전달합니다. 원격 모델이 이미지를 읽을 때만 켜세요. 텍스트 전용 서버는 요청을 거부합니다.",

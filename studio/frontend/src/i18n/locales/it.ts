@@ -4562,6 +4562,7 @@ export const it = {
         backendNone: "non disponibile",
         mediaImages: "Legge testo e immagini.",
         mediaText: "Legge solo testo.",
+        shareModel: "Consenti ai client API di scegliere {model} come modello aggiuntivo",
         connectionImages: "Invia immagini",
         connectionImagesDescription:
           "Inoltra le immagini a questa connessione. Solo se il modello remoto le legge: un server solo testo rifiuta la richiesta.",

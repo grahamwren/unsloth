@@ -832,6 +832,47 @@ export function DecisionApiSection({
             </SettingsRow>
           )}
 
+          {Array.from(
+            new Set([...settings.selectableModels, ...settings.enabledModels]),
+          ).map((name) => {
+            const shared = settings.enabledModels.includes(name);
+            if (name === settings.model && !shared) {
+              return null;
+            }
+            const label = t("settings.apiKeys.decisionApi.shareModel", {
+              model: name,
+            });
+            return (
+              <SettingsRow
+                key={name}
+                label={label}
+                description={
+                  settings.selectableModels.includes(name)
+                    ? settings.models.find((model) => model.name === name)?.label
+                    : t("settings.apiKeys.decisionApi.backendNone")
+                }
+              >
+                <Switch
+                  checked={shared}
+                  disabled={busy}
+                  aria-label={label}
+                  onCheckedChange={(on) =>
+                    void apply(
+                      {
+                        enabledModels: on
+                          ? [...settings.enabledModels, name]
+                          : settings.enabledModels.filter((id) => id !== name),
+                        expectedEnabledModels: settings.enabledModels,
+                        expectedModel: settings.model,
+                      },
+                      false,
+                    )
+                  }
+                />
+              </SettingsRow>
+            );
+          })}
+
           {isRemote && remote ? (
             <SettingsRow
               label={t("settings.apiKeys.decisionApi.connectionImages")}

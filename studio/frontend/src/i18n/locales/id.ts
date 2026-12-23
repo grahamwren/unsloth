@@ -4971,6 +4971,7 @@ export const id = {
         backendNone: "tidak tersedia",
         mediaImages: "Membaca teks dan gambar.",
         mediaText: "Hanya membaca teks.",
+        shareModel: "Izinkan klien API memilih {model} sebagai model tambahan",
         connectionImages: "Kirim gambar",
         connectionImagesDescription:
           "Teruskan gambar ke koneksi ini. Hanya jika model jarak jauh membacanya: server khusus teks akan menolak permintaan.",
