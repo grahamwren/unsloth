@@ -326,13 +326,16 @@ async def _gated_start_load(
             else (admission_gate(owner),)
         )
         async with contextlib.AsyncExitStack() as gates:
+            lifecycle = None
             for gate in needed:
-                await bounded(
+                entered = await bounded(
                     gates.enter_async_context(gate),
                     deadline,
                     kind = kind,
                     openai_errors = openai_errors,
                 )
+                if takes_the_gpu and gate is needed[0]:
+                    lifecycle = entered
             backend = backend_for(owner)
             if satisfied_by(await asyncio.to_thread(backend.status), name, pick):
                 return True
@@ -370,7 +373,13 @@ async def _gated_start_load(
                 hf_token = hf_token,
             )
             # Own task with a cap: a first-run native install can hold the gates for minutes
-            setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
+            async def start():
+                # The bounded gate entry, setup and exit can all run in
+                # different tasks. Only setup may yield the gate while queued.
+                with lifecycle.bind() if lifecycle is not None else contextlib.nullcontext():
+                    await _start_load(owner, pick, current_subject, hf_token)
+
+            setup = asyncio.ensure_future(start())
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
             with contextlib.suppress(asyncio.TimeoutError):

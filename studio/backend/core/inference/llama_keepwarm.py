@@ -540,46 +540,73 @@ def inference_lifecycle_busy() -> bool:
     return _lifecycle_lock.locked()
 
 
-_load_gate_owner = contextvars.ContextVar("load_gate_owner", default = None)
+# wait_for on Python <=3.11 can run __aenter__ in a different task
+# from __aexit__. Bind explicitly to the task performing the load.
+_gate_lock = threading.Lock()
+_load_gates = {}
 
 
 class _LoadGate:
-    """Only the load task may suspend its gate between handoff attempts."""
     def __init__(self):
-        self.task = asyncio.current_task()
         self.held = False
+        self.working = False
+        self.closed = False
 
-    def try_acquire(self):
-        if not self.held:
-            self.held = _lifecycle_lock.acquire(blocking = False)
-        return self.held
+    @contextlib.contextmanager
+    def bind(self):
+        task = asyncio.current_task()
+        with _gate_lock:
+            _load_gates[task] = self
+        try:
+            yield self
+        finally:
+            with _gate_lock:
+                _load_gates.pop(task, None)
 
     async def acquire(self):
-        while not self.try_acquire():
+        while not _lifecycle_lock.acquire(blocking = False):
             await asyncio.sleep(0.02)
+        self.held = True
 
-    def release(self):
-        if self.held:
+    def start_attempt(self):
+        with _gate_lock:
+            if not self.held:
+                self.held = _lifecycle_lock.acquire(blocking = False)
+            self.working = self.held
+            return self.held
+
+    def finish_attempt(self):
+        with _gate_lock:
+            self.working = False
+            if self.closed:
+                self._release()
+
+    def _release(self):
+        if self.held and not self.working:
             self.held = False
             _lifecycle_lock.release()
 
+    def release(self, *, close = False):
+        with _gate_lock:
+            self.closed |= close
+            self._release()
+
 
 def current_load_gate():
-    gate = _load_gate_owner.get()
-    return gate if gate and gate.task is asyncio.current_task() else None
+    with _gate_lock:
+        return _load_gates.get(asyncio.current_task())
 
 
 @contextlib.asynccontextmanager
 async def inference_lifecycle_gate():
-    """Protect a model swap, allowing unrelated inference between GPU attempts."""
+    """Keep the gate through a live worker even if the caller disconnects."""
     gate = _LoadGate()
     await gate.acquire()
-    token = _load_gate_owner.set(gate)
     try:
-        yield
+        with gate.bind():
+            yield gate
     finally:
-        _load_gate_owner.reset(token)
-        gate.release()
+        gate.release(close = True)
 
 
 def model_load_gate():

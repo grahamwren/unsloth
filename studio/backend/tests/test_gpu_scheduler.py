@@ -918,3 +918,29 @@ async def test_training_rechecks_speech_when_compatible_chat_leaves_queue(arbite
         arbiter.release(arbiter.CHAT)
     await asyncio.wait_for(task, 2)
     assert coordinated == ["stt"]
+
+
+@pytest.mark.anyio
+async def test_cancelled_load_keeps_lifecycle_until_worker_exits(arbiter):
+    from core.inference.llama_keepwarm import inference_lifecycle_gate, inference_lifecycle_busy
+
+    entered, release = threading.Event(), threading.Event()
+
+    def claim():
+        entered.set()
+        release.wait(3)
+
+    async def load():
+        async with inference_lifecycle_gate():
+            await arbiter.schedule_load(arbiter.CHAT, claim, {})
+
+    task = asyncio.create_task(load())
+    await until(entered.is_set)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    try:
+        assert inference_lifecycle_busy()
+    finally:
+        release.set()
+    await until(lambda: not inference_lifecycle_busy())

@@ -159,9 +159,13 @@ class Scheduler:
                     with self._lock:
                         if job.abandoned:
                             return
-                        if not gate.try_acquire():
+                        if not gate.start_attempt():
                             raise Busy("Inference activity in progress.")
-                return work()
+                try:
+                    return work()
+                finally:
+                    if gate is not None:
+                        gate.finish_attempt()
             finally:
                 with self._lock:
                     job.running = False

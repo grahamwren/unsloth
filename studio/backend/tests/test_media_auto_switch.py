@@ -2988,3 +2988,40 @@ def test_a_folded_active_cache_copy_still_wins_when_loadable(tmp_path, monkeypat
 
     pick = mas.resolve_local_media_model(repo, task = mas.IMAGE_TASK)
     assert pick is not None and pick.model_path == str(active_snapshot)
+
+
+def test_gpu_switch_yields_lifecycle_across_wait_for_and_setup_tasks(
+    flux, enabled, takes_the_gpu, backend, loads, monkeypatch
+):
+    """Emulate 3.11 wait_for even when running on 3.12+."""
+    from core.inference.gpu_scheduler import Busy
+
+    original = asyncio.wait_for
+    start = mas._start_load
+    attempts = []
+
+    async def legacy_wait_for(aw, timeout):
+        return await original(asyncio.ensure_future(aw), timeout)
+
+    async def setup(owner, *args):
+        def claim():
+            assert chat.inference_lifecycle_busy()
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise Busy()
+
+        async def observe():
+            await _until(lambda: attempts)
+            await _until(lambda: not chat.inference_lifecycle_busy(), timeout = 0.5)
+
+        observer = asyncio.create_task(observe())
+        await arb.schedule_load(owner, claim, {})
+        await observer
+        assert chat.inference_lifecycle_busy()
+        await start(owner, *args)
+
+    monkeypatch.setattr(asyncio, "wait_for", legacy_wait_for)
+    monkeypatch.setattr(mas, "_start_load", setup)
+    _switch("black-forest-labs/FLUX.1-dev")
+    assert len(attempts) == 2
+    assert not chat.inference_lifecycle_busy()
