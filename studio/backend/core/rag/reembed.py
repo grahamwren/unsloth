@@ -18,7 +18,7 @@ import uuid
 
 from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
-from core.rag.embedding_admission import wait_for_embeddings
+from core.rag.embedding_admission import EmbeddingWaitCancelled, wait_for_embeddings
 
 from . import config, embeddings, ingestion, store
 
@@ -33,7 +33,7 @@ _checked: set = set()
 _lock = threading.Lock()
 
 
-class _Stopped(Exception):
+class _Stopped(EmbeddingWaitCancelled):
     pass
 
 
@@ -140,7 +140,9 @@ def _media_vectors(rows, stored, model: str, on_progress):
 
 
 def _check_running(job):
-    if job.stop.is_set() or account_is_retired():
+    from utils.process_lifetime import is_process_shutting_down
+
+    if job.stop.is_set() or account_is_retired() or is_process_shutting_down():
         raise _Stopped
 
 

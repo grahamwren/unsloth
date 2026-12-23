@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
-from core.rag.embedding_admission import wait_for_embeddings
+from core.rag.embedding_admission import EmbeddingWaitCancelled, wait_for_embeddings
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
@@ -44,7 +44,7 @@ _TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled"}
 _RETIRE_JOIN_SECONDS = 10.0
 
 
-class _IngestionCancelled(Exception):
+class _IngestionCancelled(EmbeddingWaitCancelled):
     pass
 
 
@@ -246,11 +246,26 @@ class _EmbedQueue:
         if request in self._pending:
             self._pending.remove(request)
 
-    def _run_batch(self, pieces) -> None:
+    def _cancel_leader(self, leader, pieces, exc):
+        # The cancellation check belongs to this thread. Return untouched
+        # slices to the queue so another document can drive them itself.
+        with self._cond:
+            self._fail(leader, exc)
+            for request, start, _ in pieces:
+                if request.done:
+                    continue
+                request.scheduled = min(request.scheduled, start)
+                if request not in self._pending:
+                    self._pending.append(request)
+
+    def _run_batch(self, pieces, leader) -> None:
         """A failed shared batch retries each document alone, so one bad document fails only itself."""
         model_name = pieces[0][0].model_name
         try:
             vectors, identity = self._encode(pieces, model_name)
+        except EmbeddingWaitCancelled as exc:
+            self._cancel_leader(leader, pieces, exc)
+            return
         except Exception as exc:  # noqa: BLE001 - delivered to the owning documents
             # Admission already used the batch's wait budget. Splitting it
             # would multiply that delay by the number of documents.
@@ -259,10 +274,13 @@ class _EmbedQueue:
                     for request, _, _ in pieces:
                         self._fail(request, exc)
                 return
-            for piece in pieces:
+            for index, piece in enumerate(pieces):
                 request, start, end = piece
                 try:
                     vectors, identity = self._encode([piece], model_name)
+                except EmbeddingWaitCancelled as cancelled:
+                    self._cancel_leader(leader, pieces[index:], cancelled)
+                    return
                 except Exception as piece_exc:  # noqa: BLE001
                     with self._cond:
                         self._fail(request, piece_exc)
@@ -307,7 +325,7 @@ class _EmbedQueue:
                         self._linger(request.key)
                     pieces = self._take(request.key)
                 try:
-                    self._run_batch(pieces)
+                    self._run_batch(pieces, request)
                 except BaseException as exc:
                     # Never leave another document waiting on a slice that will not land.
                     with self._cond:
@@ -619,7 +637,11 @@ def _described(item, endpoint) -> str:
 
 
 def _check_embedding_wait():
+    from utils.process_lifetime import is_process_shutting_down
     from . import folder_sync
+
+    if is_process_shutting_down():
+        raise _IngestionCancelled
 
     if account_is_retired():
         raise job_leases.JobLeaseLost("Account is retired")
@@ -807,7 +829,7 @@ def _run(
     except _IngestionCancelled:
         _set_job(conn, job_id, status = "cancelled", stage = "cancelled")
         _emit(job_id, {"type": "error", "stage": "cancelled"})
-        logger.info("ingestion job %s cancelled by unlink", job_id)
+        logger.info("ingestion job %s cancelled", job_id)
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)
     except Exception as exc:  # noqa: BLE001 - report any failure to the client

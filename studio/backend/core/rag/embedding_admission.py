@@ -12,6 +12,10 @@ _local = threading.local()
 _wait = ContextVar("rag_embedding_wait", default = None)
 
 
+class EmbeddingWaitCancelled(Exception):
+    """The caller driving a shared batch cancelled before admission."""
+
+
 @contextmanager
 def embedding_operation(*, admitted = False):
     # A worker may outlive its cancelled asyncio caller. Do not inherit this
@@ -58,8 +62,11 @@ async def schedule_embedding(work, *, timeout, check, limit):
 
 
 @contextmanager
-def wait_for_embeddings(check, *, timeout = 30):
-    """Opt synchronous indexing workers into bounded waits at each batch boundary."""
+def wait_for_embeddings(check, *, timeout = 1800):
+    """Allow durable indexing jobs the scheduler's full transition timeout.
+    Archive writes use a shorter budget. A cancellation is checked at least
+    every 250 ms during backoff, before a batch can begin.
+    """
     token = _wait.set((check, timeout))
     try:
         yield

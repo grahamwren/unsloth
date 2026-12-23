@@ -463,3 +463,45 @@ def test_a_gpu_choice_that_loaded_on_cpu_keeps_per_document_calls(monkeypatch):
     assert not _real_gate(None)
     monkeypatch.setattr(embeddings, "_model", SimpleNamespace(device = "cuda:0"))
     assert _real_gate(None)
+
+
+def test_cancelled_leader_releases_unstarted_upload_to_its_own_worker(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference.gpu_scheduler import scheduler
+    from core.rag.embedding_admission import wait_for_embeddings
+
+    queue = ingestion._EmbedQueue()
+    leader_waiting = threading.Event()
+    upload_waiting = threading.Event()
+    cancelled = threading.Event()
+    monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda name: "identity")
+    calls = []
+    def encode(texts, **kwargs):
+        calls.append(texts)
+        return [[1] for _ in texts]
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    def linger(key):
+        leader_waiting.set()
+        assert queue._cond.wait_for(lambda: queue._queued(key) == 2, timeout = 2)
+    monkeypatch.setattr(queue, "_linger", linger)
+    def cancel_folder():
+        cancelled.set()
+        raise ingestion._IngestionCancelled
+    def ingest(text, check):
+        with wait_for_embeddings(check):
+            return queue.embed([text], "org/model")
+
+    with ThreadPoolExecutor(2) as pool:
+        with scheduler.chat_swap():
+            first = pool.submit(ingest, "folder", cancel_folder)
+            assert leader_waiting.wait(2)
+            monkeypatch.setattr(queue, "_linger", lambda key: None)
+            second = pool.submit(ingest, "upload", upload_waiting.set)
+            assert cancelled.wait(2)
+            with pytest.raises(ingestion._IngestionCancelled):
+                first.result(timeout = 2)
+            assert upload_waiting.wait(2)
+        assert second.result(timeout = 2)[0] == [[1]]
+    assert calls == [["upload"]]
