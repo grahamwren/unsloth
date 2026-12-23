@@ -43,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 args = sys.argv[1:]
 if args == ["version", "--json"]:
-    print(json.dumps({"version": os.environ.get("TEST_VERSION", "v1.0.17")}))
+    print(json.dumps({"version": os.environ["TEST_VERSION"]}))
     sys.exit()
 assert args[:2] == ["serve", "--decision"]
 tag = args[2]
@@ -97,6 +97,9 @@ def studio(tmp_path, monkeypatch):
     binary = tmp_path / "flm-bin"
     binary.write_text(f"#!{sys.executable}\n" + STUB)
     binary.chmod(0o755)
+    version = npu_backend._pinned_flm_version()
+    assert version
+    monkeypatch.setenv("TEST_VERSION", version)
     monkeypatch.setenv("UNSLOTH_FLM_NPU_BIN", str(binary))
     monkeypatch.setenv("FLM_CONFIG_PATH", "other.json")
     monkeypatch.setattr(fastflowlm, "sys", SimpleNamespace(platform = "linux"))
