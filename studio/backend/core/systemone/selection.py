@@ -14,29 +14,23 @@ ENABLED_MODELS_KEY = "systemone_enabled_models"
 
 
 def locked() -> bool:
-    return settings.enabled_locked() or settings.model_locked() or settings.device_locked()
-
-
-def grants() -> list[str] | None:
-    """None means the installation has never configured sharing. An empty list revokes it."""
-    stored = settings._owner_setting(ENABLED_MODELS_KEY)
-    if stored is None:
-        return None
-    if locked() or not isinstance(stored, list):
-        return []
-    # Keep uninstalled entries visible for revocation. Never surface paths or private names.
-    return list(dict.fromkeys(n for n in stored if isinstance(n, str) and _supported(n)))
+    return settings.enabled_locked() or settings.model_locked() or (
+        settings.device_locked() and settings.get_device() != "npu"
+    )
 
 
 def enabled_models() -> list[str]:
-    return grants() or []
+    # Suspended grants stay visible to the owner for revocation.
+    stored = settings._owner_setting(ENABLED_MODELS_KEY)
+    if not isinstance(stored, list):
+        return []
+    return list(dict.fromkeys(n for n in stored if isinstance(n, str) and _supported(n)))
 
 
 def caller_grants() -> list[str] | None:
-    names = grants()
-    if names is None and is_owner_context() and current_load_policy() is LoadPolicy.ANY:
-        return None  # Legacy unrestricted owner selection.
-    return names or []
+    if is_owner_context() and current_load_policy() is LoadPolicy.ANY:
+        return None  # Sharing controls other callers, never the owner's original access.
+    return [] if locked() else enabled_models()
 
 
 def _supported(name: str) -> bool:
@@ -64,8 +58,6 @@ def selectable_models() -> list[str]:
 
 
 def validate(names: list[str]) -> list[str]:
-    if locked():
-        raise ValueError("Decision API model sharing is locked by the environment.")
     # Removing a grant must still work when another shared package is missing.
     requested = set(names)
     only_removing = requested < set(enabled_models())

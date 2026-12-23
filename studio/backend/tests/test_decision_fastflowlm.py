@@ -317,7 +317,15 @@ def test_shared_omni_switches_without_replacing_the_configured_default(studio):
         return run_as(caller, client.post, "/v1/systemone", json = body)
 
     assert ask("default").json()["model"] == D1.name
+    restricted = replace(caller, load_policy = "never")
+    assert run_as(restricted, client.post, "/v1/systemone", json = dict(
+        model = "default", state = "refund", questions = QUESTIONS
+    )).status_code == 200
     assert ask(OMNI.name, images = [PNG], audio = [AUDIO]).json()["model"] == OMNI.name
+    cold = run_as(restricted, client.post, "/v1/systemone", json = dict(
+        model = "default", state = "refund", questions = QUESTIONS
+    ))
+    assert cold.status_code == 503 and cold.headers["Retry-After"] == "5"
     assert ask(D1.name, audio = [AUDIO]).status_code == 400
     assert runtime.status()["loaded_model"] == OMNI.name
     assert client.put(path, json = {"enabled_models": []}).status_code == 200
@@ -329,7 +337,7 @@ def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
     monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
     with pytest.raises(runtime.Unavailable) as error:
         decide()
-    assert error.value.status == 403
+    assert error.value.status == 503 and error.value.retry_after == 5
     monkeypatch.setattr(
         load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.BESIDE_ONLY
     )

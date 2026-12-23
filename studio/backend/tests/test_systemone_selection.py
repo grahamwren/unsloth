@@ -33,6 +33,7 @@ def store(monkeypatch):
 
     monkeypatch.setattr(studio_db, "get_app_setting", read)
     monkeypatch.setattr(studio_db, "upsert_app_settings", values.update)
+    monkeypatch.setattr(config, "runtime_unavailable_reason", lambda: None)
     monkeypatch.setattr(config, "gpu_available", lambda: False)
     monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
     for name in (TEXT, OMNI):
@@ -148,6 +149,19 @@ def test_legacy_owner_catalog_and_managed_default_only(client, calls):
     assert calls == ["laya-english", TEXT]
 
 
+def test_sharing_never_limits_the_owners_own_access(client, calls):
+    for names in ([OMNI], []):
+        assert client.put(SETTINGS, json = {"enabled_models": names}).is_success
+        assert "laya-english" in listed(client, OWNER)
+        assert post(client, "laya-english", OWNER).is_success
+
+
+def test_npu_device_lock_still_allows_sharing(client, monkeypatch):
+    monkeypatch.setenv(config.ENV_DEVICE, "npu")
+    assert client.put(SETTINGS, json = {"enabled_models": [OMNI]}).is_success
+    assert OMNI in listed(client)
+
+
 def test_revoking_one_grant_does_not_require_other_packages_to_be_installed(client, monkeypatch):
     assert client.put(SETTINGS, json = {"enabled_models": [TEXT, OMNI]}).status_code == 200
     monkeypatch.setattr(laya_runtime, "is_cached", lambda c: False)
@@ -166,7 +180,7 @@ def test_revocation_and_stale_install_fail_closed(client, monkeypatch, calls):
     assert OMNI not in listed(client)
     assert client.put(SETTINGS, json = {"enabled_models": []}).is_success
     monkeypatch.setattr(laya_runtime, "is_cached", lambda c: True)
-    assert post(client, OMNI, OWNER).status_code == 403
+    assert post(client, OMNI).status_code == 403
     assert calls == []
 
 
@@ -177,6 +191,10 @@ def test_env_lock_suspends_existing_grants(client, monkeypatch, calls, env, valu
     monkeypatch.setenv(env, value)
     assert client.put(SETTINGS, json = patch).status_code == 400
     assert OMNI not in listed(client)
+    assert post(client, OMNI).status_code == 403
+    assert client.get(SETTINGS).json()["enabled_models"] == [OMNI]
+    assert client.put(SETTINGS, json = {"enabled_models": []}).is_success
+    monkeypatch.delenv(env)
     assert post(client, OMNI).status_code == 403
     assert calls == []
 

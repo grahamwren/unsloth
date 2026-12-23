@@ -2577,7 +2577,10 @@ def _decide(
     if _is_flm(checkpoint) and current_load_policy() is LoadPolicy.NEVER:
         agent = _agent
         if _loaded != checkpoint or agent is None:
-            raise Unavailable(403, "permission_error", "This key cannot load an NPU model.")
+            raise Unavailable(
+                503, "model_unavailable", "The requested NPU model is not resident. "
+                "An authorized caller must load it first.", retry_after = 5
+            )
     else:
         agent = _agent_for(checkpoint, LOAD_WAIT_S)
     if not _run_lock.acquire(timeout = RUN_WAIT_S):
