@@ -800,29 +800,34 @@ def _activate(name: str, reason: Optional[str]) -> Any:
         if check is not None:
             check()
         if engine_to_unload is not None:
-            # A launching FLUX.3 upsampler warm start holds the old engine's generation slot the unload waits on.
-            _upsampler = sys.modules.get("core.inference.flux3_prompt_upsampler")
-            if _upsampler is not None:
+            from core.inference.gpu_arbiter import DIFFUSION, drain
+
+            # Selection precedes GPU registration. Never cancel a render here
+            # or wait for one under the engine transition lock.
+            with drain([DIFFUSION]):
+                # A launching FLUX.3 upsampler warm start holds the old engine's generation slot the unload waits on.
+                _upsampler = sys.modules.get("core.inference.flux3_prompt_upsampler")
+                if _upsampler is not None:
+                    try:
+                        _upsampler.cancel_warm_start()
+                    except Exception as exc:  # noqa: BLE001 - the start times out on its own
+                        logger.warning("could not cancel a prompt upsampler warm start: %s", exc)
+                # Publish the new engine only AFTER the old one unloads: the evictor unloads
+                # get_active_diffusion_engine(), so flipping the name first would let a concurrent acquire_for evict the
+                # new (empty) engine while the old model frees VRAM.
                 try:
-                    _upsampler.cancel_warm_start()
-                except Exception as exc:  # noqa: BLE001 - the start times out on its own
-                    logger.warning("could not cancel a prompt upsampler warm start: %s", exc)
-            # Publish the new engine only AFTER the old one unloads: the evictor unloads
-            # get_active_diffusion_engine(), so flipping the name first would let a concurrent acquire_for evict the
-            # new (empty) engine while the old model frees VRAM.
-            try:
-                engine_to_unload.unload()
-            except Exception as exc:
-                # Do not publish after a failed teardown: the old model would leak, hidden from the evictor.
-                logger.error("failed to unload previous engine %s: %s", old_name, exc)
-                raise RuntimeError(
-                    f"Could not switch the diffusion engine to {name}: unloading the current "
-                    f"{old_name} model failed ({exc}). The current model is still loaded; "
-                    "unload it and try again."
-                ) from exc
-            with _lock:
-                _active_engine_name = name
-                _fallback_reason = reason if name == ENGINE_DIFFUSERS else None
+                    engine_to_unload.unload()
+                except Exception as exc:
+                    # Do not publish after a failed teardown: the old model would leak, hidden from the evictor.
+                    logger.error("failed to unload previous engine %s: %s", old_name, exc)
+                    raise RuntimeError(
+                        f"Could not switch the diffusion engine to {name}: unloading the current "
+                        f"{old_name} model failed ({exc}). The current model is still loaded; "
+                        "unload it and try again."
+                    ) from exc
+                with _lock:
+                    _active_engine_name = name
+                    _fallback_reason = reason if name == ENGINE_DIFFUSERS else None
         if name == ENGINE_SD_CPP:
             logger.info("diffusion engine: sd_cpp")
         elif name == ENGINE_MLX:

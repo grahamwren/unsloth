@@ -28,6 +28,7 @@ class _Job:
     background: bool
     submitted: float
     running: bool = False
+    started: bool = False
     abandoned: bool = False
     retry_at: float = 0
 
@@ -72,6 +73,7 @@ class Scheduler:
             if first is not job:
                 return False
             job.running = True
+            job.started = False
             return True
 
     async def run(
@@ -91,12 +93,20 @@ class Scheduler:
         devices = None if devices is None else frozenset(devices)
         job = _Job(kind, account, devices, background, self._clock())
 
+        def expired():
+            return HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
+
         def attempt():
             # Release from the thread itself. During loop shutdown even a
             # shielded asyncio Task can finish before its executor thread.
+            with self._lock:
+                if job.abandoned:
+                    return
+                job.started = True
             try:
-                if not job.abandoned:
-                    return work()
+                if self._clock() >= job.submitted + timeout:
+                    raise expired()
+                return work()
             finally:
                 with self._lock:
                     job.running = False
@@ -122,7 +132,7 @@ class Scheduler:
                     check()
                 remaining = job.submitted + timeout - self._clock()
                 if remaining <= 0:
-                    raise HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
+                    raise expired()
                 if self._claim(job):
                     try:
                         future = loop.run_in_executor(None, copy_context().run, attempt)
@@ -130,11 +140,16 @@ class Scheduler:
                         with self._lock:
                             job.running = False
                         raise
+                    future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
                     try:
+                        # Executor backlog counts against admission, never
+                        # against an operation that already started.
+                        done, _ = await asyncio.wait([future], timeout = remaining)
+                        if not done:
+                            with self._lock:
+                                if not job.started:
+                                    raise expired()
                         return await asyncio.shield(future)
-                    except asyncio.CancelledError:
-                        future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
-                        raise
                     except Busy:
                         with self._lock:
                             job.retry_at = self._clock() + 0.05
@@ -142,11 +157,11 @@ class Scheduler:
         finally:
             with self._lock:
                 job.abandoned = True
-                deferred = job.running
+                deferred = job.running and job.started
                 if admitted and not deferred:
                     self._jobs.remove(job)
             if not deferred and cleanup:
-                cleanup()
+                await asyncio.to_thread(cleanup)
 
 
 scheduler = Scheduler()

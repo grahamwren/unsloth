@@ -768,7 +768,15 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
 
     devices = None
     if placement.get("policy", "off") != "off":
-        devices = physical_gpu_ids(placement.get("gpu_ids")) or placement.get("need_mib")
+        # Visible ordinals can require a hardware/MIG probe.
+        import asyncio
+        try:
+            devices = await asyncio.to_thread(physical_gpu_ids, placement.get("gpu_ids"))
+        except BaseException:
+            if cleanup:
+                await asyncio.to_thread(cleanup)
+            raise
+        devices = devices or placement.get("need_mib")
     return await scheduler.run(
         kind or owner, attempt, devices = devices, check = check, cleanup = cleanup
     )

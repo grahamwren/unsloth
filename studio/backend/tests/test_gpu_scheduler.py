@@ -319,3 +319,74 @@ async def test_cpu_export_bypasses_gpu_queue(arbiter, monkeypatch):
     monkeypatch.setattr(hardware, "get_device", lambda: "cpu")
     monkeypatch.setattr(scheduler, "run", lambda *args, **kwargs: pytest.fail("GPU queue used"))
     assert await export._run_export_operation(lambda: 42) == 42
+
+
+def test_executor_backlog_respects_admission_deadline():
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
+        queue = Scheduler()
+        unblock, called = threading.Event(), threading.Event()
+        blocker = loop.run_in_executor(None, unblock.wait, 3)
+        try:
+            with pytest.raises(HTTPException) as expired:
+                await asyncio.wait_for(queue.run("video", called.set, timeout = 0.02), 1)
+            assert expired.value.status_code == 503
+        finally:
+            unblock.set()
+            await blocker
+        await asyncio.to_thread(lambda: None)
+        assert not called.is_set()
+
+    asyncio.run(run())
+
+
+def test_diffusion_engine_switch_cannot_preempt_render(arbiter, monkeypatch):
+    from core.inference import diffusion_engine_router as router
+    from types import SimpleNamespace
+
+    arbiter.acquire_for(arbiter.DIFFUSION)
+    engine = SimpleNamespace(unload = lambda: pytest.fail("active render unloaded"))
+    monkeypatch.setattr(router, "_active_engine_name", router.ENGINE_DIFFUSERS)
+    monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: engine)
+    with arbiter.generation(arbiter.DIFFUSION), pytest.raises(Busy):
+        router._activate(router.ENGINE_SD_CPP, None)
+
+
+@pytest.mark.anyio
+async def test_audio_worker_outliving_cancelled_route_protects_music(arbiter):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    arbiter.acquire_for(arbiter.CHAT)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def wait_worker(**kwargs):
+        started.set()
+        release.wait(3)
+        finished.set()
+        return False
+
+    backend = SimpleNamespace(
+        active_model_name = "music",
+        _gen_lock = threading.Lock(),
+        _ensure_subprocess_alive = lambda: True,
+        _reserve_worker = lambda reason: nullcontext(),
+        _wait_worker_idle = wait_worker,
+    )
+    task = asyncio.create_task(asyncio.to_thread(InferenceOrchestrator.generate_audio_response, backend, ""))
+    await until(started.is_set)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    try:
+        with pytest.raises(Busy):
+            arbiter.acquire_for(arbiter.VIDEO)
+    finally:
+        release.set()
+        await until(finished.is_set)
+    await until(lambda: not arbiter._running)
+    arbiter.acquire_for(arbiter.VIDEO)

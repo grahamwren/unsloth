@@ -15262,6 +15262,7 @@ async def _free_for_chat(
     sink = gpu_arbiter.eviction_sink.get()
     slots: list = sink if sink is not None else []
     before = len(slots)
+
     def make_room():
         return gpu_residency.free_for(
             gpu_arbiter.CHAT,
@@ -58306,9 +58307,10 @@ def _unload_native_video_sharing_the_sd_cpp_tree(policy: str = "off", evicted = 
         if policy == "always":
             raise gpu_arbiter.refusal_for(slots, "video")
         logger.info("Unloading the native video model: the Images load replaces its sd.cpp build")
-        video.unload()
-        gpu_arbiter.release(gpu_arbiter.VIDEO)
-        gpu_arbiter.note_evictions(slots, evicted)
+        with gpu_arbiter.drain([gpu_arbiter.VIDEO]):
+            video.unload()
+            gpu_arbiter.release(gpu_arbiter.VIDEO)
+            gpu_arbiter.note_evictions(slots, evicted)
 
 
 def _activate_checked(check, activate):
