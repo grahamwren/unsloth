@@ -296,6 +296,35 @@ def test_route_and_media(studio, checkpoint):
     assert process.poll() is not None
 
 
+def test_shared_omni_switches_without_replacing_the_configured_default(studio):
+    from routes.inference import openai_list_models
+
+    client = studio.client
+    client.app.get("/v1/models")(openai_list_models)
+    caller = AccountContext("user", "test", via_api_key = True)
+    path = "/api/settings/systemone"
+    saved = client.put(path, json = {"enabled_models": [OMNI.name]})
+    assert saved.status_code == 200, saved.text
+    listed = run_as(caller, client.get, "/v1/models?output_modalities=decisions")
+    assert {row["id"]: row["architecture"]["input_modalities"] for row in listed.json()["data"]} == {
+        "default": ["text", "image"],
+        D1.name: ["text", "image"],
+        OMNI.name: ["text", "image", "audio"],
+    }
+
+    def ask(model, **media):
+        body = dict(model = model, state = "refund", questions = QUESTIONS, **media)
+        return run_as(caller, client.post, "/v1/systemone", json = body)
+
+    assert ask("default").json()["model"] == D1.name
+    assert ask(OMNI.name, images = [PNG], audio = [AUDIO]).json()["model"] == OMNI.name
+    assert ask(D1.name, audio = [AUDIO]).status_code == 400
+    assert runtime.status()["loaded_model"] == OMNI.name
+    assert client.put(path, json = {"enabled_models": []}).status_code == 200
+    assert ask(OMNI.name).status_code == 403
+    assert ask("default").json()["model"] == D1.name
+
+
 def test_policy_and_switch_serialize_through_answer(studio, monkeypatch):
     monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
     with pytest.raises(runtime.Unavailable) as error:
