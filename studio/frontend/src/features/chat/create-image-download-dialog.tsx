@@ -5,6 +5,8 @@ import {
   ImageDownloadConsentDialog,
   type ImageDownloadChoice,
 } from "@/components/image-download-consent-dialog";
+import { imageLoadStatus } from "../images/lib/load-stage";
+import { formatBytes } from "@/features/hub/lib/format";
 import { Button } from "@/components/ui/button";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -72,15 +74,14 @@ const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadPr
   toastOptions: ({ name, progress }, onCancel) => ({
     description: (
       <ModelLoadDescription
-        title={`Loading ${name}…`}
-        message="Loading the model."
-        progressPercent={progress?.bytes_total ? progress.fraction * 100 : null}
-        progressLabel={null}
+        {...(progress ? imageLoadStatus(progress, formatBytes) : {
+          title: `Loading ${name}…`, message: "Preparing the model", progressPercent: null, progressLabel: null,
+        })}
       />
     ),
     duration: Infinity,
     closeButton: true,
-    cancel: { label: "Cancel", onClick: onCancel },
+    ...(progress?.phase === "cancelling" ? { cancel: null } : { cancel: { label: "Cancel", onClick: onCancel } }),
     classNames: MODEL_LOAD_TOAST_CLASSNAMES,
   }),
   onClosedChange: () => undefined,

@@ -213,6 +213,7 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { imageLoadStatus } from "./lib/load-stage";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
@@ -874,35 +875,7 @@ const LOAD_TOAST_CLASSNAMES = {
 } as const;
 
 function loadStatus(p: DiffusionLoadProgress) {
-  if (p.phase === "saving_chat_context") {
-    return {
-      title: "Saving chat context…",
-      brief: "Saving chat context",
-      message: "Saving the chat model's context so it can resume after this load.",
-      progressPercent: null,
-      progressLabel: null,
-    };
-  }
-  // "Downloading" only when bytes actually remain: a cached model must not claim a download.
-  const downloading = p.bytes_total > 0 && p.bytes_downloaded < p.bytes_total * 0.999;
-  const hasTotal = p.bytes_total > 0;
-  return {
-    title: downloading
-      ? "Downloading model requirements…"
-      : p.phase === "finalizing"
-        ? "Loading to GPU…"
-        : "Starting model…",
-    brief: downloading ? "Downloading" : p.phase === "finalizing" ? "Loading to GPU" : "Starting",
-    message: downloading
-      ? "Downloading the files required to load this model."
-      : "Loading the model.",
-    progressPercent: hasTotal ? p.fraction * 100 : null,
-    progressLabel: hasTotal
-      ? `${formatBytes(p.bytes_downloaded)} of ${formatBytes(p.bytes_total)}`
-      : p.bytes_downloaded > 0
-        ? `${formatBytes(p.bytes_downloaded)} downloaded`
-        : null,
-  };
+  return imageLoadStatus(p, formatBytes);
 }
 
 function LoadInlineStatus({ p }: { p: DiffusionLoadProgress }) {
@@ -922,7 +895,7 @@ function loadToastArgs(p: DiffusionLoadProgress, onCancel: () => void) {
     description: <ModelLoadDescription {...loadStatus(p)} />,
     duration: Infinity,
     closeButton: true,
-    cancel: { label: "Cancel", onClick: onCancel },
+    ...(p.phase === "cancelling" ? { cancel: null } : { cancel: { label: "Cancel", onClick: onCancel } }),
     classNames: LOAD_TOAST_CLASSNAMES,
   };
 }
@@ -3885,7 +3858,7 @@ export function ImagesPage({
         return;
       }
       // Include bytes_total: the estimate lands as a 0->real jump while the rest holds.
-      const sig = `${p.phase}:${p.bytes_downloaded}:${p.bytes_total}`;
+      const sig = [p.phase, p.bytes_downloaded, p.bytes_total, p.load_stage, Math.floor(p.cancel_elapsed_s ?? p.stage_elapsed_s ?? 0), p.cancel_stuck].join(":");
       if (sig !== lastLoadSig.current) {
         lastLoadSig.current = sig;
         loadToast.update(p);

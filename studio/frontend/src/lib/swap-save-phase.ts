@@ -47,6 +47,7 @@ export function watchSavingPhase(
 export function isLoadInFlightPhase(phase: unknown): boolean {
   return (
     phase === "downloading" ||
+    phase === "cancelling" ||
     phase === "finalizing" ||
     phase === SAVING_CHAT_CONTEXT ||
     phase === WAITING_FOR_PREVIOUS_LOAD

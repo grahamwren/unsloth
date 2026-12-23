@@ -187,9 +187,15 @@ export interface DiffusionGenerateProgress {
 }
 
 export interface DiffusionLoadProgress {
+  load_stage?: string | null;
+  stage_elapsed_s?: number | null;
+  stage_timings_s?: Record<string, number>;
+  cancel_elapsed_s?: number | null;
+  cancel_stuck?: boolean;
   phase:
     | "downloading"
     | "finalizing"
+    | "cancelling"
     | "saving_chat_context"
     | "ready"
     | "error"
@@ -760,7 +766,13 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
 }
 
 export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+  const result = await parseJson<DiffusionStatus | { outcome: "cancelling" }>(
+    await authFetch("/api/inference/images/unload", { method: "POST" }),
+  );
+  if (!("outcome" in result)) return result;
+  const { monitorImageCleanup } = await import("./lib/load-cleanup");
+  await monitorImageCleanup();
+  return getDiffusionStatus();
 }
 
 /** List diffusion LoRA adapters, optionally filtered to a model family. */
