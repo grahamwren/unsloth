@@ -3281,6 +3281,7 @@ async def start_training(
     backend = None
     reserved_start_request_id = None
     start_task: Optional[asyncio.Task[bool]] = None
+    disconnected = threading.Event()
     try:
         logger.info(f"Starting training job with model: {request.model_name}")
         backend = get_training_backend()
@@ -3383,8 +3384,15 @@ async def start_training(
         # Set only by start_training_batch: this start becomes one multi-LoRA batch.
         batch_members = _batch_members_for_start(training_kwargs)
 
+        from utils.hardware import hardware
+        cpu_training = hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
+            hardware.current_chat_only_verdict()[0]
+        )
+
         # before_spawn hook: runs only after start_training's guards pass.
         def _free_vram_for_training() -> None:
+            if cpu_training:
+                return
             _refuse_a_foreign_export()
             try:
                 from core.export import get_export_backend
@@ -3544,8 +3552,23 @@ async def start_training(
                 )
                 raise
 
+        def check_start():
+            if disconnected.is_set():
+                _reject_start_request(backend, reserved_start_request_id, "Training start was cancelled")
+                raise HTTPException(409, "Training start was cancelled")
+            if reserved_start_request_id:
+                record = backend.peek_start_request(reserved_start_request_id)
+                if record is not None and record.state == "rejected":
+                    raise HTTPException(409, record.message)
+
+        async def admitted_start():
+            from core.inference.gpu_arbiter import schedule_training
+            if cpu_training:
+                return await asyncio.to_thread(_run_backend_start)
+            return await schedule_training("training", _run_backend_start, check = check_start)
+
         try:
-            start_task = asyncio.create_task(asyncio.to_thread(_run_backend_start))
+            start_task = asyncio.create_task(admitted_start())
             success = await asyncio.shield(start_task)
         except _DiffusionStartInFlight as exc:
             return TrainingJobResponse(
@@ -3582,6 +3605,7 @@ async def start_training(
         )
 
     except asyncio.CancelledError:
+        disconnected.set()
         if start_task is None:
             _reject_start_request(
                 backend,
@@ -4960,9 +4984,16 @@ async def start_diffusion_training(
                 )
             except ResumeError as e:
                 raise HTTPException(status_code = 400, detail = str(e))
-        # Offloaded: teardown blocks on generation locks and a subprocess join.
-        await asyncio.to_thread(_free_gpu_for_diffusion_training)
-        job_id = service.start(config)
+        from core.inference.gpu_arbiter import schedule_training
+
+        def launch():
+            _free_gpu_for_diffusion_training()
+            return service.start(config)
+
+        # The scheduler now owns the reservation until its worker actually
+        # exits, including when this request disconnects during teardown.
+        reserved = False
+        job_id = await schedule_training("image-training", launch, cleanup = service.unreserve)
     except ValueError as e:
         raise HTTPException(status_code = 400, detail = str(e))
     except RuntimeError as e:

@@ -774,6 +774,31 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
     )
 
 
+async def schedule_training(kind, start, *, cleanup = None, check = None):
+    """Hold a short exclusive claim through teardown and spawn. Live training
+    then uses Studio's existing placement and VRAM lending rules."""
+    from core.inference.gpu_scheduler import Busy, scheduler
+    from hub.services.models.account_access import require_live_account
+
+    def attempt():
+        require_live_account()
+        if check:
+            check()
+        with drain(_EVICTORS):
+            # Synchronize with a registration already inside acquire_for.
+            # Never retain the arbiter lock across teardown, joins or spawn.
+            with _lock:
+                held = residents()
+            for owner in held:
+                _check_loading(owner)
+            from core.export import get_export_backend
+            if get_export_backend().is_export_active():
+                raise Busy("Export in progress.")
+            return start()
+
+    return await scheduler.run(kind, attempt, background = True, cleanup = cleanup)
+
+
 def acquire_for_request(
     owner: str,
     register = None,
@@ -841,6 +866,11 @@ def acquire_for(
         _handover_fence() if handover else nullcontext(),
         drain([owner]) if reload_media else nullcontext(),
     ):
+        with _activity_lock:
+            if DECISIONS in _draining:
+                # A training teardown fences direct claims too (notably the
+                # Decision worker, which retains its own fallback policy).
+                raise GpuOwnerBusyError("training")
         if admit is not None:
             admit()
         if expected_current is not None and (_owner, _owner_epoch) != expected_current:

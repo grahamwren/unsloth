@@ -23714,9 +23714,8 @@ async def _load_model_impl(
 
         placement = await _preflight_native_audio_placement(config, request, placement)
 
-        async def _guard_training(guard_placement: _LoadPlacement):
-            return await asyncio.to_thread(
-                _offline_guarded,
+        def _check_training(guard_placement: _LoadPlacement):
+            return _offline_guarded(
                 (model_identifier, config.identifier, getattr(config, "base_model", None)),
                 _guard_chat_load_against_training,
                 config,
@@ -23726,6 +23725,9 @@ async def _load_model_impl(
                 llama_extra_args = extra_llama_args,
                 n_parallel = _n_parallel,
             )
+
+        async def _guard_training(guard_placement: _LoadPlacement):
+            return await asyncio.to_thread(_check_training, guard_placement)
 
         # Apply the training coexistence policy before the unload below frees the resident model.
         initial_training_info = await _guard_training(placement)
@@ -23895,6 +23897,9 @@ async def _load_model_impl(
 
                 def claim_chat():
                     _raise_if_scoped_load_cancelled()
+                    # A trainer may have spawned while this load waited.
+                    if _training_is_active():
+                        _check_training(placement)
                     return acquire_for_request(
                         CHAT,
                         register_chat,
@@ -59484,6 +59489,7 @@ async def load_diffusion_model_gated(
             # the load is marked, finds nothing to cancel, and both allocate at once. The training admission wraps the same span.
             def _acquire_and_begin():
                 raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED)
+                _guard_diffusion_load_against_training()
                 admitted = []
 
                 def _admit():

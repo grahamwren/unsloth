@@ -66,6 +66,22 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 
+async def _run_export_operation(operation, **kwargs):
+    """Serialize GPU export operations with training teardown. Cancel and
+    status must stay outside admission so the worker can always finish."""
+    from core.inference.gpu_scheduler import scheduler
+    from utils.hardware import get_device
+
+    if await asyncio.to_thread(get_device) == "cpu":
+        return await asyncio.to_thread(operation, **kwargs)
+
+    def run():
+        account_access.require_live_account()
+        return operation(**kwargs)
+
+    return await scheduler.run("export", run, background = True)
+
+
 async def _ensure_export_supported(adapter: bool = False) -> None:
     """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated. adapter: also allowed where only adapters export (CPU-backend training)."""
     from utils.transformers_latest import is_install_in_progress
@@ -151,7 +167,7 @@ async def load_checkpoint(
         load_in_4bit = request.load_in_4bit if "load_in_4bit" in request.model_fields_set else None
         backend = get_export_backend()
         # Worker thread: it waits on a subprocess that can take minutes, so the loop stays free for SSE.
-        success, message = await asyncio.to_thread(
+        success, message = await _run_export_operation(
             backend.load_checkpoint,
             checkpoint_path = request.checkpoint_path,
             base_model = base_model,
@@ -589,7 +605,7 @@ async def export_merged_model(
             qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
             # Exported only while the looked-up checkpoint is still the loaded one.
             expected_checkpoint = checkpoint
-        success, message, output_path = await asyncio.to_thread(
+        success, message, output_path = await _run_export_operation(
             backend.export_merged_model,
             save_directory = request.save_directory,
             format_type = request.format_type,
@@ -659,7 +675,7 @@ async def export_base_model(
     try:
         await _ensure_export_supported()
         backend = get_export_backend()
-        success, message, output_path = await asyncio.to_thread(
+        success, message, output_path = await _run_export_operation(
             backend.export_base_model,
             save_directory = request.save_directory,
             push_to_hub = request.push_to_hub,
@@ -724,7 +740,7 @@ async def export_gguf(
         backend = get_export_backend()
         # A custom path wins; otherwise the imatrix toggle requests the upstream auto-download.
         imatrix_file = request.imatrix_path or (True if request.imatrix else None)
-        success, message, output_path = await asyncio.to_thread(
+        success, message, output_path = await _run_export_operation(
             backend.export_gguf,
             save_directory = request.save_directory,
             quantization_method = request.quantization_method,
@@ -902,7 +918,7 @@ async def export_lora_adapter(
     try:
         await _ensure_export_supported(adapter = True)
         backend = get_export_backend()
-        success, message, output_path = await asyncio.to_thread(
+        success, message, output_path = await _run_export_operation(
             backend.export_lora_adapter,
             save_directory = request.save_directory,
             push_to_hub = request.push_to_hub,

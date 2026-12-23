@@ -690,6 +690,7 @@ async def load_video_model_gated(
 
             def _acquire_and_begin():
                 raise_if_load_cancelled(_VIDEO_LOAD_CANCELLED)
+                _guard_video_load_against_training()
                 admitted = []
 
                 def _admit():

@@ -577,7 +577,7 @@ def test_route_start_ok(client):
 
 
 def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
-    # GPU cleanup can block for seconds, so the async route must offload it via asyncio.to_thread.
+    # GPU cleanup can block for seconds, so the async route must offload it.
     import threading
 
     import routes.training as tr
@@ -589,17 +589,24 @@ def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
 
     monkeypatch.setattr(tr, "_free_gpu_for_diffusion_training", _record_cleanup)
 
+    orig_reserve = client._fake.reserve
     orig_start = client._fake.start
 
-    def _record_start(config):
+    def _record_reserve():
         threads["inline"] = threading.current_thread()
+        return orig_reserve()
+
+    def _record_start(config):
+        threads["spawn"] = threading.current_thread()
         return orig_start(config)
 
+    monkeypatch.setattr(client._fake, "reserve", _record_reserve)
     monkeypatch.setattr(client._fake, "start", _record_start)
 
     r = client.post("/api/train/diffusion/start", json = _BODY)
     assert r.status_code == 200, r.text
     assert threads["cleanup"] is not threads["inline"]
+    assert threads["cleanup"] is threads["spawn"]
 
 
 def test_route_start_reserves_before_freeing_gpu(client, monkeypatch):
@@ -697,13 +704,13 @@ def test_route_start_preflights_gated_base_off_the_coroutine_thread(client, monk
 
     monkeypatch.setattr(tr, "_preflight_gated_base", _record_preflight)
 
-    orig_start = client._fake.start
+    orig_reserve = client._fake.reserve
 
-    def _record_start(config):
+    def _record_reserve():
         threads["inline"] = threading.current_thread()
-        return orig_start(config)
+        return orig_reserve()
 
-    monkeypatch.setattr(client._fake, "start", _record_start)
+    monkeypatch.setattr(client._fake, "reserve", _record_reserve)
 
     r = client.post("/api/train/diffusion/start", json = _BODY)
     assert r.status_code == 200, r.text

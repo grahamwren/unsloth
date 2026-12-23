@@ -256,3 +256,66 @@ async def test_decision_eviction_retries_only_before_registration(arbiter, monke
         arb.CHAT, lambda: arb.acquire_for_request(arb.CHAT, lambda: calls.append("load")), {}
     )
     assert calls == ["evict", "evict", "load"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["training", "image-training"])
+async def test_training_waits_for_real_image_slot_and_fences_new_work(arbiter, kind):
+    from hub.services.models.account_access import media_generation_slot
+    from core.inference.gpu_scheduler import scheduler
+    from utils.account_context import current_account_id
+
+    arb = arbiter
+    arb.acquire_for(arb.DIFFUSION)
+    started = threading.Event()
+
+    def spawn():
+        started.set()
+        with pytest.raises(HTTPException):
+            with media_generation_slot(arb.DIFFUSION):
+                pytest.fail("render raced training teardown")
+        with pytest.raises(arb.GpuOwnerBusyError):
+            arb.acquire_for(arb.DECISIONS, allow_evict = False)
+        return "started"
+
+    with media_generation_slot(arb.DIFFUSION):
+        task = asyncio.create_task(arb.schedule_training(kind, spawn))
+        await until(lambda: scheduler.snapshot(current_account_id()))
+        await asyncio.sleep(0.08)
+        assert not started.is_set()
+    assert await asyncio.wait_for(task, 2) == "started"
+
+
+@pytest.mark.anyio
+async def test_export_and_training_handoff_do_not_overlap(arbiter, monkeypatch):
+    from routes import export
+    from utils import hardware
+
+    monkeypatch.setattr(hardware, "get_device", lambda: "cuda")
+    started, stop, training = threading.Event(), threading.Event(), threading.Event()
+
+    def exporting():
+        started.set()
+        stop.wait(3)
+
+    job = asyncio.create_task(export._run_export_operation(exporting))
+    await until(started.is_set)
+    start = asyncio.create_task(arbiter.schedule_training("training", training.set))
+    try:
+        await asyncio.sleep(0.08)
+        assert not training.is_set()
+    finally:
+        stop.set()
+    await asyncio.gather(job, start)
+    assert training.is_set()
+
+
+@pytest.mark.anyio
+async def test_cpu_export_bypasses_gpu_queue(arbiter, monkeypatch):
+    from routes import export
+    from utils import hardware
+    from core.inference.gpu_scheduler import scheduler
+
+    monkeypatch.setattr(hardware, "get_device", lambda: "cpu")
+    monkeypatch.setattr(scheduler, "run", lambda *args, **kwargs: pytest.fail("GPU queue used"))
+    assert await export._run_export_operation(lambda: 42) == 42
