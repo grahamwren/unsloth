@@ -107,3 +107,12 @@ export function useLoginMode() {
 export function useFullAccessAllowed(): boolean {
   return useIsAccountOwner();
 }
+
+/** Remount account-specific views on sign-in, sign-out and cross-tab switches. */
+export function useSessionKey(): string {
+  return useSyncExternalStore(
+    subscribeSession,
+    () => JSON.stringify([getAuthSessionMark(), getAuthSessionEpoch()]),
+    () => "",
+  );
+}

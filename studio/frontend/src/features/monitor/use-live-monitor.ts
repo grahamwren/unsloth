@@ -200,14 +200,13 @@ export function useLiveMonitorPolling(
   }, [intervalMs, paused]);
 }
 
-export type MonitorView = "overview" | "detailed";
+export type MonitorView = "overview" | "detailed" | "queue";
 const VIEW_KEY = "unsloth_monitor_view";
 
 function storedView(): MonitorView {
   try {
-    return window.localStorage.getItem(VIEW_KEY) === "detailed"
-      ? "detailed"
-      : "overview";
+    const view = window.localStorage.getItem(VIEW_KEY);
+    return view === "detailed" || view === "queue" ? view : "overview";
   } catch {
     return "overview";
   }

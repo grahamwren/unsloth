@@ -89,6 +89,7 @@ import {
   latest,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
+import { LiveQueue } from "./live-queue";
 import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
@@ -110,6 +111,7 @@ import {
 const VIEW_OPTIONS = [
   { value: "overview", label: "Overview" },
   { value: "detailed", label: "Detailed" },
+  { value: "queue", label: "Queue" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
 const MAX_CHART_POINTS = 900;
 
@@ -1633,7 +1635,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
 export function MonitorPage(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
-  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused);
+  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused || view === "queue");
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -1657,16 +1659,20 @@ export function MonitorPage(): ReactElement {
             <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
               Monitor
             </h1>
-            <span
-              className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
-              aria-live="polite"
-            >
-              <LiveDot tone={status.tone} />
-              {status.label}
-            </span>
+            {view !== "queue" && (
+              <span
+                className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
+                aria-live="polite"
+              >
+                <LiveDot tone={status.tone} />
+                {status.label}
+              </span>
+            )}
           </div>
           <p className="text-sm text-muted-foreground">
-            Live hardware and model activity on this machine.
+            {view === "queue"
+              ? "Running and waiting jobs on this machine."
+              : "Live hardware and model activity on this machine."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1674,58 +1680,71 @@ export function MonitorPage(): ReactElement {
             legend="View"
             value={view}
             options={VIEW_OPTIONS}
-            onChange={setView}
+            onChange={(next) => {
+              setEditing(false);
+              setView(next);
+            }}
           />
-          <Segmented
-            legend="Time window"
-            value={windowMs}
-            options={windowOptions}
-            onChange={setWindowMs}
-          />
-          <LiveMonitorToggle />
-          <div className="flex items-center gap-0.5">
-            <CopySummaryButton build={summary} />
-            <IconButton
-              label={paused ? "Resume" : "Pause"}
-              icon={paused ? PlayIcon : PauseIcon}
-              sizePx={paused ? 16.5 : 18}
-              pressed={paused}
-              onClick={() => setPaused((value) => !value)}
-            />
-            <IconButton
-              label={editing ? "Done customizing" : "Customize layout"}
-              icon={Edit03Icon}
-              pressed={editing}
-              onClick={() => setEditing((value) => !value)}
-            />
-            <IconButton
-              label="System settings"
-              icon={Settings01Icon}
-              sizePx={19}
-              onClick={() =>
-                useSettingsDialogStore.getState().openDialog("resources")
-              }
-            />
-          </div>
+          {view !== "queue" && (
+            <>
+              <Segmented
+                legend="Time window"
+                value={windowMs}
+                options={windowOptions}
+                onChange={setWindowMs}
+              />
+              <LiveMonitorToggle />
+              <div className="flex items-center gap-0.5">
+                <CopySummaryButton build={summary} />
+                <IconButton
+                  label={paused ? "Resume" : "Pause"}
+                  icon={paused ? PlayIcon : PauseIcon}
+                  sizePx={paused ? 16.5 : 18}
+                  pressed={paused}
+                  onClick={() => setPaused((value) => !value)}
+                />
+                <IconButton
+                  label={editing ? "Done customizing" : "Customize layout"}
+                  icon={Edit03Icon}
+                  pressed={editing}
+                  onClick={() => setEditing((value) => !value)}
+                />
+                <IconButton
+                  label="System settings"
+                  icon={Settings01Icon}
+                  sizePx={19}
+                  onClick={() =>
+                    useSettingsDialogStore.getState().openDialog("resources")
+                  }
+                />
+              </div>
+            </>
+          )}
         </div>
       </header>
 
-      {editing && (
-        <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
-      )}
+      {view === "queue" ? (
+        <LiveQueue />
+      ) : (
+        <>
+          {editing && (
+            <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
+          )}
 
-      <div
-        className={cn(
-          MONITOR_ROOT,
-          "flex flex-col gap-5 transition-opacity",
-          stale && "opacity-60",
-        )}
-      >
-        <MonitorGrid widgets={widgets} editing={editing} />
-        {!editing && (
-          <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
-        )}
-      </div>
+          <div
+            className={cn(
+              MONITOR_ROOT,
+              "flex flex-col gap-5 transition-opacity",
+              stale && "opacity-60",
+            )}
+          >
+            <MonitorGrid widgets={widgets} editing={editing} />
+            {!editing && (
+              <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
+            )}
+          </div>
+        </>
+      )}
     </main>
   );
 }
