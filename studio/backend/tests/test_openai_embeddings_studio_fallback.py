@@ -873,9 +873,17 @@ def test_studio_fallback_untracks_the_request_from_the_llama_slot(studio_embedde
 
 def test_resident_embedding_gguf_still_claims_the_slot(studio_embedder):
     import httpx
+    from core.inference import gpu_arbiter, gpu_scheduler
+
+    studio_embedder.setattr(gpu_arbiter, "holds", lambda owner: owner == gpu_arbiter.CHAT)
+    studio_embedder.setattr(
+        gpu_scheduler.scheduler, "embedding", lambda: pytest.fail("managed GGUF admitted twice")
+    )
 
     class _Client:
         async def post(self, *_args, **_kwargs):
+            with pytest.raises(gpu_scheduler.Busy), gpu_arbiter.drain([gpu_arbiter.CHAT]):
+                pytest.fail("managed GGUF lost its generation lease")
             return httpx.Response(200, json = {"data": [{"embedding": [0.5]}]})
 
         async def aclose(self):
@@ -1441,6 +1449,8 @@ def test_flat_token_array_passes_the_pre_switch_check(studio_embedder):
 
 
 def test_local_path_aliases_match_case_exactly(studio_embedder, tmp_path):
+    # The identity below is specific to ST. Auto can select llama-server on a Mac.
+    studio_embedder.setattr(rag_config, "EMBED_BACKEND", "sentence-transformers")
     model_dir = str(tmp_path / "Foo")
     studio_embedder.setattr(rag_config, "effective_embedding_model", lambda: model_dir)
     studio_embedder.setattr(
@@ -2092,3 +2102,16 @@ def test_gguf_proxy_monitor_reads_usage_from_the_tail(studio_embedder, upstream,
     assert response.body == upstream
     assert seen == [json.loads(upstream).get("usage")]
     assert len(parses) == full_parses and monitor.calls == [("finish",)]
+
+
+def test_configured_gpu_embedder_reports_retryable_contention(studio_embedder):
+    from core.inference.gpu_scheduler import scheduler
+
+    studio_embedder.setattr(
+        inference_route, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
+    studio_embedder.setattr(rag_embeddings, "_get", lambda name: SimpleNamespace(device = "cuda"))
+    studio_embedder.setattr(rag_embeddings, "encode", rag_embeddings._SentenceTransformersBackend().encode)
+    with scheduler.chat_swap():
+        error = _http_error({"input": ["a", "b"], "model": MODEL})
+    assert error.status_code == 503 and error.headers["Retry-After"]
