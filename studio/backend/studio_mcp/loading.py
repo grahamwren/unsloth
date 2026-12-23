@@ -88,6 +88,8 @@ class LoadJob(job_store.Job):
     post: Optional[asyncio.Future] = field(default = None, repr = False)
     # The id sent with the load: an unload naming it ends this load only, even if its POST is still out.
     load_token: Optional[str] = None
+    # An image job stays live while its token unload is answered and its worker drains.
+    cancel_ack: Optional[asyncio.Future] = field(default = None, repr = False)
     # A chat tool call's key fingerprint: only that call follows the job, which stops with it.
     scoped: Optional[str] = None
 
@@ -159,6 +161,31 @@ def _in_flight(caller: Caller, asked: LoadJob) -> Optional[LoadJob]:
     return None
 
 
+def _stop_load(job: LoadJob) -> None:
+    if job.slot != "image" or not job.load_token or job.task is None:
+        job_store.mark_cancelled(job)
+    elif job.cancel_ack is None:
+        job.cancel_ack = asyncio.get_running_loop().create_future()
+        job.note(job.fraction, "cancelling")
+        job.task.cancel()
+
+
+async def _await_image_cancel(caller: Caller, job: LoadJob) -> None:
+    outcome = await job.cancel_ack
+    if outcome is None:
+        raise ToolError("Studio did not confirm cancellation. Check studio_status before retrying.")
+    if outcome != "cancelling":
+        raise asyncio.CancelledError()
+    while True:
+        await asyncio.sleep(POLL_INTERVAL_S)
+        progress = as_dict(await route_json("GET", MEDIA_ROUTES["image"]["progress"], caller = caller))
+        if progress.get("phase") == "error":
+            raise tool_error(opt_text(progress.get("error")) or "Image load cleanup failed.")
+        if progress.get("phase") != "cancelling":
+            break
+    raise asyncio.CancelledError()
+
+
 def _stop_loads(
     caller: Caller,
     slots: Any,
@@ -171,7 +198,7 @@ def _stop_loads(
         if job.slot in slots and (model is None or _same_id(job.model, model))
     ]
     for job in jobs:
-        job_store.mark_cancelled(job)
+        _stop_load(job)
     return jobs
 
 
@@ -261,7 +288,12 @@ async def start_load(
             budget_s = model_downloads.MAX_LOAD_WAIT_S,
         )
         await place.refuse_partial_variant(caller, model, slot, variant)
-        return await run(job, before)
+        try:
+            return await run(job, before)
+        except asyncio.CancelledError:
+            if job.cancel_ack is not None:
+                await _await_image_cancel(caller, job)
+            raise
 
     job = _in_flight(caller, asked) or LOADS.start(asked, drive)
     return await wait_load(ctx, job, deadline)
@@ -564,9 +596,15 @@ async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]
         await _stop_stt_load(caller, job)
         return True, None
     if job.slot in MEDIA_ROUTES:
-        job_store.mark_cancelled(job)
+        if job.cancel_ack is not None:
+            return True, "Cancelling image load. Waiting for worker cleanup."
+        _stop_load(job)
         if job.load_token:
-            await asyncio.shield(_unload_media_token(caller, job.slot, job.load_token))
+            outcome = await asyncio.shield(_unload_media_token(caller, job.slot, job.load_token))
+            if outcome == "cancelling":
+                return True, "Cancelling image load. Waiting for worker cleanup."
+            if job.cancel_ack is not None and outcome is None:
+                return False, "Studio did not confirm cancellation. Check studio_status."
         return True, None
     # A load Unsloth Studio already ran (followed, not posted) has no id: stop it by its listed name.
     target = (
@@ -821,11 +859,16 @@ async def _media_ready(
     body: Optional[dict] = None,
 ) -> dict:
     idle = 0
+    cancelling = False
     while True:
         progress = as_dict(await route_json("GET", routes["progress"], caller = caller))
         phase = progress.get("phase")
         if phase == "error":
             raise tool_error(opt_text(progress.get("error")) or f"The {kind} model failed to load")
+        # A UI cancellation also ends this job, even if the next model has the same name.
+        if cancelling and phase != "cancelling":
+            raise asyncio.CancelledError()
+        cancelling = phase == "cancelling"
         if phase == "ready":
             break
         if phase is None:
@@ -892,6 +935,8 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
         or opt_text(before.get("repo_id"))
         or (stopped[-1].model if stopped else None)
     )
+    if "cancelling" in outcomes:
+        return UnloadResult(kind = kind, model = model, unloaded = False)
     unloaded = "unloaded" in outcomes
     if before.get("loaded") is not True:
         return UnloadResult(kind = kind, model = model if unloaded else None, unloaded = unloaded)
@@ -907,7 +952,9 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
         # No load id at all: another account's model (Studio hides its id) or a Studio without load
         # tokens, which refuses or unloads it for this caller just as before.
         after = await _media_unload_post(caller, kind)
-        unloaded = unloaded or (isinstance(after, dict) and after.get("loaded") is not True)
+        unloaded = unloaded or (
+            isinstance(after, dict) and after.get("outcome") != "cancelling" and after.get("loaded") is not True
+        )
     elif resident not in tokens:
         answer = as_dict(await _media_unload_post(caller, kind, {"expected_load_id": resident}))
         unloaded = unloaded or answer.get("outcome") == "unloaded"
@@ -1007,12 +1054,19 @@ def _unload_media_token(caller: Caller, kind: str, token: str) -> asyncio.Task:
                 if failures < _TOKEN_UNLOAD_ATTEMPTS:
                     await asyncio.sleep(POLL_INTERVAL_S * failures)
                 continue
-            # unloaded, superseded or cancelled: in each case that load is over, or will never start.
+            # The backend owns any remaining drain. Never send another unload to finish it.
             _forget_media_token(caller, kind, token)
             return opt_text(answer.get("outcome"))
         return None
 
     task = asyncio.ensure_future(unload())
+    for job in LOADS.running(caller.account_id):
+        if job.slot == kind and job.load_token == token and job.cancel_ack is not None:
+            def acknowledge(done, ack = job.cancel_ack):
+                if not ack.done():
+                    ack.set_result(None if done.cancelled() or done.exception() else done.result())
+
+            task.add_done_callback(acknowledge)
     _LATE_UNLOADS.add(task)
     task.add_done_callback(_LATE_UNLOADS.discard)
     return task

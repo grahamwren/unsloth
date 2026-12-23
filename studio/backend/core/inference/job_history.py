@@ -300,21 +300,27 @@ def scheduled(run):
     return wrapper
 
 
-def media_worker(engine, epoch, run):
+def media_worker(engine, epoch, run, load = None):
     """The POST only starts a thread. Engines report errors via progress, including
     when the prior model remains resident. A superseding load owns a different epoch."""
     attempt = _active.get()
     if attempt is None or attempt.kind not in ("image-load", "video-load"):
         return run
     attempt.deferred = True
+    if load is not None:
+        load.finish_cancel = lambda error: attempt.finish(error or asyncio.CancelledError())
 
     @wraps(run)
     def worker(*args, **kwargs):
         try:
             result = run(*args, **kwargs)
         except BaseException as exc:
-            attempt.finish(exc)
+            if load is None or load.cancel_started is None:
+                attempt.finish(exc)
             raise
+        if load is not None and load.cancel_started is not None:
+            # The reaper owns the attempt through worker exit and teardown.
+            return result
         loading = engine._loading
         if engine._load_token != epoch:
             attempt.finish(asyncio.CancelledError())

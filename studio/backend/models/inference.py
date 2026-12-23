@@ -6708,10 +6708,13 @@ class DiffusionGenerateProgressResponse(BaseModel):
 
 
 class DiffusionLoadProgressResponse(BaseModel):
-    """Download/finalize progress for an in-flight diffusion load."""
+    """Download, construction and cancellation progress for an in-flight diffusion load."""
+
+    cancel_elapsed_s: Optional[float] = None
+    cancel_stuck: bool = False
 
     phase: Optional[
-        Literal["downloading", "finalizing", "saving_chat_context", "ready", "error"]
+        Literal["downloading", "finalizing", "cancelling", "saving_chat_context", "ready", "error"]
     ] = Field(None, description = "Load phase; null when idle")
     bytes_downloaded: int = Field(0, description = "Bytes present in the HF cache so far")
     bytes_total: int = Field(0, description = "Estimated total bytes to download (0 = unknown)")
@@ -7261,6 +7264,13 @@ class DiffusionStatusResponse(BaseModel):
     )
 
 
+class DiffusionLoadCancellingResponse(BaseModel):
+    """Cancellation accepted. The slot remains occupied until load-progress leaves cancelling."""
+
+    unloaded: Literal[False]
+    outcome: Literal["cancelling"]
+
+
 class DiffusionLoadUnloadedResponse(DiffusionStatusResponse):
     """POST /images/unload with expected_load_id that unloaded that load: the state it left behind."""
 
@@ -7268,10 +7278,12 @@ class DiffusionLoadUnloadedResponse(DiffusionStatusResponse):
     outcome: Literal["unloaded"] = Field(..., description = "Always unloaded")
 
 
-# What POST /images/unload answers: the state it left behind without expected_load_id, and with it
-# either that, marked unloaded, or the outcome alone.
+# An accepted asynchronous cancellation has no final status yet, with or without a token.
 DiffusionUnloadResponse = Union[
-    DiffusionLoadUnloadedResponse, MediaUnloadOutcome, DiffusionStatusResponse
+    DiffusionLoadUnloadedResponse,
+    MediaUnloadOutcome,
+    DiffusionLoadCancellingResponse,
+    DiffusionStatusResponse,
 ]
 
 

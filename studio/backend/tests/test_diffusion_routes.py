@@ -4088,3 +4088,32 @@ def test_only_a_cache_only_pipeline_replays_the_planned_bf16_encoder(client, cac
     assert response.status_code == 200, response.text
     assert backend.last_load_kwargs.get("planned_te_bf16_auto", False) is cache_only
     assert backend.last_load_kwargs["local_files_only"] is cache_only
+
+
+def test_token_cancel_exposes_drain_and_defers_ownership_release(token_client, monkeypatch):
+    client, backend = token_client
+    assert _load_with_token(client, "t1").status_code == 200
+    callbacks = []
+    releases = []
+
+    def request_unload(*, after_drain, only_if, **kwargs):
+        assert only_if()
+        callbacks.append(after_drain)
+        return {"unloaded": False, "outcome": "cancelling"}
+
+    monkeypatch.setattr(backend, "request_unload", request_unload, raising = False)
+    monkeypatch.setattr(gpu_arbiter, "release_if", lambda *args: releases.append(args))
+    response = client.post("/api/inference/images/unload", json = {"expected_load_id": "t1"})
+    assert response.json() == {"unloaded": False, "outcome": "cancelling"}
+    assert not releases and len(callbacks) == 1
+    monkeypatch.setattr(backend, "load_cancelling", lambda: True, raising = False)
+    monkeypatch.setattr(backend, "load_progress", lambda: {
+        "phase": "cancelling", "cancel_elapsed_s": 121, "cancel_stuck": True,
+    })
+    progress = client.get("/api/inference/images/load-progress").json()
+    assert progress["phase"] == "cancelling" and progress["cancel_stuck"]
+    assert progress["cancel_elapsed_s"] == 121
+    assert _load_with_token(client, "t2").status_code == 409
+    assert inference_routes._image_load_in_flight()
+    callbacks[0]()
+    assert len(releases) == 1

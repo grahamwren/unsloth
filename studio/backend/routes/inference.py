@@ -3970,6 +3970,7 @@ from models.inference import (
     MediaUnloadOutcome,
     MediaUnloadRequest,
     DiffusionLoadUnloadedResponse,
+    DiffusionLoadCancellingResponse,
     DiffusionUnloadResponse,
     DiffusionGenerateRequest,
     DiffusionGenerateResponse,
@@ -59199,6 +59200,11 @@ async def load_diffusion_model_gated(
     user_initiated: bool = False,
 ):
     """Media auto-switch awaits this so the idle unload can tell API loads from user-picked ones."""
+    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+    active = await asyncio.to_thread(get_active_diffusion_engine)
+    if getattr(active, "load_cancelling", lambda: False)():
+        raise HTTPException(status_code = 409, detail = "The previous image load is still cancelling.")
     # Automatic loads are cache-only; a manual load opts in with local_files_only.
     allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
@@ -61923,7 +61929,17 @@ async def unload_diffusion_model(
             load_token = expected_load_id,
         )
     active = get_active_diffusion_engine()
+
+    def after_drain():
+        # The backend still holds its admission fence through sidecar and ownership cleanup.
+        from core.inference import flux3_prompt_upsampler as pup
+
+        pup.stop_for_handover()
+        release_if(DIFFUSION, lambda: get_active_diffusion_engine() is active and not active.is_loaded)
+
     unload = active.unload
+    if hasattr(active, "request_unload"):
+        unload = functools.partial(active.request_unload, after_drain = after_drain)
     if account_access.account_scope() is not None:
         unload = functools.partial(unload, expected_account = current_account_id())
     if expected_load_id:
@@ -61941,12 +61957,14 @@ async def unload_diffusion_model(
         outcome, status_dict = await asyncio.to_thread(
             media_load_ids.unload_if_current, "diffusion", active, expected_load_id, guarded_unload
         )
-        if outcome != "unloaded":
+        if outcome not in ("unloaded", "cancelling"):
             return MediaUnloadOutcome(unloaded = False, outcome = outcome)
     else:
         # Before the teardown waits on the generation slot a launching warm start holds.
         _cancel_upsampler_warm_start()
         status_dict = await asyncio.to_thread(unload)
+    if status_dict.get("outcome") == "cancelling":
+        return DiffusionLoadCancellingResponse(**status_dict)
     # The FLUX.3 prompt upsampler serves the image model: it leaves with it instead of holding VRAM to its keep-alive.
     from core.inference import flux3_prompt_upsampler as pup
 
@@ -62096,6 +62114,7 @@ def _image_load_in_flight() -> bool:
         return get_active_diffusion_engine().load_progress().get("phase") in (
             "downloading",
             "finalizing",
+            "cancelling",
         )
     except Exception:  # noqa: BLE001 -- no readable load state: the engine's own guards decide
         return False
@@ -62146,7 +62165,8 @@ def _image_load_preparing_progress() -> Optional[DiffusionLoadProgressResponse]:
         return None
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
 
-    if get_active_diffusion_engine().load_progress().get("phase") in ("downloading", "finalizing"):
+    phase = get_active_diffusion_engine().load_progress().get("phase")
+    if phase in ("downloading", "finalizing", "cancelling"):
         return None
     return DiffusionLoadProgressResponse(phase = "downloading")
 
@@ -62184,7 +62204,15 @@ def _diffusion_load_progress_answer():
         "diffusion", get_active_diffusion_engine().status().get("repo_id")
     ):
         return account_access.hidden_resident_response()
-    progress = get_active_diffusion_engine().load_progress()
+    engine = get_active_diffusion_engine()
+    loading = getattr(engine, "_loading", None)
+    if (
+        getattr(loading, "cancel_started", None) is not None
+        and account_access.account_scope() is not None
+        and loading.account_id != current_account_id()
+    ):
+        return account_access.hidden_resident_response()
+    progress = engine.load_progress()
     log_media_load_progress("image", progress.get("phase"), progress.get("fraction"))
     return progress
 

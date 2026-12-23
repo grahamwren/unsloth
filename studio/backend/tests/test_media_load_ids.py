@@ -423,3 +423,28 @@ def test_the_resident_load_id_names_the_model_under_a_load_in_flight():
     engine.fail()
     assert media_load_ids.snapshot_ids("video", engine, read)[1:] == ("t2", "t2")
     assert media_load_ids.snapshot("video", engine, read) == ({"loaded": True}, "t2")
+
+
+def test_cancelled_diffusion_epoch_is_named_only_until_its_worker_drains():
+    from types import SimpleNamespace
+
+    engine = _Engine()
+    _load(engine, "first", modality = "diffusion")
+    engine._loading = SimpleNamespace(error = None, cancel_epoch = None)
+
+    def drain(only_if):
+        assert only_if()
+        if engine._loading.cancel_epoch is None:
+            engine._loading.cancel_epoch = engine._load_token
+            engine._load_token += 1
+        return {"outcome": "cancelling", "unloaded": False}
+
+    for _ in range(2):
+        assert media_load_ids.unload_if_current("diffusion", engine, "first", drain)[0] == "cancelling"
+        assert media_load_ids.current_id("diffusion", engine) == "first"
+    engine._loading = None
+    engine.loading = ()
+    assert media_load_ids.current_id("diffusion", engine) is None
+    _load(engine, "second", modality = "diffusion")
+    assert _unload(engine, "first", modality = "diffusion") == ("superseded", None)
+    assert not engine.unloads

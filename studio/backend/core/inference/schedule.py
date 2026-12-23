@@ -547,6 +547,25 @@ def _place_media(kind, active, renders, preparing, devices, resources, ordinals,
     return list(dict.fromkeys(key for lane in published for key in locations.get(lane, ())))
 
 
+def _image_load_job(account):
+    engine = getattr(sys.modules.get("core.inference.diffusion"), "_diffusion_backend", None)
+    load = getattr(engine, "_loading", None)
+    if (
+        getattr(load, "worker", None) is None
+        or load.error is not None
+        or (account is not None and load.account_id != account)
+    ):
+        return None
+    row = job("image-load", load.started, "image-load", time.monotonic(), load.started, load.started)
+    if load.cancel_started is not None:
+        row["reason"] = (
+            "Cancelling image load. Worker or cleanup is still busy. Restart Studio if it remains stuck."
+            if load.cancellation().get("cancel_stuck")
+            else "Cancelling image load. Waiting for the worker and cleanup to finish."
+        )
+    return row
+
+
 def snapshot(account, image_queue):
     from core.inference.gpu_arbiter import residents
     from core.inference.llama_cpp import _serving_backends_snapshot
@@ -598,6 +617,9 @@ def snapshot(account, image_queue):
             if row["kind"] == kind and row["state"] == "waiting" and not row["resource_ids"]:
                 row["resource_ids"] = targets
     jobs.extend(media)
+    image_load = _image_load_job(account)
+    if image_load is not None:
+        jobs.append(image_load)
     jobs.extend(training_schedule(account))
     for row in jobs:
         row["resource_ids"] = [key for key in row["resource_ids"] if key in by_id]

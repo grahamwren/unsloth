@@ -209,8 +209,7 @@ def test_stop_still_reports_nothing_to_cancel_on_an_idle_backend(backend):
 
 
 def test_a_cancelled_load_still_reports_the_repos_it_is_reading(backend):
-    """The eject drops _loading at once, but that load's thread reads on until it unwinds, holding
-    no lock inside _prefetch_files. The delete guard must keep refusing until it is done."""
+    """A marker without a registered worker still protects its repos from deletion."""
     backend._loading = _LoadingState(
         repo_id = "org/model-GGUF",
         base_repo = "org/base",
@@ -306,3 +305,84 @@ def test_a_generation_turned_away_by_the_load_fence_sleeps_on_it(backend):
     # ~4 sleeps across the 0.4s fence. A spin does tens of thousands, on the wrong event.
     assert polls["fence"] >= 2, polls
     assert polls["teardown"] == 0, "the retry slept on the fence that was already clear"
+
+
+def test_background_cancel_holds_slot_and_history_through_worker_and_cleanup(backend, monkeypatch):
+    import asyncio
+
+    from core.inference import diffusion, job_history, schedule
+    from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
+    from utils.account_context import current_account_id
+
+    entered, release = threading.Event(), threading.Event()
+    cleanup, cleaned = threading.Event(), threading.Event()
+    finished = []
+    monkeypatch.setattr(diffusion, "_diffusion_backend", backend)
+    monkeypatch.setattr(job_history._Attempt, "finish", lambda self, error = None: finished.append(error))
+
+    def blocked(**kwargs):
+        with backend._lock:
+            entered.set()
+            assert release.wait(10)
+            with pytest.raises(RuntimeError, match = "cancelled"):
+                backend._raise_if_load_cancelled(kwargs["_load_token"])
+
+    def teardown():
+        cleanup.set()
+        assert cleaned.wait(10)
+
+    monkeypatch.setattr(backend, "_run_load", blocked)
+    monkeypatch.setattr(backend, "_unload_locked", teardown)
+    with job_history.track("image-load", "org/model"):
+        backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert entered.wait(5)
+    try:
+        owner = current_account_id()
+        row = schedule._image_load_job(owner)
+        assert row["kind"] == "image-load" and row["state"] == "running"
+        assert schedule._image_load_job(BOB) is None
+        with pytest.raises(GpuBusyForAnotherAccountError):
+            backend.request_unload(expected_account = BOB)
+        assert backend.request_unload(expected_account = owner)["outcome"] == "cancelling"
+        assert backend.request_unload(expected_account = owner)["outcome"] == "cancelling"
+        assert backend._unload_waiters == 1 and backend.loading_repo_ids()
+        assert backend.load_progress()["phase"] == "cancelling"
+        assert schedule._image_load_job(None)["id"] == row["id"]
+        assert schedule._image_load_job(owner)["reason"].startswith("Cancelling image load")
+        backend._loading.cancel_started -= 121
+        assert backend.load_progress()["cancel_stuck"]
+        with pytest.raises(RuntimeError, match = "cancelling"):
+            backend.begin_load("unsloth/Z-Image-Turbo-GGUF")
+        release.set()
+        assert cleanup.wait(5)
+        assert not finished and backend.load_progress()["phase"] == "cancelling"
+    finally:
+        release.set()
+        cleaned.set()
+    assert backend._unload_fence_clear.wait(5)
+    assert not backend.loading_repo_ids() and schedule._image_load_job(None) is None
+    assert backend.load_progress()["phase"] is None
+    assert len(finished) == 1 and isinstance(finished[0], asyncio.CancelledError)
+
+
+def test_cancel_cleanup_failure_is_visible_and_blocks_reuse(backend, monkeypatch):
+    entered = threading.Event()
+
+    def load(**kwargs):
+        entered.set()
+        assert kwargs["_cancel_event"].wait(5)
+
+    def fail():
+        raise RuntimeError("private backend failure")
+
+    monkeypatch.setattr(backend, "_run_load", load)
+    monkeypatch.setattr(backend, "_unload_locked", fail)
+    backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert entered.wait(5)
+    assert backend.request_unload()["outcome"] == "cancelling"
+    assert backend._unload_fence_clear.wait(5)
+    progress = backend.load_progress()
+    assert progress["phase"] == "error" and progress["error_code"] == "cleanup_failed"
+    assert "private" not in progress["error"]
+    with pytest.raises(RuntimeError, match = "cleanup failed"):
+        backend.begin_load("unsloth/Z-Image-Turbo-GGUF")

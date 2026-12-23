@@ -136,10 +136,19 @@ def admitted(modality: str, engine: Any, load_token: Optional[str], prior: Any) 
         _remember(_seen, modality, token)
 
 
+def _draining(record: _Record, engine: Any) -> bool:
+    # Diffusers invalidates the commit epoch immediately. A retry can still name
+    # the same draining worker until cleanup finishes.
+    loading = getattr(engine, "_loading", None)
+    return record.epoch is not None and getattr(loading, "cancel_epoch", None) == record.epoch
+
+
 def _describes(record: _Record, engine: Any) -> bool:
     # Engine still holds this record's load, in flight or published, with no unload since.
-    if record.engine is not engine or getattr(engine, "_load_token", None) != record.epoch:
+    if record.engine is not engine:
         return False
+    if getattr(engine, "_load_token", None) != record.epoch:
+        return _draining(record, engine)
     loading = getattr(engine, "loading_repo_ids", None)
     if callable(loading) and loading():
         return True
@@ -225,7 +234,7 @@ def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Call
 
         def guard() -> bool:
             if getattr(engine, "_load_token", None) != record.epoch:
-                return False
+                return _draining(record, engine)
             if _in_flight_unlocked(engine):
                 return True
             state = getattr(engine, "_state", None)
@@ -245,8 +254,8 @@ def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Call
 def unload_if_current(
     modality: str, engine: Any, load_token: str, unload: Callable[[Callable[[], bool]], Any]
 ) -> tuple[str, Any]:
-    """Unload only the load load_token names; returns (unloaded, status), (superseded, None) or
-    (cancelled, None); a failed replacement leaves the previous model resident"""
+    """Return unloaded or cancelling with the engine answer, or superseded/cancelled
+    without disclosing the slot. A failed replacement leaves the previous model resident."""
     global _generation
     with _media_lock():
         with _lock:
@@ -266,6 +275,8 @@ def unload_if_current(
             return "superseded", None
         with _lock:
             _generation += 1
+            if isinstance(status, dict) and status.get("outcome") == "cancelling":
+                return "cancelling", status
             if _current.get(modality) is record:
                 del _current[modality]
             _published.pop(modality, None)

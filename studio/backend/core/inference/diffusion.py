@@ -2452,6 +2452,19 @@ class _LoadingState:
     h3_image_te_source: Optional[Callable[[str], None]] = None
     h3_image_listings: Optional[dict[str, dict[str, tuple[int, Optional[str]]]]] = None
     stages: LoadStages = field(default_factory = LoadStages)
+    started: float = field(default_factory = time.monotonic)
+    worker: Optional[threading.Thread] = None
+    dispatched: threading.Event = field(default_factory = threading.Event)
+    cancel_epoch: Optional[int] = None
+    cancel_started: Optional[float] = None
+    finish_cancel: Optional[Callable[[Optional[str]], None]] = None
+
+    def cancellation(self) -> dict[str, Any]:
+        started = self.cancel_started
+        if started is None:
+            return {}
+        elapsed = max(0.0, time.monotonic() - started)
+        return {"cancel_elapsed_s": elapsed, "cancel_stuck": elapsed >= 120.0}
 
 
 def _account_owned_load(method):
@@ -6636,6 +6649,10 @@ class DiffusionBackend:
         deadline = time.monotonic() + timeout
         while True:
             with self._load_cancel_lock:
+                if self.load_cancelling():
+                    raise RuntimeError("The previous image load is still cancelling.")
+                if self._loading is not None and self._loading.error_code == "cleanup_failed":
+                    raise RuntimeError(self._loading.error)
                 if not self._unload_waiters:
                     return
             if time.monotonic() >= deadline:
@@ -8291,6 +8308,9 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             entry_token = _load_token
             self._raise_if_load_cancelled(entry_token)
+            # Never queue a second admission behind a constructor holding _lock.
+            if self._loading is not None and self._loading.error is None:
+                raise RuntimeError("A diffusion load is already in progress.")
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:
@@ -8403,7 +8423,7 @@ class DiffusionBackend:
             cancel_event = threading.Event()
             self._cancel_event = cancel_event
             # Seed with the family fallback; the worker resolves the real base and updates this.
-            self._loading = _LoadingState(
+            loading = self._loading = _LoadingState(
                 repo_id = repo_id,
                 base_repo = fam.base_repo,
                 account_id = current_account_id(),
@@ -8411,8 +8431,10 @@ class DiffusionBackend:
                 on_load_ready = on_load_ready,
             )
 
-        account_thread(
-            target = carry_load_budget(job_history.media_worker(self, token, hub_replay.carry(self._run_load))),
+        worker = account_thread(
+            target = carry_load_budget(
+                job_history.media_worker(self, token, hub_replay.carry(self._run_load), loading)
+            ),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -8448,7 +8470,19 @@ class DiffusionBackend:
                 _nvfp4_route = nvfp4_route,
             ),
             daemon = True,
-        ).start()
+        )
+        with self._load_cancel_lock:
+            self._raise_if_load_cancelled(token)
+            loading.worker = worker
+        try:
+            worker.start()
+        except BaseException:
+            with self._load_cancel_lock:
+                if self._load_token == token:
+                    self._loading = None
+            raise
+        finally:
+            loading.dispatched.set()
         return self.status()
 
     def _plan_card_replicas(
@@ -9257,12 +9291,17 @@ class DiffusionBackend:
                 dit_prequant = dit_prequant,
                 te_hub_files = te_hub_files,
             )
+            # A filesystem stall must not hold the cancellation lock.
+            planned_total = sum(size for _r, _n, size in planned_files)
+            baseline = (
+                self._incomplete_blob_sizes({repo for repo, _n, _s in planned_files})
+                if planned_total and planned_total == expected else {}
+            )
             with self._load_cancel_lock:
                 if self._load_token == token and self._loading is not None:
                     self._loading.base_repo = base
                     self._loading.fetch_repo = fetch_base
                     # One list for both numbers; repo scan unless it covers the full estimate.
-                    planned_total = sum(size for _r, _n, size in planned_files)
                     if planned_total and planned_total == expected:
                         self._loading.planned_blob_keys = _planned_blob_keys(
                             planned_files,
@@ -9271,9 +9310,7 @@ class DiffusionBackend:
                             base = base,
                             fetch_base = fetch_base,
                         )
-                        self._loading.incomplete_baseline = self._incomplete_blob_sizes(
-                            {repo for repo, _n, _s in planned_files}
-                        )
+                        self._loading.incomplete_baseline = baseline
                         # Last: load_progress reads lock-free and takes the planned path once this is set.
                         self._loading.planned_files = planned_files
                     self._loading.expected_bytes = expected
@@ -9459,7 +9496,8 @@ class DiffusionBackend:
         finally:
             failed_load_cleanup.reset(release_token)
             int8_defer.disarm(defer_token)
-            # Nothing else knows when the prefetch returned, so this is the drain's only owner.
+            # Legacy repo protection ends here. A cancelled worker also keeps its
+            # _loading marker through thread exit and teardown.
             with self._load_cancel_lock:
                 self._draining_repos.pop(token, None)
             if load_failed:
@@ -9473,9 +9511,15 @@ class DiffusionBackend:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def load_cancelling(self) -> bool:
+        loading = self._loading
+        return loading is not None and loading.cancel_started is not None
+
     def load_progress(self) -> dict[str, Any]:
         """Phase + downloaded/total bytes for the in-flight load (cache-scan based)."""
         loading = self._loading
+        if loading is not None and loading.cancel_started is not None:
+            return {**_progress("cancelling"), **loading.cancellation(), **loading.stages.snapshot()}
         if loading is None:
             state = self._state
             if state is None:
@@ -9603,6 +9647,7 @@ class DiffusionBackend:
             return (
                 loading is not None
                 and loading.error is None
+                and loading.cancel_started is None
                 and loading.committed
                 and self._state is not None
             )
@@ -23065,12 +23110,17 @@ class DiffusionBackend:
         finally:
             self._generate_lock.release()
 
+    def request_unload(self, *, after_drain = None, **kwargs):
+        """The HTTP caller must never wait for construction, worker exit or GPU cleanup."""
+        return self.unload(_after_drain = after_drain or (lambda: None), **kwargs)
+
     @_invalidates_gpu_memory("diffusion unload")
     def unload(
         self,
         *,
         expected_account: Optional[str] = None,
         only_if: Optional[Callable[[], bool]] = None,
+        _after_drain: Optional[Callable[[], None]] = None,
     ) -> Optional[dict[str, Any]]:
         # fenced, and the try that owns it, start BEFORE the counter moves: a leaked _unload_waiters
         # would make _wait_for_pending_unloads block every later load for the life of the process,
@@ -23109,9 +23159,11 @@ class DiffusionBackend:
                     ):
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                     require_resident_control(DIFFUSION, getattr(self._state, "repo_id", None))
-                    # A published resident outranks a pending load for eject authorization; with no resident, pending ownership decides.
+                    # A background worker still owns its cancellation, even after publishing a resident.
                     loading = self._loading
-                    if self._state is not None:
+                    if loading is not None and loading.worker is not None and loading.error is None:
+                        foreign_load = loading.account_id != expected_account
+                    elif self._state is not None:
                         foreign_load = False
                     elif loading is not None and loading.error is None:
                         foreign_load = loading.account_id != expected_account
@@ -23122,6 +23174,11 @@ class DiffusionBackend:
                         )
                     if foreign_load:
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
+                if self.load_cancelling():
+                    if _after_drain is not None:
+                        return {"unloaded": False, "outcome": "cancelling"}
+                    # Synchronous callers (including engine switches) require an empty slot.
+                    raise RuntimeError("The previous image load is still cancelling.")
                 # Fence loads and generations before waiting for construction.
                 self._unload_waiters += 1
                 self._unload_fence_clear.clear()
@@ -23146,35 +23203,89 @@ class DiffusionBackend:
                     loading.stages.watchdog.before_cancel()
                 self._cancel_event.set()
                 self._load_token += 1
-                self._loading = None
+                draining = loading is not None and loading.error is None and loading.worker is not None
+                if draining:
+                    loading.cancel_epoch = cancelled_token
+                    loading.cancel_started = time.monotonic()
+                else:
+                    self._loading = None
                 if self._active_generate_cancel is not None:
                     self._active_generate_cancel.set()
-            with self._lock:
-                # Queued generations are not cancelled by lifecycle changes, so they wait for post-teardown state.
-                self._reserve_teardown_locked()
-            # Wait for denoise to exit first: _unload_locked uninstalls process-wide state it uses.
-            with self._model_transition_slot():
-                with self._lock:
-                    try:
-                        self._unload_locked()
-                    finally:
-                        # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
-                        self._release_teardown_locked()
-            # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
-            # probe kernels compiling or launching on the card it hands back.
-            try:
-                int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
-                if int8_gemm_mod is not None:
-                    int8_gemm_mod.stop_early_probe_prewarm()
-            except Exception:  # noqa: BLE001
-                pass
+            if draining and _after_drain is not None:
+                # Transfer the fence to a single reaper. Never join under any engine lock.
+                account_thread(
+                    target = self._drain_load, args = (loading, cancelled_token, _after_drain), daemon = True
+                ).start()
+                fenced = False
+                return {"unloaded": False, "outcome": "cancelling"}
+            if draining:
+                fenced = False
+                self._drain_load(loading, cancelled_token, None)
+            else:
+                self._teardown_pipeline()
         finally:
             if fenced:
-                with self._load_cancel_lock:
-                    self._unload_waiters -= 1
-                    if not self._unload_waiters:
-                        self._unload_fence_clear.set()
+                self._release_unload_fence()
         return self.status()
+
+    def _release_unload_fence(self) -> None:
+        with self._load_cancel_lock:
+            self._unload_waiters -= 1
+            if not self._unload_waiters:
+                self._unload_fence_clear.set()
+
+    def _drain_load(self, loading, token, after_drain) -> None:
+        loading.dispatched.wait()
+        if loading.worker.ident is not None:
+            loading.worker.join()
+        try:
+            self._teardown_pipeline()
+            if after_drain is not None:
+                after_drain()
+        except Exception:
+            logger.exception("Image load cancellation cleanup failed")
+            with self._load_cancel_lock:
+                if self._loading is loading:
+                    loading.error = "Image load cleanup failed. Restart Studio before loading again."
+                    loading.error_code = "cleanup_failed"
+                    loading.cancel_epoch = None
+                    loading.cancel_started = None
+            if after_drain is None:
+                raise
+        else:
+            with self._load_cancel_lock:
+                if self._loading is loading:
+                    self._loading = None
+        finally:
+            with self._load_cancel_lock:
+                self._draining_repos.pop(token, None)
+            try:
+                if loading.finish_cancel is not None:
+                    loading.finish_cancel(loading.error)
+            finally:
+                self._release_unload_fence()
+
+    @_invalidates_gpu_memory("diffusion teardown")
+    def _teardown_pipeline(self) -> None:
+        with self._lock:
+            # Queued generations are not cancelled by lifecycle changes, so they wait for post-teardown state.
+            self._reserve_teardown_locked()
+        # Wait for denoise to exit first: _unload_locked uninstalls process-wide state it uses.
+        with self._model_transition_slot():
+            with self._lock:
+                try:
+                    self._unload_locked()
+                finally:
+                    # In a finally: clear_gpu_cache() can raise on a sticky CUDA fault, leaving the fence up.
+                    self._release_teardown_locked()
+        # The cancelled load may have started the early probe warm-up outside the lock: unload returns with no
+        # probe kernels compiling or launching on the card it hands back.
+        try:
+            int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
+            if int8_gemm_mod is not None:
+                int8_gemm_mod.stop_early_probe_prewarm()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _unload_locked(self) -> None:
         # The one-card copies leave their cards before anything is freed or replanned.
