@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator, Optional
@@ -504,6 +504,7 @@ class LemonadeNpuBackend:
         self._loaded: Optional[_Loaded] = None
         self._loading: Optional[str] = None
         self._downloads = 0
+        self._decision_users: dict[str, bool] = {}  # tag -> serving (otherwise downloading)
         self._downloads_lock = threading.Lock()
         self._load_cancelled = threading.Event()
         # Makes cancel_load and a load's commit exclusive, so a cancel either wins or finds nothing.
@@ -546,6 +547,31 @@ class LemonadeNpuBackend:
         base = self.root / "cache" / "bin" / "flm" / "npu"
         candidates = sorted(base.rglob(name)) if base.is_dir() else []
         return candidates[0] if candidates else None
+
+    @contextmanager
+    def decision_use(self, tag: str, *, serving: bool):
+        """Keep Storage and chat from taking a decision package or its NPU during use."""
+        with self._lock:
+            if tag in self._decision_users:
+                raise NpuBusy(f"{tag} is in use. Wait for the download or unload the decision model.")
+            if serving and (self.is_loaded or self._loading):
+                raise NpuBusy("Unload the NPU chat model before starting FastFlowLM decisions.")
+            self._decision_users[tag] = serving
+        try:
+            yield
+        finally:
+            with self._lock:
+                del self._decision_users[tag]
+
+    def _check_chat_device(self) -> None:
+        if any(self._decision_users.values()):
+            raise NpuBusy("Unload the FastFlowLM decision model before loading NPU chat.")
+
+    def _check_decision_delete(self, name: str) -> None:
+        from core.inference.flm_host import model_id
+        for tag in self._decision_users:
+            if name in (tag, model_id(tag)):
+                raise NpuBusy(f"{tag} is in use. Cancel its download or unload it before deleting.")
 
     def decision_runtime(self) -> tuple[Optional[Path], Path, Optional[str]]:
         """Discover the same binary and store as chat, without starting or upgrading Lemonade."""
@@ -1290,6 +1316,8 @@ class LemonadeNpuBackend:
 
     def loadable_model(self, model_id: str) -> NpuModel:
         """The catalog entry ``load`` would accept, checked before a caller unloads anything."""
+        with self._lock:
+            self._check_chat_device()
         if local_q4nx.is_local_id(model_id):
             self._refuse_local_while_downloading()
         try:
@@ -1393,6 +1421,7 @@ class LemonadeNpuBackend:
 
     def delete(self, model_id: str) -> None:
         with self._lock:
+            self._check_decision_delete(model_id)
             resident = self.resident()
             if resident is not None and resident.model.id == model_id:
                 raise NpuError("Unload the model before deleting it.")
@@ -1438,6 +1467,8 @@ class LemonadeNpuBackend:
     ) -> str:
         """Settings > Storage lists folders by checkpoint, chat models or not; lemond deletes by id.
         reserve(model_ids) keeps pulls of those ids out of the folder until the delete ends."""
+        with self._lock:
+            self._check_decision_delete(checkpoint)
         if local_q4nx.is_local_checkpoint(checkpoint):
             model_id = local_q4nx.id_of_checkpoint(checkpoint)
             resident = self.resident()
@@ -1467,6 +1498,9 @@ class LemonadeNpuBackend:
     def delete_downloaded(self) -> tuple[int, list[str]]:
         """Delete every downloaded model through lemond, so its registry matches the disk."""
         # A failed pull keeps its files to resume, but lemond calls that model not downloaded.
+        with self._lock:
+            if self._decision_users:
+                return 0, ["Cancel the FastFlowLM download or unload the decision model before clearing NPU storage."]
         on_disk = {checkpoint for _, checkpoint in self.model_folders() if checkpoint is not None}
         # Staged conversions in any catalog layout, including share/flm ones model_folders misses.
         on_disk |= {
@@ -1514,6 +1548,7 @@ class LemonadeNpuBackend:
     ) -> NpuModel:
         """Load a downloaded model onto the NPU and return it once lemond reports it resident."""
         with self._lock:
+            self._check_chat_device()
             # Cleared before the load is published, so a cancel that sees it is never wiped.
             with self._commit_lock:
                 self._load_cancelled.clear()

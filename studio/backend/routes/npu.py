@@ -11,12 +11,14 @@ import threading
 from contextlib import contextmanager
 from typing import Iterable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import iterate_in_threadpool
 
 from auth import policy
 from auth.authentication import get_current_subject
+from core.inference.flm_host import model_id as flm_model_id
+from core.systemone.catalog import CHECKPOINTS, FLM_MINIMUM
 from core.inference.npu_backend import NpuBusy, NpuDownloadCancelled, NpuError, get_npu_backend
 from hub.services.models import account_access
 from loggers import get_logger
@@ -44,6 +46,18 @@ _MANAGED_ACCOUNT_STATUS = {
 
 async def _require_installation_owner(current_subject: str = Depends(get_current_subject)) -> None:
     await policy.require_owner()
+
+
+def _require_download_owner(
+    request: Request, model_id: str, _owner = Depends(_require_installation_owner)
+) -> None:
+    from auth.authentication import request_admitted_without_credential
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    if model_id in FLM_MINIMUM and (
+        current_load_policy() is not LoadPolicy.ANY or request_admitted_without_credential(request)
+    ):
+        raise HTTPException(status_code = 403, detail = "Sign in as owner to manage decision downloads.")
 
 
 class _Download:
@@ -92,6 +106,9 @@ _deleting: list[Optional[frozenset[str]]] = []
 def downloads_held(model_ids: Optional[Iterable[str]] = None):
     """Refuse, not block, pulls of model_ids (all if None) during a delete; NpuBusy if pulling."""
     ids = None if model_ids is None else frozenset(model_ids)
+    if ids is not None:
+        # Storage uses Lemonade ids. Decision jobs use the canonical FastFlowLM tag.
+        ids = ids.union(tag for tag in FLM_MINIMUM if flm_model_id(tag) in ids)
     with _downloads_lock:
         for model_id, job in _downloads.items():
             if not job.finished and (ids is None or model_id in ids):
@@ -132,7 +149,12 @@ def _start_download(npu, model_id: str) -> _Download:
     def _run() -> None:
         logger.info(f"Downloading NPU model {model_id}")
         try:
-            for event in npu.download(model_id, cancel = job.cancel):
+            if model_id in FLM_MINIMUM:
+                from core.systemone.fastflowlm import download
+                events = download(CHECKPOINTS[model_id], job.cancel)
+            else:
+                events = npu.download(model_id, cancel = job.cancel)
+            for event in events:
                 job.publish(event)
             logger.info(f"Downloaded NPU model {model_id}")
         except NpuDownloadCancelled:
@@ -214,7 +236,7 @@ def _event_stream(job: _Download) -> StreamingResponse:
     )
 
 
-@router.post("/models/{model_id}/download", dependencies = [Depends(_require_installation_owner)])
+@router.post("/models/{model_id}/download", dependencies = [Depends(_require_download_owner)])
 async def download_npu_model(model_id: str):
     """Stream download progress through a final complete or error event.
 
@@ -227,7 +249,7 @@ async def download_npu_model(model_id: str):
     return _event_stream(job)
 
 
-@router.get("/models/{model_id}/download", dependencies = [Depends(_require_installation_owner)])
+@router.get("/models/{model_id}/download", dependencies = [Depends(_require_download_owner)])
 async def follow_npu_download(model_id: str):
     """The running pull's progress, from its first event. Never starts or retries one."""
     with _downloads_lock:
@@ -238,7 +260,7 @@ async def follow_npu_download(model_id: str):
 
 
 @router.post(
-    "/models/{model_id}/download/cancel", dependencies = [Depends(_require_installation_owner)]
+    "/models/{model_id}/download/cancel", dependencies = [Depends(_require_download_owner)]
 )
 async def cancel_npu_download(model_id: str):
     """Stop the running pull at its next chunk; its partial files stay, so Download resumes."""
@@ -253,7 +275,8 @@ async def cancel_npu_download(model_id: str):
 @router.delete("/models/{model_id}", dependencies = [Depends(_require_installation_owner)])
 async def delete_npu_model(model_id: str):
     try:
-        await asyncio.to_thread(get_npu_backend().delete, model_id)
+        with downloads_held([model_id]):
+            await asyncio.to_thread(get_npu_backend().delete, model_id)
     except NpuError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
     finally:

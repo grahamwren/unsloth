@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,9 +26,16 @@ from core.inference.flm_files import (
 from core.inference.flm_host import _free_port
 from core.inference.npu_local_models import find_flm_list
 from utils.native_path_leases import child_env_without_native_path_secret
+from utils.process_lifetime import (
+    adopt_pid,
+    child_popen_kwargs,
+    forget_pid,
+    is_process_shutting_down,
+    spawn_on_lifetime_thread,
+)
 
 from .catalog import CHECKPOINTS, FASTFLOWLM, FLM_MINIMUM, Checkpoint
-from .native_worker import NativeError, NativeInputError, native_answer
+from .native_worker import NativeError, NativeInputError, _detail, _wire_questions, native_answer
 
 
 @dataclass(frozen = True)
@@ -58,7 +66,11 @@ def package(checkpoint: Checkpoint) -> Package:
     except InvalidVersion:
         supported = False
     if not binary or not supported:
-        raise NativeError(f"{tag} needs FastFlowLM {minimum} or later. Check the NPU installation.")
+        raise NativeError(
+            f"{tag} needs FastFlowLM {minimum} or later. Set UNSLOTH_FLM_NPU_BIN to the "
+            "absolute path of the extracted Linux flm executable with its companion files, "
+            "then restart Studio."
+        )
     listing = find_flm_list(binary)
     # Packaged Linux installs may keep both manifests under share/flm.
     files = read_model_files(listing, root, tag)
@@ -100,13 +112,55 @@ def plan(checkpoint: Checkpoint) -> dict:
     )
 
 
-def download(checkpoint: Checkpoint) -> None:
-    for _ in download_files(package(checkpoint).files):
-        pass
+def download(checkpoint: Checkpoint, cancel):
+    from core.inference.flm_files import FlmDownloadCancelled, FlmDownloadError
+    from core.inference.npu_backend import NpuDownloadCancelled, NpuError, get_npu_backend
+    from .laya_runtime import package_repaired
+
+    try:
+        with get_npu_backend().decision_use(checkpoint.name, serving = False):
+            yield from download_files(package(checkpoint).files, cancel = cancel)
+    except FlmDownloadCancelled as exc:
+        raise NpuDownloadCancelled(str(exc)) from None
+    except (NativeError, FlmDownloadError) as exc:
+        raise NpuError(str(exc)) from None
+    except OSError:
+        raise NpuError("Cannot write the FastFlowLM model.") from None
+    package_repaired(checkpoint)
+    yield {"event": "complete", "model": checkpoint.name}
 
 
 def modalities(checkpoint: Checkpoint) -> list[str]:
     return ["text", "image", "audio"] if checkpoint.audio else ["text", "image"]
+
+
+def has_media_reference(value) -> bool:
+    """Only the route-validated media array may supply media to FastFlowLM."""
+    if isinstance(value, list):
+        return any(has_media_reference(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if value.get("type") in (
+        "audio", "image", "video", "audio_url", "image_url", "video_url", "input_image", "input_audio"
+    ) and value.keys() & {
+        "path", "url", "data", "audio", "image", "image_url", "audio_url", "input_audio", "video_url"
+    }:
+        return True
+    return any(has_media_reference(item) for item in value.values())
+
+
+def load(checkpoint, run_lock, evict, cancelled):
+    from core.inference.npu_backend import get_npu_backend
+    with ExitStack() as held:
+        with run_lock:
+            held.enter_context(get_npu_backend().decision_use(checkpoint.name, serving = True))
+        installed = package(checkpoint)
+        if not installed.files.complete(verify = True):
+            raise NativeError(f"Download {checkpoint.name} in Settings > API before serving it.")
+        evict()
+        agent = DecisionAgent(checkpoint, installed, cancelled)
+        agent.reservation = held.pop_all()
+        return agent
 
 
 class DecisionAgent:
@@ -121,25 +175,32 @@ class DecisionAgent:
         self.client = httpx.Client(
             base_url = f"http://127.0.0.1:{port}", trust_env = False, timeout = 120
         )
+        self.reservation = ExitStack()
         self.process = None
         try:
-            self.process = subprocess.Popen(
-                [
-                    str(installed.binary),
-                    "serve",
-                    "--decision",
-                    self.tag,
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(port),
-                ],
-                env = env,
-                start_new_session = True,
-                stdin = subprocess.DEVNULL,
-                stdout = subprocess.DEVNULL,
-                stderr = subprocess.DEVNULL,
+            if is_process_shutting_down() or cancelled():
+                raise NativeError("FastFlowLM load cancelled.")
+            self.process = spawn_on_lifetime_thread(
+                lambda: subprocess.Popen(
+                    [
+                        str(installed.binary),
+                        "serve",
+                        "--decision",
+                        self.tag,
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        str(port),
+                    ],
+                    env = env,
+                    start_new_session = True,
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.DEVNULL,
+                    **child_popen_kwargs(),
+                )
             )
+            adopt_pid(self.process.pid)
             self._ready(checkpoint, cancelled)
         except BaseException:
             self.close()
@@ -184,14 +245,15 @@ class DecisionAgent:
             except ProcessLookupError:
                 pass
             self.process.wait(timeout = 5)
+        if self.process is not None:
+            forget_pid(self.process.pid)
+        self.reservation.close()
 
     def decide(self, state, questions, images, audio):
         body = {
             "model": self.tag,
             "state": state,
-            "questions": {
-                name: {k: v for k, v in q.items() if v is not None} for name, q in questions.items()
-            },
+            "questions": _wire_questions(questions),
             "media": [
                 {"type": kind, "data": url}
                 for kind, items in (("image", images), ("audio", audio))
@@ -203,7 +265,7 @@ class DecisionAgent:
         try:
             response = self.client.post("/v1/systemone", json = body)
             if response.status_code in (400, 413, 422):
-                raise NativeInputError(str(response.json()["detail"])[:500])
+                raise NativeInputError(_detail(response))
             response.raise_for_status()
             data = response.json()
             tokens = data["usage"]["input_tokens"]

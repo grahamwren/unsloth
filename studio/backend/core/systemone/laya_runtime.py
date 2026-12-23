@@ -84,7 +84,7 @@ class Unavailable(Exception):
 
 
 def _device() -> str:
-    from utils.systemone_settings import get_device as preferred_device
+    from utils.systemone_settings import non_npu_device as preferred_device
 
     if preferred_device() != "gpu":
         return "cpu"
@@ -498,9 +498,9 @@ def select(
     from .native_worker import request_gap
 
     if _is_flm(checkpoint):
-        from utils.systemone_settings import get_device
+        from utils.systemone_settings import get_device, npu_mode
 
-        if get_device() != "npu" or (preference or get_backend()) not in ("auto", FASTFLOWLM):
+        if not npu_mode() or get_device() != "npu" or preference not in (None, "auto", FASTFLOWLM):
             raise Unavailable(400, "api_usage_error", "Select FastFlowLM on the NPU in Settings > API.")
         if state_images:
             raise Unavailable(400, "api_usage_error", "Send pictures in the images field.")
@@ -641,7 +641,7 @@ def _torch_gpu(checkpoint: Checkpoint) -> bool:
         return False
     if checkpoint.layout == "clef":
         return True
-    from utils.systemone_settings import get_device as preferred_device
+    from utils.systemone_settings import non_npu_device as preferred_device
     from utils.hardware.hardware import DeviceType, get_device
 
     return preferred_device() == "gpu" and get_device() in (DeviceType.CUDA, DeviceType.XPU)
@@ -1021,6 +1021,16 @@ def _close(agent, release_gpu: bool = True) -> None:
         gpu_arbiter.release_if(gpu_arbiter.DECISIONS, unclaimed)
 
 
+def _retire(agent):
+    """Called under _run_lock. Reap an NPU server before the next load may start.
+    GPU workers must still close outside the lock to release the GPU claim.
+    """
+    if _is_flm(agent):
+        _close(agent)
+        return None
+    return agent
+
+
 def _unloaded() -> bool:
     unloads = getattr(_load_generation, "unloads", None)
     return unloads is not None and unloads != _unloads
@@ -1035,6 +1045,7 @@ def _evict(external: bool = False) -> None:
         agent, _agent, _loaded, _device_name = _agent, None, None, None
         _generation += 1
         _unloads += external
+        agent = _retire(agent)
     _close(agent)
     del agent
     _release_memory()
@@ -1191,17 +1202,11 @@ def _load_mlx(checkpoint: Checkpoint):
 
 
 def _load_checkpoint(checkpoint: Checkpoint):
-    from utils.systemone_settings import get_device as preferred_device
+    from utils.systemone_settings import non_npu_device as preferred_device
 
     if _is_flm(checkpoint):
-        from .fastflowlm import DecisionAgent, package
-
-        installed = package(checkpoint)
-        # flm serve pulls missing or corrupt files itself. Verify before evicting anything.
-        if not installed.files.complete(verify = True):
-            raise RuntimeError(f"Download {checkpoint.name} in Settings > API before serving it.")
-        _evict()
-        return DecisionAgent(checkpoint, installed, _unloaded), "npu"
+        from .fastflowlm import load
+        return load(checkpoint, _run_lock, _evict, _unloaded), "npu"
     if _is_mlx(checkpoint):
         return _load_mlx(checkpoint)
     if _is_native(checkpoint):
@@ -1738,6 +1743,7 @@ def _idle_unload(generation: int) -> None:
         agent, _agent, _loaded, _device_name = _agent, None, None, None
         _generation += 1
         _unloads += 1
+        agent = _retire(agent)
     finally:
         _run_lock.release()
     logger.info("System One unloaded the idle decision model")
@@ -2490,6 +2496,10 @@ def decide(
                 select(
                     checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
                 )
+                from .fastflowlm import has_media_reference
+
+                if has_media_reference(state) or has_media_reference(questions):
+                    raise Unavailable(422, "invalid_request_error", "Send media in images or audio.")
                 return _decide(checkpoint, state, questions, images, audio)
             finally:
                 _npu_transition.release()
@@ -2678,7 +2688,16 @@ def _evict_agent(agent) -> None:
             return
         _agent = _loaded = _device_name = None
         _generation += 1
+        agent = _retire(agent)
     _close(agent)
+
+
+def package_repaired(checkpoint: Checkpoint) -> None:
+    """An explicit repair invalidates the failed load's backoff."""
+    global _failure
+    with _state_lock:
+        if _failure and _failure[0] == checkpoint:
+            _failure = None
 
 
 def status() -> dict[str, Any]:
@@ -2711,6 +2730,7 @@ def unload(reload_after_training: bool = False) -> bool:
         _generation += 1
         _unloads += 1
         unloads = _unloads
+        agent = _retire(agent)
     _close(agent)
     # Dropped first, so an in-process MLX or MPS Laya is collected before the allocator caches are cleared.
     del agent
@@ -2809,6 +2829,7 @@ def shutdown() -> None:
         if _is_native(_loaded) or _is_flm(_loaded) or isinstance(_agent, (LayaWorker, ClefAgent)):
             agent, _agent, _loaded, _device_name = _agent, None, None, None
             _generation += 1
+            agent = _retire(agent)
     if agent is not None:
         _close(agent)
     if starting is not None and starting.is_alive():

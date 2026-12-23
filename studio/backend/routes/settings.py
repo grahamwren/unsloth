@@ -2061,7 +2061,9 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
         installing = runtime["installing"],
         error = error,
         mcp_url = f"http://127.0.0.1:{port}{MCP_PATH}/",
-        backend = systemone_settings.get_backend(),
+        backend = "fastflowlm"
+        if getattr(configured, "backend", None) == "fastflowlm"
+        else systemone_settings.get_backend(),
         mlx_available = mlx_available,
         native_ctx = systemone_settings.get_native_ctx(),
         effective_backend = effective,
@@ -2224,22 +2226,6 @@ def resolve_systemone_download(
     if backend is not None and backend not in systemone_settings.BACKENDS:
         raise HTTPException(status_code = 400, detail = "Unknown Decision API runtime.")
     return SystemOneDownloadPlan(**laya_runtime.download_plan(checkpoint, preference = backend))
-
-
-@_owner_settings_router.post("/systemone/fastflowlm/download", status_code = 204)
-def download_systemone_fastflowlm(model: str):
-    from core.inference.flm_files import FlmDownloadError
-    from core.systemone import catalog, fastflowlm
-    from core.systemone.native_worker import NativeError
-
-    if model not in catalog.FLM_MINIMUM:
-        raise HTTPException(status_code = 400, detail = "Unknown FastFlowLM decision model.")
-    try:
-        fastflowlm.download(catalog.CHECKPOINTS[model])
-    except (NativeError, FlmDownloadError) as exc:
-        raise HTTPException(status_code = 503, detail = str(exc)) from None
-    except OSError:
-        raise HTTPException(status_code = 503, detail = "Cannot write the FastFlowLM model.") from None
 
 
 @_owner_settings_router.post("/systemone/unload", response_model = SystemOneSettingsResponse)

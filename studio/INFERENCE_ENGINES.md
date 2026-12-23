@@ -279,6 +279,17 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+### FastFlowLM Decision API on Linux
+
+On AMD XDNA 2, the bundled FastFlowLM 1.0.16 supports `d1-omni:2b`.
+For `d1:2b`, use FastFlowLM 1.0.17 or newer. Set
+`UNSLOTH_FLM_NPU_BIN=/absolute/path/to/flm` before starting Studio.
+Keep the release's companion files and manifests with the executable.
+Select the NPU model under Settings > API and confirm its download.
+Studio checks the package before starting a loopback decision server.
+Unload any NPU chat model first. Switching back to chat requires unloading
+the decision model or waiting for its idle timeout.
+
 ## AMD ONNX (OGA) models on the NPU
 
 On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI

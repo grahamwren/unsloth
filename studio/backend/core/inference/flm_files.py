@@ -24,6 +24,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+# A size-only settings probe must not advertise a file that failed the last load.
+_bad_hashes: dict[Path, tuple] = {}
 _CHUNK = 1 << 20
 _MAX_STALLED_ATTEMPTS = 5
 _RETRY_DELAY_SECONDS = 2.0
@@ -79,7 +81,12 @@ class FlmModelFiles:
         try:
             for file in self.files:
                 path = self.folder / file.name
-                if path.stat().st_size != file.size or (verify and not _matches(path, file, cancel)):
+                stat = path.stat()
+                stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, file.digest)
+                if stat.st_size != file.size or _bad_hashes.get(path) == stamp:
+                    return False
+                if verify and not _matches(path, file, cancel):
+                    _bad_hashes[path] = stamp
                     return False
         except OSError:
             return False

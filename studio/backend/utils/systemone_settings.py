@@ -103,13 +103,24 @@ def get_model() -> str:
     return DEFAULT_MODEL
 
 
+def npu_mode() -> bool:
+    from core.systemone.catalog import FLM_MINIMUM
+    return get_model() in FLM_MINIMUM
+
+
 def get_device() -> str:
     if device_locked():
         if _env(ENV_DEVICE).lower() == "npu":
             return "npu"
         return "gpu" if _env(ENV_DEVICE).lower() in ("gpu", "auto") else "cpu"
+    if npu_mode():
+        return "npu"
+    return _local_device()
+
+
+def _local_device() -> str:
     stored = _owner_setting(DEVICE_KEY)
-    if stored in DEVICES:
+    if stored in ("cpu", "gpu"):
         return stored
     from utils.hardware.hardware import DeviceType, get_device as detected_device
 
@@ -118,16 +129,21 @@ def get_device() -> str:
     return "gpu" if detected_device() in gpu else "cpu"
 
 
+def non_npu_device() -> str:
+    device = get_device()
+    return _local_device() if device == "npu" else device
+
+
 def clef_device() -> str:
     """Where a llama.cpp Clef runs: the chosen device, else the GPU when there is one (CPU needs ~22 GB RAM)."""
     if device_locked() or _owner_setting(DEVICE_KEY) in DEVICES:
-        return get_device()
+        return non_npu_device()
     return "gpu" if gpu_available() else "cpu"
 
 
 def get_backend() -> str:
     stored = _owner_setting(BACKEND_KEY)
-    return stored if stored in BACKENDS else "auto"
+    return stored if stored in BACKENDS and stored != "fastflowlm" else "auto"
 
 
 def _valid_ctx(value: Any) -> bool:
@@ -243,10 +259,9 @@ def validate(
             raise ValueError("FastFlowLM needs the NPU device.")
         if backend not in (None, "auto", "fastflowlm"):
             raise ValueError("An NPU decision model needs FastFlowLM or Auto.")
-        if model is not None:
-            if not device_locked():
-                values[DEVICE_KEY] = "npu"
-            values[BACKEND_KEY] = backend or "fastflowlm"
+        # The tag selects its own runtime. Preserve the owner's CPU/GPU and runtime preferences.
+        values.pop(DEVICE_KEY, None)
+        values.pop(BACKEND_KEY, None)
         if serving or model is not None:
             from core.systemone.fastflowlm import plan
             if reason := plan(CHECKPOINTS[name]).get("error"):
@@ -256,10 +271,6 @@ def validate(
     elif model is not None:
         if device_locked() and get_device() == "npu" and parse_connection(name) is None:
             raise ValueError(f"The Decision API device is set to npu by {ENV_DEVICE}.")
-        if not device_locked() and device is None and _owner_setting(DEVICE_KEY) == "npu":
-            values[DEVICE_KEY] = None
-        if backend is None and get_backend() == "fastflowlm":
-            values[BACKEND_KEY] = "auto"
     local = parse_connection(name) is None and not llama_cpp_only(name)
     if serving and local and (reason := runtime_unavailable_reason()):
         raise ValueError(reason)

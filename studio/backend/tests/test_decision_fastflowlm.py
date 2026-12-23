@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from auth.authentication import get_current_subject
 from core.inference import load_policy, npu_backend
 from core.systemone import catalog, fastflowlm, laya_runtime as runtime
-from routes import settings, systemone
+from routes import npu, settings, systemone
 from utils import systemone_settings as prefs
 from utils.account_context import AccountContext, run_as
 
@@ -76,6 +76,9 @@ class Handler(BaseHTTPRequestHandler):
         assert self.path == "/v1/systemone"
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         (root / "request").write_text(json.dumps(body))
+        if body["state"] == "invalid":
+            self.send(400, {"error":{"message":"bad state"}})
+            return
         if body["state"] == "long":
             self.send(422, {"detail":"too many tokens"})
             return
@@ -166,6 +169,8 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_release_memory", lambda: None)
     app = FastAPI()
     app.include_router(systemone.router, prefix = "/v1")
+    monkeypatch.setattr(npu, "get_npu_backend", lambda: backend)
+    app.include_router(npu.router, prefix = "/api/npu")
     app.include_router(settings.router, prefix = "/api/settings")
     app.dependency_overrides[get_current_subject] = lambda: "tester"
     yield SimpleNamespace(client = TestClient(app), root = root, backend = backend, values = values)
@@ -187,7 +192,10 @@ def test_offline_discovery_and_owner_download(studio, monkeypatch):
     assert runtime.input_modalities(OMNI) == ["text", "image", "audio"]
     assert not (studio.root / "started").exists()
     weights = fastflowlm.package(D1).files.folder / "model.q4nx"
-    weights.rename(weights.with_suffix(".partial"))
+    weights.write_bytes(b"bad")
+    with pytest.raises(runtime.Unavailable, match = "Download"):
+        decide()
+    assert runtime.status()["error"]
     assert not runtime.is_cached(D1)
     assert runtime.effective_backend(D1)[0] is None
     calls = []
@@ -198,18 +206,20 @@ def test_offline_discovery_and_owner_download(studio, monkeypatch):
 
     download = fastflowlm.download_files
     client = httpx.Client(transport = httpx.MockTransport(fetch))
-    monkeypatch.setattr(fastflowlm, "download_files", lambda files: download(files, client))
-    url = path + "/fastflowlm/download?model="
-    assert studio.client.post(url + "d1:3b").status_code == 400
-    assert (
-        run_as(AccountContext("user", "test"), studio.client.post, url + D1.name).status_code == 403
+    monkeypatch.setattr(
+        fastflowlm, "download_files", lambda files, cancel: download(files, client, cancel)
     )
+    url = f"/api/npu/models/{D1.name}/download"
+    assert run_as(AccountContext("user", "test"), studio.client.post, url).status_code == 403
     assert not calls
-    assert studio.client.post(url + D1.name).status_code == 204
+    result = studio.client.post(url)
+    assert '"event": "complete"' in result.text
     client.close()
     assert calls == [f"https://huggingface.co/{D1.source}/resolve/main/model.q4nx?download=true"]
     assert runtime.is_cached(D1)
     assert weights.read_bytes() == b"abc"
+    assert runtime.status()["error"] is None
+    assert decide()["model"] == D1.name
 
 
 def test_incomplete_manifest_cannot_start_a_server(studio):
@@ -236,8 +246,9 @@ def test_versions_and_device(studio, monkeypatch):
     monkeypatch.setenv("TEST_VERSION", "1.0.16")
     assert not runtime.is_cached(D1)
     assert runtime.is_cached(OMNI)
-    assert "1.0.17" in runtime.download_plan(D1)["error"]
-    assert prefs.validate(model = OMNI.name)[prefs.DEVICE_KEY] == "npu"
+    reason = runtime.download_plan(D1)["error"]
+    assert "1.0.17" in reason and "UNSLOTH_FLM_NPU_BIN" in reason
+    assert prefs.DEVICE_KEY not in prefs.validate(model = OMNI.name)
     with pytest.raises(ValueError):
         prefs.validate(model = OMNI.name, device = "gpu")
     with pytest.raises(ValueError):
@@ -418,6 +429,7 @@ def test_shutdown_reaps_a_server_still_starting(studio, monkeypatch):
         while not (studio.root / "started").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert (studio.root / "started").exists()
+        assert_reserved(studio)
         runtime.shutdown()
         assert not runtime._loader.is_alive()
         with pytest.raises(runtime.Unavailable):
@@ -437,3 +449,183 @@ def test_unsupported_or_mismatched_mode_never_loads(studio, monkeypatch):
     assert change.status_code == 200
     assert change.json()["backend"] == "auto"
     assert change.json()["device"] in ("cpu", "gpu")
+
+
+def test_model_env_and_saved_gpu_preference(studio, monkeypatch):
+    studio.values.update(
+        {prefs.DEVICE_KEY: "gpu", prefs.BACKEND_KEY: "pytorch", prefs.MODEL_KEY: "laya-english"}
+    )
+    monkeypatch.setenv(prefs.ENV_MODEL, D1.name)
+    assert prefs.get_device() == "npu"
+    assert runtime.effective_backend(D1) == ("fastflowlm", None)
+    assert prefs.non_npu_device() == prefs.clef_device() == "gpu"
+    monkeypatch.delenv(prefs.ENV_MODEL)
+    studio.values.update(prefs.validate(model = OMNI.name, device = "npu", backend = "fastflowlm"))
+    assert prefs.get_device() == "npu"
+    studio.values.update(prefs.validate(model = "laya-english"))
+    assert prefs.get_device() == "gpu"
+    assert prefs.get_backend() == "pytorch"
+
+
+def test_native_instruction_fallback_and_error_envelope(studio):
+    runtime.decide(D1, "ok", {"refund": {"type": "noul"}})
+    assert (
+        json.loads((studio.root / "request").read_text())["questions"]["refund"]["instructions"]
+        == "refund"
+    )
+    agent = runtime._agent
+    with pytest.raises(runtime.Unavailable, match = "bad state") as error:
+        decide(D1, "invalid")
+    assert error.value.status == 422
+    assert decide()["model"] == D1.name
+    assert runtime._agent is agent
+
+
+def test_unvalidated_state_and_criteria_media_never_reach_flm(studio):
+    part = {"type": "audio", "path": "local.wav"}
+    with pytest.raises(runtime.Unavailable, match = "Send media"):
+        decide(OMNI, {"messages": [{"content": [part]}]})
+    with pytest.raises(runtime.Unavailable, match = "Send media"):
+        runtime.decide(OMNI, "", {"q": {"type": "choice", "criteria": {"yes": part}}})
+    assert not (studio.root / "started").exists()
+
+
+def assert_reserved(studio):
+    with pytest.raises(npu_backend.NpuBusy):
+        studio.backend.delete_checkpoint(D1.name)
+    with pytest.raises(npu_backend.NpuBusy):
+        studio.backend.delete("d1-2b-FLM")
+    deleted, errors = studio.backend.delete_downloaded()
+    assert not deleted and errors
+
+
+def test_managed_pull_replay_cancel_and_storage_guards(studio, monkeypatch):
+    from core.inference.flm_files import FlmDownloadCancelled
+
+    started = threading.Event()
+
+    def slow(files, cancel):
+        yield {"event": "progress", "percent": 31}
+        started.set()
+        assert cancel.wait(5)
+        raise FlmDownloadCancelled("cancelled")
+
+    monkeypatch.setattr(fastflowlm, "download_files", slow)
+    job = npu._start_download(studio.backend, D1.name)
+    assert started.wait(3)
+    assert_reserved(studio)
+    assert npu._start_download(studio.backend, D1.name) is job
+    assert {"model": D1.name, "percent": 31} in studio.client.get("/api/npu/downloads").json()[
+        "downloads"
+    ]
+    with pytest.raises(npu_backend.NpuBusy), npu.downloads_held(["d1-2b-FLM"]):
+        pytest.fail("must not delete")
+    assert studio.client.post(f"/api/npu/models/{D1.name}/download/cancel").is_success
+    assert [e["event"] for e in job.follow()] == ["progress", "cancelled"]
+    assert not studio.backend._decision_users
+
+
+def test_chat_and_decision_residency_are_exclusive(studio, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(studio.backend, "resident", lambda: object())
+        with (
+            pytest.raises(npu_backend.NpuBusy, match = "chat"),
+            studio.backend.decision_use(D1.name, serving = True),
+        ):
+            pytest.fail("must not evict chat")
+    decide()
+    assert_reserved(studio)
+    with pytest.raises(npu_backend.NpuBusy, match = "decision"):
+        studio.backend.load("chat")
+    with pytest.raises(npu_backend.NpuBusy):
+        studio.backend.loadable_model("chat")
+    runtime.unload()
+    assert not studio.backend._decision_users
+
+
+@pytest.mark.parametrize("reason", ["explicit", "idle", "error"])
+def test_retiring_server_exits_before_next_start(studio, monkeypatch, reason):
+    decide()
+    first = runtime._agent
+    started, release = threading.Event(), threading.Event()
+    close = first.close
+
+    def slow():
+        started.set()
+        assert release.wait(5)
+        close()
+
+    monkeypatch.setattr(first, "close", slow)
+    monkeypatch.setattr(runtime, "_last_used", 0)
+    retire = {
+        "explicit": runtime.unload,
+        "idle": lambda: runtime._idle_unload(runtime._generation),
+        "error": lambda: runtime._evict_agent(first),
+    }
+    with ThreadPoolExecutor(2) as pool:
+        retiring = pool.submit(retire[reason])
+        assert started.wait(3)
+        pending = pool.submit(decide, OMNI)
+        try:
+            assert not pending.done() and runtime._run_lock.locked()
+            assert_reserved(studio)
+        finally:
+            release.set()
+        retiring.result()
+        assert pending.result()["model"] == OMNI.name
+    assert first.process.poll() is not None
+
+
+@pytest.mark.parametrize("tag", [D1.name, OMNI.name])
+@pytest.mark.parametrize("credential", ["managed", "inference", "keyless"])
+def test_only_authorized_owner_manages_downloads(studio, monkeypatch, tag, credential):
+    from auth import authentication
+    from utils.account_context import OWNER
+
+    caller = {
+        "managed": AccountContext("user", "test"),
+        "inference": replace(OWNER, via_api_key = True, load_policy = "never", key_id = 7),
+        "keyless": replace(OWNER, via_api_key = True),
+    }[credential]
+    monkeypatch.setattr(
+        authentication,
+        "request_admitted_without_credential",
+        lambda request: credential == "keyless",
+    )
+    job = npu._Download()
+    monkeypatch.setitem(npu._downloads, tag, job)
+    path = f"/api/npu/models/{tag}/download"
+    # A mistaken follow would otherwise block the test on a live download.
+    monkeypatch.setattr(npu, "_event_stream", lambda job: pytest.fail("unauthorized stream"))
+    for method, url in [("POST", path), ("GET", path), ("POST", path + "/cancel")]:
+        assert run_as(caller, studio.client.request, method, url).status_code == 403
+    assert not job.cancel.is_set()
+
+
+@pytest.mark.parametrize("default", [D1, OMNI])
+def test_both_installed_tags_selectable_with_either_default(studio, default):
+    studio.values[prefs.MODEL_KEY] = default.name
+    for checkpoint in (D1, OMNI):
+        assert runtime.is_cached(checkpoint)
+        assert runtime.effective_backend(checkpoint) == ("fastflowlm", None)
+        assert decide(checkpoint)["model"] == checkpoint.name
+    assert catalog.default_checkpoint() == default
+
+
+def test_server_pid_is_tracked_until_exit(studio, monkeypatch):
+    events = []
+    spawn = fastflowlm.spawn_on_lifetime_thread
+
+    def tracked(fn):
+        events.append("spawn")
+        return spawn(fn)
+
+    monkeypatch.setattr(fastflowlm, "spawn_on_lifetime_thread", tracked)
+    monkeypatch.setattr(fastflowlm, "adopt_pid", lambda pid: events.append(("adopt", pid)))
+    monkeypatch.setattr(fastflowlm, "forget_pid", lambda pid: events.append(("forget", pid)))
+    decide()
+    process = runtime._agent.process
+    assert events == ["spawn", ("adopt", process.pid)]
+    runtime.shutdown()
+    assert process.poll() is not None
+    assert events[-1] == ("forget", process.pid)
