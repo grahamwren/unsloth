@@ -4352,6 +4352,12 @@ def _train_dit(
     # Fetch from the byte-identical public mirror chosen in normalization; cfg.base_model stays canonical for the sidecar, completion event and resume identity.
     fetch_cfg = replace(cfg, base_model = cfg.fetch_base_model or cfg.base_model)
 
+    adapter_path = None
+    if cfg.zimage_training_adapter == "ostris-v2":
+        from core.training.diffusion_zimage_adapter import download_adapter
+
+        adapter_path = download_adapter(cfg.hf_token)
+
     # When every latent variant AND caption embedding is cached, the encoders never load.
     image_paths = [p for p, _ in pairs]
     captions = [c for _, c in pairs]
@@ -4709,6 +4715,28 @@ def _train_dit(
         # Same seed, so already equal; the broadcast makes the replicas identical whatever the load consumed.
         ddp.broadcast_params(lora_params)
 
+    if adapter_path is not None:
+        from core.training.diffusion_zimage_adapter import install_adapter
+
+        install_adapter(transformer, adapter_path, device)
+        import logging
+
+        logging.getLogger(__name__).info(
+            "Differential LoRA on %s (%s): %d px, rank %d, alpha %d, lr %g, %d steps, "
+            "batch %d, accumulation %d, seed %d, preview interval %d (9 steps, CFG 0)",
+            cfg.base_model,
+            base_precision,
+            cfg.resolution,
+            cfg.lora_rank,
+            cfg.lora_alpha,
+            cfg.learning_rate,
+            cfg.train_steps,
+            cfg.train_batch_size,
+            cfg.gradient_accumulation_steps,
+            cfg.seed,
+            cfg.sample_every,
+        )
+
     # LoRA EMA shadows ONLY the trainable adapter params; initialised after the precision conversions so it tracks the final fp32 objects.
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
 
@@ -4816,6 +4844,7 @@ def _train_dit(
         on_event,
         "model_load_completed",
         compiled = compiled,
+        zimage_training_adapter = cfg.zimage_training_adapter,
         base_precision = base_precision,
         fast_lora_layers = fast_lora_layers,
         fast_lora_lowp_layers = sum(fast_lora_lowp.values()),

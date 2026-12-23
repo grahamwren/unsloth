@@ -90,3 +90,14 @@ test("the action label names the step it would continue from", () => {
   assert.equal(resumeActionLabel({ checkpoint_step: 11 }), "Resume from step 11");
   assert.equal(resumeActionLabel({ checkpoint_step: null }), "Resume training");
 });
+
+test("resuming a differential run keeps the training-only adapter", () => {
+  const run = stoppedRun();
+  const config = {
+    ...run.config,
+    base_model: "unsloth/Z-Image-Turbo-unsloth-bnb-4bit",
+    zimage_training_adapter: "ostris-v2",
+  };
+  assert.equal(buildDiffusionResumePayload({ ...run, config }).zimage_training_adapter, "ostris-v2");
+  assert.equal(buildDiffusionResumePayload(run).zimage_training_adapter, undefined);
+});

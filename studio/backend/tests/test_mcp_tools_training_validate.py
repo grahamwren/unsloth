@@ -155,6 +155,18 @@ def test_a_failed_detection_is_no_verdict(monkeypatch):
     assert seen == [("unsloth/Qwen3-0.6B", "hf_cfg")]
 
 
+def test_diffusion_validate_only_reports_the_training_adapter(monkeypatch):
+    config = {
+        **DIFFUSION,
+        "base_model": "unsloth/Z-Image-Turbo-unsloth-bnb-4bit",
+        "zimage_training_adapter": "ostris-v2",
+    }
+    result = _validate(monkeypatch, config, kind = "diffusion")
+    assert result["structuredContent"]["config"]["zimage_training_adapter"] == "ostris-v2"
+    config["base_model"] = "Tongyi-MAI/Z-Image"
+    assert _validate(monkeypatch, config, kind = "diffusion")["isError"]
+
+
 def test_diffusion_echo_drops_folders(monkeypatch):
     _detect(monkeypatch, AssertionError("diffusion runs no detection"))
     result = _validate(monkeypatch, {**DIFFUSION, "hf_token": "hf_x"}, kind = "diffusion")

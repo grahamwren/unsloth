@@ -377,6 +377,7 @@ class TrainingPresetParams(BaseModel):
     randomFlip: bool = False
     cfgDropout: float = Field(default = 0, allow_inf_nan = False)
     loraDropout: float = Field(default = 0, allow_inf_nan = False)
+    zimageTrainingAdapter: Literal["off", "ostris-v2"] = "off"
     flowShiftMode: Literal["default", "custom"] = "default"
     flowShift: float = Field(default = 3, allow_inf_nan = False)
     precision: Literal["bf16", "fp16", "no"] = "bf16"

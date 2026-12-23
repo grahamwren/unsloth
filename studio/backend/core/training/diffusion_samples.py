@@ -199,6 +199,8 @@ def plan_samples(cfg: Any, family: str, captions: list[str]) -> Optional[SampleP
         )
         prompts = (default,)
     settings = sample_inference_settings(family, getattr(cfg, "base_model", ""))
+    if family == "z-image" and getattr(cfg, "zimage_training_adapter", "off") == "ostris-v2":
+        settings = SampleSettings(9, 0.0, settings.cfg_mode)
     multiple = 128 if family.startswith("flux.2") else 64
     return SamplePlan(
         every = every,

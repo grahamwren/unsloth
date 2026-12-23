@@ -1914,6 +1914,22 @@ class DiffusionTrainingStartRequest(BaseModel):
         description = "The run this one continues, recorded in the history for lineage only",
     )
 
+    zimage_training_adapter: Literal["off", "ostris-v2"] = Field(
+        "off",
+        description = (
+            "Differential LoRA for short Z-Image Turbo runs. Downloads the frozen Ostris v2 "
+            "training adapter (~340 MB). Previews and exports use only the learned LoRA."
+        ),
+    )
+
+    @model_validator(mode = "after")
+    def _check_zimage_adapter(self):
+        if self.zimage_training_adapter != "off":
+            from core.training.diffusion_zimage_adapter import validate_adapter
+
+            validate_adapter(self.zimage_training_adapter, self.base_model, self.model_family)
+        return self
+
 
 class DiffusionTrainingStopRequest(BaseModel):
     """Optional body for stopping a diffusion training job. ``save`` mirrors the LLM
@@ -2115,6 +2131,7 @@ class DiffusionTrainableFamily(BaseModel):
     # save_steps is refused for checkpointless families; True keeps old payloads.
     supports_checkpoints: bool = True
     supports_samples: bool = False
+    differential_lora_bases: List[str] = Field(default_factory = list)
     supports_bucketing: bool = True
     is_video: bool = False
     # 1 for a family whose forward covers one packed sequence: a value above the cap is refused rather

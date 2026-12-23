@@ -551,6 +551,7 @@ export function DiffusionTrainPanel({
   // Only the DiT loops read it, and MiniMax-H3 refuses it: it has no unconditional branch to train.
   const [cfgDropout, setCfgDropout] = useState(0);
   const [loraDropout, setLoraDropout] = useState(0);
+  const [zimageTrainingAdapter, setZimageTrainingAdapter] = useState<"off" | "ostris-v2">("off");
   // "default" sends nothing, so each family keeps its own default.
   const [flowShiftMode, setFlowShiftMode] = useState<"default" | "custom">("default");
   const [flowShift, setFlowShift] = useState(3);
@@ -743,6 +744,11 @@ export function DiffusionTrainPanel({
     }
   }, [basePrequantized, basePrecision]);
 
+  const supportsDifferential =
+    familyName === "z-image" &&
+    reportedFamily?.differential_lora_bases?.some(
+      (base) => base.toLowerCase() === resolvedBase.toLowerCase(),
+    );
   const recommendedBasePrecision = reportedFamily?.recommended_precision;
   const defaultPresetParams = useMemo<TrainingPresetParams>(
     () => ({
@@ -768,6 +774,7 @@ export function DiffusionTrainPanel({
       randomFlip: false,
       cfgDropout: 0,
       loraDropout: 0,
+      zimageTrainingAdapter: "off",
       flowShiftMode: "default",
       flowShift: 3,
       precision: "bf16",
@@ -806,6 +813,7 @@ export function DiffusionTrainPanel({
       randomFlip,
       cfgDropout,
       loraDropout,
+      zimageTrainingAdapter,
       flowShiftMode,
       flowShift,
       precision,
@@ -835,6 +843,7 @@ export function DiffusionTrainPanel({
       randomFlip,
       cfgDropout,
       loraDropout,
+      zimageTrainingAdapter,
       flowShiftMode,
       flowShift,
       precision,
@@ -919,6 +928,7 @@ export function DiffusionTrainPanel({
       setRandomFlip(params.randomFlip);
       setCfgDropout(params.cfgDropout);
       setLoraDropout(params.loraDropout);
+      setZimageTrainingAdapter(params.zimageTrainingAdapter ?? "off");
       setFlowShiftMode(params.flowShiftMode);
       setFlowShift(params.flowShift);
       setPrecision(params.precision);
@@ -1397,6 +1407,7 @@ export function DiffusionTrainPanel({
         lr_scheduler: lrScheduler,
         lr_warmup_steps: lrScheduler === "constant" ? 0 : lrWarmupSteps,
         lora_rank: rank,
+        zimage_training_adapter: supportsDifferential ? zimageTrainingAdapter : undefined,
         // Hidden fields are not reset, so send 0 when the family has no checkpoints.
         save_steps: supportsCheckpoints ? Math.max(0, Math.floor(saveSteps)) : 0,
         sample_every: supportsSamples ? Math.max(0, Math.floor(sampleEvery)) : 0,
@@ -1454,6 +1465,8 @@ export function DiffusionTrainPanel({
     loraDropout,
     flowShiftMode,
     flowShift,
+    supportsDifferential,
+    zimageTrainingAdapter,
     supportsFlowShift,
     lrScheduler,
     lrWarmupSteps,
@@ -1670,6 +1683,48 @@ export function DiffusionTrainPanel({
   const trainingSettings = (
     <div className="@container flex flex-col gap-6">
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
+        {supportsDifferential && (
+          <div className={fieldClass}>
+            <FieldLabel hint="Ostris v2 downloads a frozen 340 MB adapter for short runs. It can help preserve Turbo speed, but long runs may still degrade. Previews (9 steps, CFG 0) and exports omit it.">
+              LoRA training
+            </FieldLabel>
+            <Select
+              value={zimageTrainingAdapter}
+              onValueChange={(value) =>
+                setZimageTrainingAdapter(value === "ostris-v2" ? "ostris-v2" : "off")
+              }
+            >
+              <SelectTrigger className={selectClass} aria-label="LoRA training">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Standard</SelectItem>
+                <SelectItem value="ostris-v2">Differential (Ostris v2)</SelectItem>
+              </SelectContent>
+            </Select>
+            {zimageTrainingAdapter === "ostris-v2" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  settingsDirty.current = true;
+                  setDurationUnit("steps");
+                  setSteps(150);
+                  setResolution(512);
+                  setRank(16);
+                  setLearningRate(0.0001);
+                  setBatchSize(1);
+                  setGradAccum(1);
+                  setSeed(42);
+                  setSampleEvery(50);
+                }}
+              >
+                Use 150-step style recipe
+              </Button>
+            )}
+          </div>
+        )}
         {durationField}
         {numberField("LoRA rank", rank, setRank, 1, {
           hint: "How much the adapter can learn. Higher captures more detail and makes a bigger file; 16 suits most styles, 32+ for complex subjects.",

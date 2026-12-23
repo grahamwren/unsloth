@@ -65,6 +65,7 @@ export interface TrainingPresetParams {
   randomFlip: boolean;
   cfgDropout: number;
   loraDropout: number;
+  zimageTrainingAdapter?: "off" | "ostris-v2";
   flowShiftMode: "default" | "custom";
   flowShift: number;
   precision: "bf16" | "fp16" | "no";

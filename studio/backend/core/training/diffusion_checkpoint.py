@@ -54,6 +54,7 @@ _IDENTITY_LABELS: tuple[tuple[str, str], ...] = (
     ("base_dit_revision", "base DiT revision"),
     ("dataset_fingerprint", "training images"),
     ("lora_target_modules", "LoRA target modules"),
+    ("zimage_training_adapter", "Z-Image training adapter"),
     ("lora_rank", "LoRA rank"),
     ("lora_alpha", "LoRA alpha"),
     ("lora_dropout", "LoRA dropout"),
@@ -159,6 +160,7 @@ class CheckpointIdentity:
     base_precision: str
     resolution: int
     kind: str = "image"
+    zimage_training_adapter: str = "off"
     base_revision: Optional[str] = None
     dataset_fingerprint: Optional[str] = None
     lora_dropout: Optional[float] = None
@@ -209,6 +211,7 @@ class CheckpointIdentity:
             "base_dit_revision": self.base_dit_revision,
             "dataset_fingerprint": self.dataset_fingerprint,
             "lora_target_modules": list(self.lora_target_modules),
+            "zimage_training_adapter": self.zimage_training_adapter,
             "lora_rank": int(self.lora_rank),
             "lora_alpha": int(self.lora_alpha),
             # LoRA constructor input; changing it alters the forward pass that restored moments were built on.
@@ -252,6 +255,7 @@ class CheckpointIdentity:
             return cls(
                 family = str(data.get("family") or ""),
                 base_model = str(data.get("base_model") or ""),
+                zimage_training_adapter = str(data.get("zimage_training_adapter", "off")),
                 lora_target_modules = tuple(str(t) for t in targets),
                 lora_rank = int(data.get("lora_rank") or 0),
                 lora_alpha = int(data.get("lora_alpha") or 0),
@@ -525,6 +529,7 @@ def identity_for_config(
     return CheckpointIdentity(
         family = str(getattr(cfg, "resolved_family", "") or ""),
         base_model = str(cfg.base_model or ""),
+        zimage_training_adapter = getattr(cfg, "zimage_training_adapter", "off"),
         lora_target_modules = targets,
         lora_rank = int(cfg.lora_rank),
         lora_alpha = int(cfg.lora_alpha if cfg.lora_alpha is not None else cfg.lora_rank),

@@ -4960,11 +4960,16 @@ async def start_diffusion_training(
         normalized_cfg.hf_token,
     )
 
+    training_repos = [normalized_cfg.fetch_base_model or normalized_cfg.base_model or ""]
+    if normalized_cfg.zimage_training_adapter != "off":
+        from core.training.diffusion_zimage_adapter import REPO
+
+        training_repos.append(REPO)
     # A cached local base bypasses both checks above, so authorize the EFFECTIVE target as the LLM
     # start does; authorizing the original base too could refuse a public mirror.
     await asyncio.to_thread(
         _refuse_unauthorized_cached_local_paths,
-        [normalized_cfg.fetch_base_model or normalized_cfg.base_model or ""],
+        training_repos,
         hf_token_arg(normalized_cfg.hf_token, allow_ambient_token = config["allow_ambient"]),
         "model",
     )

@@ -287,6 +287,11 @@ async def start_training(
 
     kind "diffusion": an image LoRA; ``config`` is the image training request, and ``data_dir`` names an image dataset in Unsloth Studio, such as the name datasets(action="upload_images") returns.
 
+    For short style runs on Tongyi-MAI/Z-Image-Turbo or unsloth/Z-Image-Turbo-unsloth-bnb-4bit,
+    set zimage_training_adapter="ostris-v2" (default "off") for differential LoRA. The frozen
+    340 MB adapter is used only while training. Try resolution=512, lora_rank=16, learning_rate=0.0001,
+    train_steps=150, train_batch_size=1, seed=42 and sample_every=50 for 9-step CFG 0 previews.
+
     One GPU: Unsloth Studio refuses (409) while another training run or an API inference request is in flight, so wait for it to finish.
     Starting training unloads the image and video models, and unloads chat, text-to-speech and speech-to-text models only when they don't fit beside it (speech-to-text first).
     When it finishes, load the result with load_model(checkpoint=…), or export_model it and load that with load_model(export=…), then chat or generate_audio with it.

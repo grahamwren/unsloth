@@ -583,6 +583,27 @@ def test_route_start_ok(client):
     assert Path(client._fake.started_with["output_dir"]).is_absolute()
 
 
+@pytest.mark.parametrize("differential", [False, True])
+def test_turbo_training_authorizes_only_the_requested_repos(
+    client, monkeypatch, dit_train_host, differential
+):
+    repo = "unsloth/Z-Image-Turbo-unsloth-bnb-4bit"
+    checked = []
+    monkeypatch.setattr(
+        "routes.training._refuse_unauthorized_cached_local_paths",
+        lambda paths, token, label: checked.extend(paths),
+    )
+    body = {**_BODY, "base_model": repo}
+    if differential:
+        body["zimage_training_adapter"] = "ostris-v2"
+    response = client.post("/api/train/diffusion/start", json = body)
+    assert response.status_code == 200, response.text
+    assert checked == [repo] + (["ostris/zimage_turbo_training_adapter"] if differential else [])
+    assert client._fake.started_with["zimage_training_adapter"] == (
+        "ostris-v2" if differential else "off"
+    )
+
+
 def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
     # GPU cleanup can block for seconds, so the async route must offload it.
     import threading
@@ -2167,6 +2188,11 @@ def test_info_lists_trainable_families(client):
         assert fam in families
     assert families["flux.1"]["default_base"] == "black-forest-labs/FLUX.1-dev"
     assert families["z-image"]["defaults"]["resolution"] == 768
+    assert set(families["z-image"]["differential_lora_bases"]) == {
+        "Tongyi-MAI/Z-Image-Turbo",
+        "unsloth/Z-Image-Turbo-unsloth-bnb-4bit",
+    }
+    assert families["flux.1"]["differential_lora_bases"] == []
 
 
 def test_start_gated_base_without_access_is_400_and_keeps_gpu(client, monkeypatch, dit_train_host):

@@ -1238,6 +1238,7 @@ def _training_mirror_access_specs(repo: str, note: str = "") -> dict[str, dict[s
 
 def family_train_infos() -> list[dict[str, Any]]:
     """Lists both registries; drops a family whose pipeline class is missing, since start refuses it."""
+    from core.training.diffusion_zimage_adapter import TURBO_BASES
     from core.inference.diffusion_families import (
         family_pipeline_available,
         mirror_hosts_artifacts,
@@ -1338,6 +1339,9 @@ def family_train_infos() -> list[dict[str, Any]]:
                 "supports_checkpoints": name not in CHECKPOINTLESS_FAMILIES,
                 # sample_every is refused elsewhere, so the panel offers "Sample every" only where it runs.
                 "supports_samples": name in SAMPLE_FAMILIES,
+                "differential_lora_bases": [
+                    repo for repo in repos if name == "z-image" and repo.lower() in TURBO_BASES
+                ],
                 "supports_bucketing": name not in UNBUCKETED_FAMILIES,
                 # The images loader refuses video bases, so the panel offers no Deploy to Create for these.
                 "is_video": name in TRAINABLE_VIDEO_FAMILIES,
@@ -1435,10 +1439,15 @@ class DiffusionLoraConfig:
     # Family override; None detects from base_model; normalized() sets resolved_family to the trainer.
     model_family: Optional[str] = None
     resolved_family: str = "sdxl"
+    zimage_training_adapter: str = "off"
 
     def normalized(self) -> "DiffusionLoraConfig":
         """Returns a validated copy and raises ValueError on an untrainable request; coerces string and blank inputs from the Unsloth config path."""
         resolved_family = resolve_trainable_family(self.base_model, self.model_family)
+        if self.zimage_training_adapter != "off":
+            from core.training.diffusion_zimage_adapter import validate_adapter
+
+            validate_adapter(self.zimage_training_adapter, self.base_model, resolved_family)
         if self.train_steps < 1:
             raise ValueError("train_steps must be >= 1")
         if not 0 <= int(self.num_epochs) <= 1000:

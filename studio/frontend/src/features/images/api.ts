@@ -848,6 +848,7 @@ export interface DiffusionTrainingStartRequest {
   lora_rank?: number;
   lora_alpha?: number | null;
   lora_target_modules?: string[];
+  zimage_training_adapter?: "off" | "ostris-v2";
   max_grad_norm?: number;
   seed?: number;
   mixed_precision?: "bf16" | "fp16" | "no";
@@ -1078,6 +1079,7 @@ export interface DiffusionTrainableFamily {
   supports_checkpoints?: boolean;
   // Absent on an older backend: "Sample every" hidden.
   supports_samples?: boolean;
+  differential_lora_bases?: string[];
   is_video?: boolean;
   // Undefined on an older backend (control hidden).
   supports_bucketing?: boolean;
