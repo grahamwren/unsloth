@@ -37,7 +37,11 @@ python studio/scripts/zimage_stall.py --mode cached --cache /mnt/hub --timeout 9
 ```
 
 Cached mode uses the fixed repo ID `unsloth/Z-Image-Turbo-unsloth-bnb-4bit`.
-A missing repo directory fails before launching. The tiny fixture uses the same
+A missing repo directory fails before launching. Cached runs require one visible
+ROCm device and verify that Studio selected it. They preserve the launcher's
+ROCm and HIP paths, dynamic library path and device visibility settings, set
+a synthetic user and limit Inductor compilation to one thread. Instrumented
+builds also emit sampled stage transitions and final stage durations. The tiny fixture uses the same
 ID in its temporary cache, with a dense random ZImagePipeline and small Qwen3
 text encoder. It enables Studio's CPU fallback and requests CPU bfloat16. No
 bitsandbytes or HIP kernels are exercised by the fixture. All modes bypass the

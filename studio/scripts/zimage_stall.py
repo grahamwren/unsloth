@@ -292,8 +292,14 @@ def worker(history, profile, mode, delay):
         from core.inference import diffusion as d, diffusion_engine_router as router, gpu_arbiter
 
         backend = d.get_diffusion_backend()
-        if mode != "cached":
-            import torch
+        import torch
+
+        if mode == "cached":
+            if not torch.version.hip or not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+                emit("rocm_unavailable")
+                return 1
+            emit("rocm_ready")
+        else:
 
             os.environ[router.CPU_GGUF_DIFFUSERS_FALLBACK_ENV] = "1"
             backend._pick_device_and_dtype = lambda *a, **k: ("cpu", torch.bfloat16)
@@ -337,13 +343,23 @@ def worker(history, profile, mode, delay):
             emit("diffusers", pipeline=kind == "pipeline")
             backend.begin_load(repo, memory_mode="low_vram", **options)
             last = None
+            last_stage = None
             while True:
                 progress = backend.load_progress()
                 phase = progress["phase"]
+                stage = progress.get("load_stage")
+                if stage and stage != last_stage:
+                    emit("stage", stage=stage, elapsed=progress.get("stage_elapsed_s"))
+                    last_stage = stage
                 if phase != last and phase in ("downloading", "finalizing", "ready", "error"):
                     emit(phase, **metrics(), fraction=progress.get("fraction"))
                     last = phase
                 if phase == "ready":
+                    if mode == "cached" and str(backend._state.device).split(":")[0] != "cuda":
+                        emit("unexpected_device")
+                        raise RuntimeError
+                    if progress.get("stage_timings_s"):
+                        emit("timings", seconds=progress["stage_timings_s"])
                     return
                 if phase == "error":
                     raise RuntimeError
@@ -399,6 +415,10 @@ def run(history, profile, mode="tiny", timeout=90, delay=10, cache=None):
         if mode == "cached":
             if not cache or not (Path(cache) / CACHE_REPO).is_dir():
                 raise ValueError("missing local cache")
+            env.update(USER="probe", TORCHINDUCTOR_COMPILE_THREADS="1")
+            for key in ("LD_LIBRARY_PATH", "ROCM_PATH", "HIP_PATH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
             env["HF_HUB_CACHE"] = str(Path(cache).resolve())
         cmd = [sys.executable, "-I", str(HERE), "--child", history, profile, mode, str(delay)]
         proc = subprocess.Popen(
