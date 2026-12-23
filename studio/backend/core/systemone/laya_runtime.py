@@ -187,11 +187,16 @@ def _mlx_target(checkpoint: Checkpoint) -> Checkpoint | None:
     """What unsloth-zoo's MLX engine serves in process on Apple Silicon: a merged Clef's own folder, or the source repo of a GGUF entry."""
     if not _engine_available():
         return None
+    target = _mlx_package(checkpoint)
+    return target if target and _zoo_serves(_mlx_family(target)) else None
+
+
+def _mlx_package(checkpoint: Checkpoint) -> Checkpoint | None:
+    """Identify the files even when the MLX engine cannot currently serve them."""
     if _is_mlx(checkpoint):
         return (
             checkpoint
             if (checkpoint.is_local or CHECKPOINTS.get(checkpoint.name) == checkpoint)
-            and _zoo_serves(_mlx_family(checkpoint))
             else None
         )
     if checkpoint.layout == "clef":
@@ -201,11 +206,7 @@ def _mlx_target(checkpoint: Checkpoint) -> Checkpoint | None:
                 return None
         return dataclasses.replace(checkpoint, backend = MLX)
     companion = MLX_COMPANIONS.get(checkpoint.name)
-    if (
-        companion is None
-        or CHECKPOINTS.get(checkpoint.name) != checkpoint
-        or not _zoo_serves(companion.family)
-    ):
+    if companion is None or CHECKPOINTS.get(checkpoint.name) != checkpoint:
         return None
     return dataclasses.replace(
         checkpoint,
@@ -945,8 +946,8 @@ def hub_variants():
             if native := _native_target(entry):
                 available = bool(binary) and _native_unavailable(entry, native) is None
                 yield native, available, is_cached(native), native.download_bytes
-            if mlx := _mlx_target(entry):
-                yield mlx, True, is_cached(mlx), mlx.download_bytes
+            if mlx := _mlx_package(entry):
+                yield mlx, _mlx_target(entry) is not None, is_cached(mlx), mlx.download_bytes
 
 
 def _mlx_plan(checkpoint: Checkpoint) -> dict[str, Any]:
@@ -964,7 +965,37 @@ def _mlx_plan(checkpoint: Checkpoint) -> dict[str, Any]:
     }
 
 
+def variant_error(checkpoint: Checkpoint, preference: str | None) -> str | None:
+    """An explicit built-in variant must be usable without switching runtimes."""
+    if preference in (None, "auto") or CHECKPOINTS.get(checkpoint.name) != checkpoint:
+        return None
+    if preference == FASTFLOWLM and _is_flm(checkpoint):
+        return None  # The manifest check in plan and settings validation handles this.
+    if preference == LLAMA_CPP:
+        # Stock Laya has no runtime picker. Its decoder preference is saved for
+        # the next model, as in select(), and never denotes a Hub GGUF variant.
+        if checkpoint.layout == "laya" and checkpoint.name not in GGUF_COMPANIONS:
+            return None
+        return _native_unavailable(checkpoint, _native_target(checkpoint))
+    if preference == "pytorch" and checkpoint.backend == "pytorch":
+        from utils.systemone_settings import runtime_unavailable_reason
+        from .catalog import clef_unsupported_reason
+
+        return runtime_unavailable_reason() or (
+            clef_unsupported_reason(wait = False) if checkpoint.layout == "clef" else None
+        )
+    if preference == MLX:
+        try:
+            _select_mlx(checkpoint, False)
+        except Unavailable as exc:
+            return exc.message
+        return None
+    return f"{checkpoint.name} is unavailable with {preference}."
+
+
 def download_plan(checkpoint: Checkpoint, preference: str | None = None) -> dict[str, Any]:
+    if reason := variant_error(checkpoint, preference):
+        return dict(repo = None, files = [], size_bytes = 0, cached = False, error = reason)
     if _is_flm(checkpoint):
         from .fastflowlm import plan
         return plan(checkpoint)
@@ -974,8 +1005,8 @@ def download_plan(checkpoint: Checkpoint, preference: str | None = None) -> dict
         except Unavailable as exc:
             from utils.systemone_settings import get_backend
 
-            # The MLX runtime has no other form to fall back to, so nothing is offered for download.
-            if (preference or get_backend()) == MLX:
+            # Never offer an unrelated package after explicit runtime selection fails.
+            if preference not in (None, "auto") or (preference is None and get_backend() == MLX):
                 return {
                     "repo": None,
                     "files": [],

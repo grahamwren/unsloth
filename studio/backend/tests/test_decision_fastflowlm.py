@@ -742,3 +742,51 @@ def test_hub_checks_each_decision_package_offline(studio, monkeypatch, npu_insta
     assert ("clef", "pytorch") in variants
     assert not (studio.root / "started").exists()
     assert run_as(AccountContext("user", "test"), studio.client.get, path).status_code == 403
+
+
+@pytest.mark.parametrize("backend", ["llama.cpp", "pytorch"])
+def test_unavailable_hub_choice_never_falls_back_or_changes_settings(studio, monkeypatch, backend):
+    from core.systemone import native_worker
+
+    monkeypatch.setattr(
+        native_worker, "resolve_binary", lambda: None if backend == "llama.cpp" else "/stub"
+    )
+    monkeypatch.setattr(
+        catalog, "clef_unsupported_reason", lambda wait: "No GPU" if backend == "pytorch" else None
+    )
+    path = "/api/settings/systemone"
+    choice = {"model": "clef-flash", "backend": backend}
+    before = studio.values.copy()
+    plan = studio.client.get(path + "/resolve", params = choice).json()
+    assert plan["error"] and not plan["repo"] and not plan["files"] and not plan["size_bytes"]
+    assert studio.client.post(path + "/validate", json = choice).status_code == 400
+    assert studio.client.put(path, json = choice).status_code == 400
+    assert studio.values == before
+
+
+def test_hub_lists_installed_mlx_without_an_active_engine(studio, monkeypatch):
+    from utils import hf_cache_settings
+
+    from utils.models.model_config import CLEF_MARKERS
+
+    monkeypatch.setattr(runtime, "_engine_available", lambda: False)
+    cache = studio.root / "hub"
+    clef = cache / "models--mlx-community--clef-omni-8bit"
+    (clef / "refs").mkdir(parents = True)
+    (clef / "refs" / "main").write_text("a" * 40)
+    snapshot = clef / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    for file in (*CLEF_MARKERS, "model.safetensors"):
+        (snapshot / file).touch()
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(cache))
+    for name in ("decider-2b", "d1-omni-2b"):
+        companion = catalog.MLX_COMPANIONS[name]
+        for repo in runtime._mlx_repos(companion):
+            folder = cache / f"models--{repo.repo.replace('/', '--')}" / "snapshots" / repo.revision
+            for file in repo.files:
+                (folder / file).parent.mkdir(parents = True, exist_ok = True)
+                (folder / file).touch()
+    rows = studio.client.get("/api/settings/systemone/catalog").json()
+    mlx = {r["name"]: r for r in rows if r["backend"] == "mlx"}
+    for name in ("clef-omni", "decider-2b", "d1-omni-2b"):
+        assert mlx[name]["cached"] and not mlx[name]["available"]

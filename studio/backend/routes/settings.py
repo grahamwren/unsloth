@@ -2114,6 +2114,12 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
                 exclude_none = True,
             )
         )
+        if payload.model and payload.backend:
+            from core.systemone import catalog, laya_runtime
+
+            entry = catalog.CHECKPOINTS.get(payload.model)
+            if entry and (reason := laya_runtime.variant_error(entry, payload.backend)):
+                raise ValueError(reason)
         if payload.enabled_models is not None:
             from core.systemone import selection
             values[selection.ENABLED_MODELS_KEY] = selection.validate(payload.enabled_models)
