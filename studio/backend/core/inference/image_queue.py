@@ -77,11 +77,24 @@ class ImageGenerationQueue:
         from core.inference.schedule import job
 
         now = time.time()
-        return [
+        rows = [
             job("image", item.id, "diffusion", now, item.created_at, item.started_at)
             for item in self._jobs
             if item.status in (QUEUED, RUNNING) and (account_id is None or item.account_id == account_id)
         ]
+        # One drain worker takes jobs in queue order, including across accounts.
+        previous = next((row for row in rows if row["state"] == "running"), None)
+        for row in rows:
+            if row["state"] == "running":
+                row["reason"] = "Image queue worker active."
+            elif previous is not None and account_id is None:
+                row["reason"] = "The image worker processes one queued job at a time."
+                row["blocked_by"] = [previous["id"]]
+                previous = row
+            else:
+                row["reason"] = "Waiting in the image queue."
+                previous = row
+        return rows
 
     def get(self, account_id: str, job_id: str) -> Optional[ImageJob]:
         return next((job for job in self.jobs(account_id) if job.id == job_id), None)
@@ -189,6 +202,8 @@ class ImageGenerationQueue:
             self._worker = self.loop.create_task(self._drain())
 
     async def _drain(self) -> None:
+        from core.inference.schedule import gallery_request
+
         while True:
             if self._next() is None:
                 return
@@ -201,7 +216,8 @@ class ImageGenerationQueue:
             job.status = RUNNING
             job.started_at = time.time()
             try:
-                job.image_ids = list(await self._runner(job))
+                with gallery_request(job.id):
+                    job.image_ids = list(await self._runner(job))
             except JobCancelled:
                 self._finish(job, CANCELLED)
             except asyncio.CancelledError:

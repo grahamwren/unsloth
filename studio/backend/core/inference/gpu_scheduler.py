@@ -58,6 +58,7 @@ class _Job:
 
     schedule_id: str = field(default_factory = lambda: uuid.uuid4().hex)
     claimed_at: float | None = None
+    embedding_limit: int | None = None
 
     def overlaps(self, other):
         # Export uses an independent worker. Only training tears it down,
@@ -164,45 +165,65 @@ class Scheduler:
 
         with self._lock:
             now = self._clock()
-            rows = [
-                (j.schedule_id, j.kind, j.submitted, j.claimed_at if j.running else None, j.devices)
+            rows = {
+                j: job("lease", j.schedule_id, j.kind, now, j.submitted,
+                       j.claimed_at if j.running else None, (f"gpu:{i}" for i in sorted(j.devices or ())))
                 for j in self._jobs if account is None or j.account == account
-            ]
-        return [
-            job("lease", key, kind, now, submitted, started, (f"gpu:{i}" for i in sorted(devices or ())))
-            for key, kind, submitted, started, devices in rows
+            }
+            if account is None:
+                for item, row in rows.items():
+                    if item.running:
+                        row["reason"] = "Resource lease granted."
+                        continue
+                    reason, blockers = self._conflict(item, item.embedding_limit, now)
+                    if reason:
+                        row["reason"] = reason
+                    if blockers:
+                        row["blocked_by"] = [rows[other]["id"] for other in blockers]
+            return list(rows.values())
+
+    def _conflict(self, job, embedding_limit, now):
+        """Shared by admission and read-only inspection under the queue lock."""
+        # Stable minimum gives FIFO within a class. Promote after 30s, even under steady chat traffic.
+        # A blocked transition yields until its next probe. Work that
+        # finishes a suspended chat or frees a resident can run meanwhile.
+        contenders = [
+            other for other in self._jobs
+            if job.overlaps(other)
+            and (
+                other.running or other.retry_at <= now
+                # Keep promoted writers ahead of fresh API traffic between
+                # probes. A live chat's synchronous RAG uses embedding().
+                or (job.kind == "embedding" and now - other.submitted >= 30)
+            )
+            and (not self._swap or other.swap is self._swap or other.kind == "export")
         ]
+        if job not in contenders:
+            if self._swap and job.swap is not self._swap and job.kind != "export":
+                return "Waiting for the chat model handoff.", []
+            if job.waiting_for_chat:
+                return "Waiting for chat activity to finish before retrying.", []
+            return "Waiting to retry a busy resource.", []
+        if job.kind == "embedding":
+            # The backend serializes incompatible operations. Let other embeddings
+            # share the lease, but keep waiting writers in the FIFO competition.
+            active = [j for j in contenders if j.kind == "embedding" and j.running]
+            if embedding_limit is not None and len(active) >= embedding_limit:
+                return "All embedding slots are busy.", active
+            contenders = [j for j in contenders if j not in active]
+        running = [other for other in contenders if other.running]
+        if running:
+            return "Another job holds a conflicting resource lease.", running
+        first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
+        if first is not job:
+            return "Another queued job has priority.", [first]
+        return None, []
 
     def _claim(self, job, embedding_limit = None):
         with self._lock:
             now = self._clock()
-            # Stable minimum gives FIFO within a class. Promote after 30s, even under steady chat traffic.
-            # A blocked transition yields until its next probe. Work that
-            # finishes a suspended chat or frees a resident can run meanwhile.
-            contenders = [
-                other for other in self._jobs
-                if job.overlaps(other)
-                and (
-                    other.running or other.retry_at <= now
-                    # Keep promoted writers ahead of fresh API traffic between
-                    # probes. A live chat's synchronous RAG uses embedding().
-                    or (job.kind == "embedding" and now - other.submitted >= 30)
-                )
-                and (not self._swap or other.swap is self._swap or other.kind == "export")
-            ]
-            if job not in contenders:
-                return False
-            if job.kind == "embedding":
-                # The backend serializes incompatible operations. Let other embeddings
-                # share the lease, but keep waiting writers in the FIFO competition.
-                active = [j for j in contenders if j.kind == "embedding" and j.running]
-                if embedding_limit is not None and len(active) >= embedding_limit:
-                    return False
-                contenders = [j for j in contenders if j not in active]
-            if any(other.running for other in contenders):
-                return False
-            first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
-            if first is not job:
+            reason, _ = self._conflict(job, embedding_limit, now)
+            if reason:
                 return False
             job.claimed_at = now
             job.running = True
@@ -228,6 +249,7 @@ class Scheduler:
         devices = None if devices is None else frozenset(devices)
         job = _Job(kind, account, devices, background, self._clock())
 
+        job.embedding_limit = embedding_limit
         job.swap = None if kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
         gate = current_load_gate()

@@ -538,6 +538,36 @@ class LlamaAdmissionReservation:
             self._queue.cancel(self._waiter)
         self._waiter = None
 
+    def targets_server(self, base_url):
+        return self._queue is None or self._queue.key == base_url
+
+    def schedule_status(self):
+        """Observe admission without consuming a grant or touching an event-loop future."""
+        queue = self._queue
+        if queue is None:
+            return None, None, None
+        with queue._lock:
+            waiter, lease = self._waiter, self._lease
+            if lease is not None and lease.slot is not None and not lease._released:
+                return "Using a model slot.", queue, None
+            if lease is not None and lease._parked:
+                return "Paused with the model slot released.", None, None
+            if waiter is None or waiter.cancelled:
+                return None, None, None
+            if waiter.granted_lease is not None:
+                return "Slot granted, awaiting handoff.", None, None
+            if queue._reparking:
+                return "A running request has priority to resize its KV cache.", None, None
+            if queue._waiters and queue._waiters[0] is not waiter:
+                return "An earlier request has priority in the model queue.", None, None
+            if queue._held >= queue._capacity or not queue._free:
+                return "All model slots are busy.", None, queue
+            if queue._held + len(queue._unpark_tickets) >= queue._capacity:
+                return "A slot is reserved for a resuming request.", None, None
+            if not queue._fits_budget_locked(waiter.tokens, queue._reserved_tokens_locked()):
+                return "Waiting for space in the shared KV cache.", None, None
+            return "Waiting for model admission.", None, None
+
     def snapshot_now(self) -> Optional[LlamaAdmissionSnapshot]:
         if self._queue is None:
             return self.snapshot

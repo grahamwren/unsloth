@@ -2571,16 +2571,18 @@ def decide(
     images: list[str] | None = None,
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
-    from core.inference.schedule import decision
+    from core.inference.schedule import decision, decision_wait
 
     if not _admission.acquire(blocking = False):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
         with decision(_is_flm(checkpoint)):
             if _is_flm(checkpoint):
+                decision_wait("Waiting for the NPU transition lock.")
                 if not _npu_transition.acquire(timeout = RUN_WAIT_S):
                     raise Unavailable(529, "overloaded", "The NPU is busy.", retry_after = 1)
                 try:
+                    decision_wait(None)
                     select(
                         checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
                     )
@@ -2668,7 +2670,7 @@ def _decide(
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
     global _last_used, _device_name
-    from core.inference.schedule import decision_executing
+    from core.inference.schedule import decision_executing, decision_wait
     from core.inference.load_policy import LoadPolicy, current_load_policy
 
     # The private decision process never unloads chat. NEVER must also bypass the loader
@@ -2682,6 +2684,7 @@ def _decide(
             )
     else:
         agent = _agent_for(checkpoint, LOAD_WAIT_S)
+    decision_wait("Waiting for the decision worker lock.")
     if not _run_lock.acquire(timeout = RUN_WAIT_S):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:

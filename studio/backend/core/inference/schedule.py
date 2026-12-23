@@ -8,8 +8,11 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
+import sys
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -20,12 +23,15 @@ logger = get_logger(__name__)
 _ID_KEY = os.urandom(32)
 
 
-def job(source, identity, kind, now, submitted, started = None, resources = ()):
-    opaque = hashlib.blake2s(
+def _opaque(source, identity):
+    return hashlib.blake2s(
         f"{source}:{identity}".encode(), key = _ID_KEY, digest_size = 16
     ).hexdigest()
+
+
+def job(source, identity, kind, now, submitted, started = None, resources = ()):
     return {
-        "id": opaque,
+        "id": _opaque(source, identity),
         "kind": kind,
         "state": "waiting" if started is None else "running",
         "age_s": max(0, now - submitted),
@@ -35,20 +41,24 @@ def job(source, identity, kind, now, submitted, started = None, resources = ()):
 
 
 def llama_resources(llama):
+    return list(_llama_footprint(llama))
+
+
+def _llama_footprint(llama):
     """Use the serving slot's observed buffers, not its requested placement or other slots."""
     if getattr(llama, "_gpu_offload_active", None) is False:
-        return ["cpu"]
+        return {"cpu": None}
     try:
         physical = llama.gpu_footprint_gb()
         if physical:
-            return [f"gpu:{i}" for i, gb in physical.items() if gb > 0]
+            return {f"gpu:{i}": gb for i, gb in physical.items() if gb > 0}
         vulkan = llama.vulkan_gpu_footprint_gb() or {}
         if vulkan:
-            return [f"gpu:vulkan:{i}" for i, gb in vulkan.items() if gb > 0]
+            return {f"gpu:vulkan:{i}": gb for i, gb in vulkan.items() if gb > 0}
     except Exception as exc:
         logger.debug("Chat GPU placement unavailable: %s", exc)
     # Only retained by snapshot when the inventory confirms a single Apple GPU.
-    return ["gpu:apple"] if getattr(llama, "_gpu_offload_active", None) is True else []
+    return {"gpu:apple": None} if getattr(llama, "_gpu_offload_active", None) is True else {}
 
 
 def _gpus():
@@ -77,9 +87,14 @@ def _gpus():
             "name": device.get("name") or f"GPU {index}",
             "kind": "gpu",
         }
+        if kind == "physical" and device.get("visible_ordinal") is not None:
+            resource["_ordinal"] = device["visible_ordinal"]
         if memory := device.get("memory_total_gb"):
-            shared = " shared" if device.get("shared_memory") else ""
-            resource["detail"] = f"{memory:g} GB{shared}"
+            shared_pool = device.get("shared_memory") or (
+                device.get("unified_memory") and device.get("shared_memory_host_backed_gb") != 0
+            )
+            shared = " shared" if shared_pool else ""
+            resource["detail"] = f"{memory:g} GiB{shared}"
         yield resource
 
 
@@ -106,6 +121,8 @@ def inventory(include_npu, minute):
 
 
 _direct = {}
+_rendering = set()
+_decision_waits = {}
 _lock = threading.Lock()
 
 
@@ -124,6 +141,7 @@ def running(kind, resources = (), *, waiting = False):
     finally:
         with _lock:
             del _direct[key]
+            _decision_waits.pop(key, None)
 
 
 _decision = ContextVar("schedule_decision", default = None)
@@ -140,9 +158,17 @@ def decision(npu):
             _decision.reset(token)
 
 
+def decision_wait(reason):
+    key = _decision.get()
+    if key is not None:
+        with _lock:
+            _decision_waits[key] = reason
+
+
 def decision_executing(active):
     key = _decision.get()
     if key is not None:
+        decision_wait(None)
         _set_executing((key,), active)
 
 
@@ -156,6 +182,10 @@ def _set_executing(keys, active):
             if key in _direct:
                 owner, kind, submitted, _, resources = _direct[key]
                 _direct[key] = (owner, kind, submitted, started, resources)
+            elif active:
+                _rendering.add(key)
+            else:
+                _rendering.discard(key)
 
 
 image_keys = ContextVar("schedule_images", default = ())
@@ -168,6 +198,10 @@ def image_batch(keys):
         yield
     finally:
         image_keys.reset(token)
+
+
+def gallery_request(job_id):
+    return image_batch((_opaque("image", job_id),))
 
 
 @contextmanager
@@ -191,11 +225,185 @@ def render_slot():
 def _direct_jobs(account):
     with _lock:
         rows = list(_direct.items())
+        waits = _decision_waits.copy()
     now = time.monotonic()
-    return [
-        job("direct", key, kind, now, submitted, start, resources)
-        for key, (owner, kind, submitted, start, resources) in rows if account is None or owner == account
-    ]
+    result = []
+    for key, (owner, kind, submitted, start, resources) in rows:
+        if account is not None and owner != account:
+            continue
+        row = job("direct", key, kind, now, submitted, start, resources)
+        if kind == "decision":
+            if start is not None:
+                row["reason"] = "Decision worker lock acquired."
+            elif waits.get(key):
+                row["reason"] = waits[key]
+        elif kind == "diffusion":
+            row["reason"] = "Waiting for a render slot." if start is None else "Render slot acquired."
+        result.append(row)
+    return result
+
+
+# A reloaded pipeline can reuse the previous object's address. Keep identity
+# only for the lifetime of the load, without holding GPU allocations alive.
+_load_ids = {}
+_load_lock = threading.RLock()
+
+
+def _load_id(kind, instance):
+    key = kind, id(instance)
+
+    def forget(ref):
+        with _load_lock:
+            if _load_ids.get(key, (None,))[0] is ref:
+                del _load_ids[key]
+
+    with _load_lock:
+        previous = _load_ids.get(key)
+        if previous and previous[0]() is instance:
+            return previous[1]
+        try:
+            ref = weakref.ref(instance, forget)
+        except TypeError:
+            return _opaque(kind, (id(instance), getattr(instance, "pid", None)))
+        token = os.urandom(16).hex()
+        _load_ids[key] = ref, token
+        return token
+
+
+def _resident(kind, instance, repo, fallback):
+    # Never serialize a model path, request alias, backend address or process ID.
+    name = fallback
+    if isinstance(repo, str) and re.fullmatch(r"[\w-][\w.-]{0,95}/[\w-][\w.-]{0,95}", repo):
+        name = repo
+    return {"id": _load_id(kind, instance), "name": name}
+
+
+def _publish(resources, resident, footprint):
+    for key, memory in footprint.items():
+        if key in resources:
+            entry = resident.copy()
+            if memory and memory > 0:
+                entry["memory_gib"] = round(memory, 3)
+            resources[key].setdefault("residents", []).append(entry)
+
+
+def _chat_residents(resources):
+    from core.inference.llama_admission import peek_llama_admission_snapshot
+    from core.inference.llama_cpp import _serving_backends_snapshot
+
+    result = {}
+    for llama in _serving_backends_snapshot():
+        try:
+            process = llama._process
+            if not llama.is_loaded or process.poll() is not None:
+                continue
+            resident = _resident("gguf", process, llama.hf_repo, "GGUF model")
+            admission = peek_llama_admission_snapshot(llama.base_url)
+            resident.update(slots = llama.effective_parallel_slots, busy_slots = admission.active if admission else 0)
+            footprint = _llama_footprint(llama)
+            if list(footprint) in (["cpu"], ["gpu:apple"]):
+                mib = llama.resident_memory_mib()
+                if mib:
+                    footprint = dict.fromkeys(footprint, mib / 1024)
+            if llama._process is process and llama.is_loaded:
+                result[id(llama)] = process, resident
+                _publish(resources, resident, footprint)
+        except Exception as exc:
+            logger.debug("Chat residency unavailable: %s", exc)
+    return result
+
+
+def _media_state(kind):
+    # Engine getters can create a backend. Observe only published singletons.
+    if kind == "video":
+        engine = getattr(sys.modules.get("core.inference.video"), "_backend", None)
+        return getattr(engine, "_state", None)
+    states = []
+    for module_name, attr in (
+        ("core.inference.diffusion", "_diffusion_backend"),
+        ("core.inference.sd_cpp_backend", "_sd_cpp_backend"),
+        ("core.inference.mlx_diffusion_backend", "_mlx_diffusion_backend"),
+    ):
+        module = sys.modules.get(module_name)
+        engine = getattr(module, attr, None)
+        state = getattr(engine, "_state", None)
+        if state is not None:
+            states.append(state)
+    # During an engine switch the arbiter's placement cannot identify both.
+    return states[0] if len(states) == 1 else None
+
+
+def _media_devices(state, devices, resources, ordinals):
+    if getattr(state, "device", None) == "cpu":
+        return ["cpu"]
+    physical = getattr(state, "physical_gpu_id", None)
+    if physical is not None:
+        return [f"gpu:{physical}"]
+    ordinal = getattr(state, "placed_ordinal", None)
+    if ordinal in ordinals:
+        return [ordinals[ordinal]]
+    if "gpu:apple" in resources and (
+        devices == {0} or getattr(state, "device", None) in ("mps", "mlx")
+        or type(state).__module__ == "core.inference.mlx_diffusion_backend"
+    ):
+        return ["gpu:apple"]
+    return [f"gpu:{i}" for i in sorted(devices or ())]
+
+
+def _media_resident(kind, state, ids, resources, active):
+    from core.inference.gpu_arbiter import _media_needs
+
+    if state is None or getattr(state, "mode", None) == "oneshot":
+        return None
+    resident = _resident(kind, state, getattr(state, "repo_id", None), f"{kind.title()} model")
+    # Per-card admission estimate, excluding unused generation headroom while idle.
+    need = _media_needs.get(kind, {})
+    headroom = 0 if active else getattr(need, "headroom_mib", 0)
+    footprint = dict.fromkeys(ids)
+    for index, mib in need.items():
+        key = "gpu:apple" if index == 0 and "gpu:apple" in resources else f"gpu:{index}"
+        if key in footprint:
+            footprint[key] = (mib - headroom) / 1024
+    _publish(resources, resident, footprint)
+    return resident
+
+
+def _npu_residents(resources, chats, direct):
+    if "npu" not in resources:
+        return
+    module = sys.modules.get("core.inference.npu_backend")
+    backend = getattr(module, "_backend", None)
+    model = getattr(backend, "loaded_model", None)
+    if model is not None:
+        resident = _resident("npu", model, getattr(model, "hf_repo", None), "NPU model")
+        _publish(resources, resident, {"npu": None})
+        for row in chats:
+            if row["resource_ids"] == ["npu"]:
+                row.update(model_id = resident["id"], model_label = resident["name"], reason = "Using the NPU model.")
+
+    runtime = sys.modules.get("core.systemone.laya_runtime")
+    agent = getattr(runtime, "_agent", None)
+    if agent is not None and runtime._is_flm(agent) and agent.process is not None and agent.process.poll() is None:
+        resident = _resident("decision", agent, None, "NPU decision model")
+        _publish(resources, resident, {"npu": None})
+        for row in direct:
+            if row["kind"] == "decision" and row["resource_ids"] == ["npu"] and row["state"] == "running":
+                row.update(model_id = resident["id"], model_label = resident["name"])
+
+
+def _parallel_reasons(jobs):
+    running = [j for j in jobs if j.get("model_id") and j["state"] == "running"]
+    for row in running:
+        devices = set(row["resource_ids"])
+        peers = [j for j in running if j is not row and not devices.isdisjoint(j["resource_ids"])]
+        shared = any(j["model_id"] == row["model_id"] for j in peers)
+        different = any(j["model_id"] != row["model_id"] for j in peers)
+        if shared and different:
+            row["reason"] = "Running with shared weights alongside a different model on this device."
+        elif shared:
+            row["reason"] = "Running in parallel with shared model weights."
+        elif different:
+            row["reason"] = "Different models fit on this device and are running together."
 
 
 def snapshot(account, image_queue):
@@ -205,22 +413,53 @@ def snapshot(account, image_queue):
     from routes import video
     from state import active_generations
 
-    resources = inventory(account is None, int(time.monotonic() // 60))
+    owner = account is None
+    cached = inventory(owner, int(time.monotonic() // 60))
+    ordinals = {r["_ordinal"]: r["id"] for r in cached if "_ordinal" in r}
+    resources = [{k: v for k, v in r.items() if k != "_ordinal"} for r in cached]
+    by_id = {r["id"]: r for r in resources}
     jobs = scheduler.schedule(account)
-    jobs.extend(active_generations.schedule(account))
-    media = _direct_jobs(account) + video.video_schedule(account) + image_queue
-    # Each media engine has one resident. Chat may have several on different GPUs.
+    chats = active_generations.schedule(account, _chat_residents(by_id) if owner else None)
+    jobs.extend(chats)
+    direct = _direct_jobs(account)
+    if owner:
+        try:
+            _npu_residents(by_id, chats, direct)
+        except Exception as exc:
+            logger.debug("NPU residency unavailable: %s", exc)
+    clips = video.video_schedule(account)
+    for clip in clips:
+        if clip["state"] == "waiting":
+            clip["reason"] = "Waiting in the video queue."
+        elif clip["resource_ids"] == ["cpu"]:
+            clip["reason"] = "Encoding video on the CPU."
+    media = direct + clips + [dict(row) for row in image_queue]
     placement = residents()
-    for row in media:
-        if row["kind"] in ("video", "diffusion") and row["state"] == "running" and not row["resource_ids"]:
-            devices = placement.get(row["kind"])
-            if devices == {0} and any(r["id"] == "gpu:apple" for r in resources):
-                row["resource_ids"] = ["gpu:apple"]
-            else:
-                row["resource_ids"] = [f"gpu:{i}" for i in sorted(devices or ())]
+    with _lock:
+        preparing = {row["id"] for row in image_queue if row["id"] not in _rendering}
+    for kind in ("video", "diffusion"):
+        active = [
+            row for row in media
+            if row["kind"] == kind and row["state"] == "running" and not row["resource_ids"]
+        ]
+        ids = _media_devices(None, placement.get(kind), by_id, ordinals)
+        resident = None
+        if owner:
+            try:
+                state = _media_state(kind)
+                ids = _media_devices(state, placement.get(kind), by_id, ordinals)
+                rendering = any(r["id"] not in preparing for r in active)
+                resident = _media_resident(kind, state, ids, by_id, rendering)
+            except Exception as exc:
+                logger.debug("Media residency unavailable: %s", exc)
+        for row in active:
+            row["resource_ids"] = ids
+            if resident and row["id"] not in preparing:
+                row.update(model_id = resident["id"], model_label = resident["name"])
     jobs.extend(media)
     jobs.extend(training_schedule(account))
-    known = {r["id"] for r in resources}
     for row in jobs:
-        row["resource_ids"] = [key for key in row["resource_ids"] if key in known]
+        row["resource_ids"] = [key for key in row["resource_ids"] if key in by_id]
+    if owner:
+        _parallel_reasons(jobs)
     return {"jobs": jobs, "resources": resources, "scope": "instance" if account is None else "account"}

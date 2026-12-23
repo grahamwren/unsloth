@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import threading
+from contextlib import ExitStack
+from types import SimpleNamespace
+
+import pytest
+
+from core.inference import gpu_arbiter, gpu_scheduler, llama_admission, llama_cpp, schedule
+from state import active_generations
+from utils.hardware import hardware
+
+
+@pytest.fixture
+def framework(monkeypatch):
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
+        "backend": "rocm", "index_kind": "physical",
+        "devices": [dict(index = 3, visible_ordinal = 0, name = "AMD Radeon 8060S",
+                         memory_total_gb = 96, unified_memory = True, shared_memory_host_backed_gb = 64)],
+    })
+    inventory = list(schedule._gpus())
+    monkeypatch.setattr(schedule, "inventory", lambda *_: inventory)
+    monkeypatch.setattr(llama_admission, "_QUEUES", {})
+    return inventory
+
+
+def server(port):
+    llama = object.__new__(llama_cpp.LlamaCppBackend)
+    llama._process = SimpleNamespace(poll = lambda: None)
+    llama._healthy = llama._gpu_offload_active = True
+    llama._child_gpu_physical_ids = (3,)
+    llama._stdout_lines = ["ROCm0 model buffer size = 8192 MiB", "ROCm0 KV buffer size = 512 MiB"]
+    llama._effective_parallel_slots = 2
+    llama._port = port
+    llama._hf_repo = "org/chat"
+    return llama
+
+
+@pytest.mark.anyio
+async def test_parallel_slots_and_waiting_for_the_same_weights(framework, monkeypatch):
+    llama, idle = server(12345), server(23456)
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama, idle])
+    queue = llama_admission.get_llama_admission_queue(llama.base_url)
+    with ExitStack() as stack:
+        for account in ("alice", "bob", "alice"):
+            reservation = queue.reserve(capacity = 2, config = llama_admission.LlamaAdmissionConfig())
+            stack.callback(reservation.cancel)
+            chat = stack.enter_context(active_generations.ActiveGeneration(threading.Event(), account_id = account))
+            chat.attach_reservation(reservation, llama)
+        full = schedule.snapshot(None, [])
+        first, second, waiting = full["jobs"]
+        gpu, = full["resources"]
+        assert gpu["id"] == "gpu:3" and gpu["detail"] == "96 GiB shared"
+        active, other = gpu["residents"]
+        assert active["id"] == first["model_id"] == second["model_id"] == waiting["model_id"]
+        assert active["id"] != other["id"] and active["name"] == first["model_label"] == "org/chat"
+        assert active["memory_gib"] == 8.5 and active["slots"] == active["busy_slots"] == 2
+        assert other["busy_slots"] == 0 and "shared" in first["reason"].lower()
+        assert waiting["blocked_by"] == [first["id"], second["id"]]
+        assert "slots" in waiting["reason"] and queue.snapshot().queued == 1
+        assert schedule.snapshot(None, [])["jobs"][0]["model_id"] == active["id"]
+        private = schedule.snapshot("alice", [])
+        assert "residents" not in framework[0]
+        assert "residents" not in private["resources"][0] and "_ordinal" not in private["resources"][0]
+        for secret in ("org/chat", second["id"], "model_id", "blocked_by", "12345"):
+            assert secret not in repr(private)
+
+
+@pytest.mark.anyio
+async def test_kv_fifo_and_pending_grant_are_distinct():
+    queue = llama_admission.LlamaAdmissionQueue("private")
+    config = llama_admission.LlamaAdmissionConfig()
+    with ExitStack() as stack:
+        for tokens in (7, 5, 4):
+            reservation = queue.reserve(capacity = 2, config = config, tokens = tokens, budget = 10)
+            stack.callback(reservation.cancel)
+            if tokens == 7:
+                first = reservation
+            chat = stack.enter_context(active_generations.ActiveGeneration(threading.Event()))
+            chat.attach_reservation(reservation, None)
+        _, head, tail = active_generations.schedule(None)
+        assert "KV" in head["reason"] and "earlier" in tail["reason"]
+        first.cancel()
+        _, head, tail = active_generations.schedule(None)
+        assert "granted" in head["reason"] and head["state"] == "waiting"
+        assert queue.snapshot().active == 2
+
+
+def test_device_conflict_fairness_and_handoff():
+    queue = gpu_scheduler.Scheduler(clock = lambda: 10)
+    a, b, c = [gpu_scheduler._Job("video", name, frozenset({device}), False, 1)
+               for name, device in (("alice", 3), ("bob", 3), ("bob", 4))]
+    queue._jobs.extend([a, b, c])
+    assert "priority" in queue.schedule(None)[1]["reason"]
+    assert queue._claim(a) and queue._claim(c)
+    first, waiting, _ = queue.schedule(None)
+    assert waiting["blocked_by"] == [first["id"]]
+    assert "blocked_by" not in queue.schedule("bob")[0]
+    a.running = False
+    b.waiting_for_chat = True
+    b.retry_at = 11
+    assert "chat" in queue.schedule(None)[1]["reason"]
+
+
+def test_idle_diffusion_and_distinct_parallel_models(framework, monkeypatch):
+    from core.inference import diffusion
+    llama = server(12345)
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama])
+    state = SimpleNamespace(repo_id = "/private/secret/image", device = "cuda", placed_ordinal = 0)
+    monkeypatch.setattr(diffusion, "_diffusion_backend", SimpleNamespace(_state = state))
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": None})
+    monkeypatch.setattr(gpu_arbiter, "_media_needs", {"diffusion": {3: 4608}})
+    gpu, = schedule.snapshot(None, [])["resources"]
+    chat, image = gpu["residents"]
+    assert image["memory_gib"] == 4.5 and "secret" not in repr(gpu)
+    with active_generations.ActiveGeneration(threading.Event()) as active, schedule.image_request(), schedule.render_slot():
+        active.attach_reservation(None, llama)
+        first, second = schedule.snapshot(None, [])["jobs"]
+        assert first["model_id"] == chat["id"] != image["id"] == second["model_id"]
+        assert "different" in second["reason"].lower() and second["resource_ids"] == ["gpu:3"]
+    monkeypatch.setattr(diffusion, "_diffusion_backend", None)
+    assert len(schedule.snapshot(None, [])["resources"][0]["residents"]) == 1
+
+
+@pytest.mark.anyio
+async def test_parked_and_replaced_servers_do_not_claim_parallel_work(framework, monkeypatch):
+    llama = server(23456)
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama])
+    queue = llama_admission.get_llama_admission_queue(llama.base_url)
+    reservation = queue.reserve(capacity = 1, config = llama_admission.LlamaAdmissionConfig())
+    try:
+        with active_generations.ActiveGeneration(threading.Event()) as chat:
+            chat.attach_reservation(reservation, llama)
+            before, = schedule.snapshot(None, [])["jobs"]
+            assert reservation.lease_nowait().park()
+            paused, = schedule.snapshot(None, [])["jobs"]
+            assert "released" in paused["reason"] and "model_id" not in paused
+            llama._process = SimpleNamespace(poll = lambda: None)
+            llama._port += 1
+            after = schedule.snapshot(None, [])
+            assert after["jobs"][0]["resource_ids"] == []
+            assert after["resources"][0]["residents"][0]["id"] != before["model_id"]
+    finally:
+        reservation.cancel()
+
+
+def test_npu_chat_decision_and_lock_are_separate(monkeypatch):
+    from core.inference import npu_backend
+    from core.systemone import laya_runtime
+
+    monkeypatch.setattr(schedule, "inventory", lambda owner, _: [{"id": "npu"}] if owner else [])
+    model = SimpleNamespace(hf_repo = "C:\\private\\model", checkpoint = "secret")
+    monkeypatch.setattr(npu_backend, "_backend", SimpleNamespace(loaded_model = model))
+    agent = SimpleNamespace(backend = laya_runtime.FASTFLOWLM, process = SimpleNamespace(poll = lambda: None))
+    monkeypatch.setattr(laya_runtime, "_agent", agent)
+    with active_generations.ActiveGeneration(threading.Event(), resource_ids = ("npu",)), schedule.decision(True):
+        schedule.decision_wait("Waiting for the decision worker lock.")
+        waiting = schedule.snapshot(None, [])
+        chat, decision = waiting["jobs"]
+        assert "lock" in decision["reason"] and "model_id" not in decision
+        assert "private" not in repr(waiting) and "secret" not in repr(waiting)
+        schedule.decision_executing(True)
+        full = schedule.snapshot(None, [])
+        first, second = full["resources"][0]["residents"]
+        assert chat["model_id"] == first["id"] != second["id"] == full["jobs"][1]["model_id"]
+        assert not schedule.snapshot("alice", [])["resources"]
+
+
+def test_gallery_only_uses_resident_during_render(framework, monkeypatch):
+    from core.inference import diffusion, image_queue
+    from utils.account_context import OWNER
+
+    engine = SimpleNamespace(_state = SimpleNamespace(repo_id = "org/art", placed_ordinal = 0))
+    monkeypatch.setattr(diffusion, "_diffusion_backend", engine)
+    queue = image_queue.ImageGenerationQueue(None)
+    queue._jobs = [
+        image_queue.ImageJob("secret", "owner", OWNER, None, status = "running", started_at = 1),
+        image_queue.ImageJob("next", "owner", OWNER, None),
+    ]
+    with schedule.gallery_request("secret"):
+        active, waiting = schedule.snapshot(None, queue.schedule(None))["jobs"]
+        assert waiting["blocked_by"] == [active["id"]] and "model_id" not in active
+        with schedule.render_slot():
+            rendering, waiting = schedule.snapshot(None, queue.schedule(None))["jobs"]
+            assert rendering["model_label"] == "org/art" and "model_id" not in waiting
+        assert "blocked_by" not in queue.schedule("owner")[1]
+
+
+def test_split_weights_are_priced_per_physical_card(monkeypatch):
+    llama = server(23456)
+    llama._child_gpu_physical_ids = (7, 3)
+    llama._stdout_lines.append("HIP1 model buffer size = 1024 MiB")
+    llama._hf_repo = None
+    llama._model_identifier = "/private/secret/model.gguf"
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama])
+    monkeypatch.setattr(schedule, "inventory", lambda *_: [{"id": "gpu:3"}, {"id": "gpu:7"}])
+    with active_generations.ActiveGeneration(threading.Event()) as chat:
+        chat.attach_reservation(None, llama)
+        full = schedule.snapshot(None, [])
+        small, large = [r["residents"][0] for r in full["resources"]]
+        assert small["id"] == large["id"] == full["jobs"][0]["model_id"]
+        assert (small["memory_gib"], large["memory_gib"]) == (1, 8.5)
+        assert "secret" not in repr(full)

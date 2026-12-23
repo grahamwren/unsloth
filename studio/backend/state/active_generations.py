@@ -162,7 +162,7 @@ def end_messages(key):
         _MESSAGES.pop(key, None)
 
 
-def schedule(account_id):
+def schedule(account_id, residents = None):
     from core.inference.schedule import job, llama_resources
 
     with _LOCK:
@@ -179,6 +179,7 @@ def schedule(account_id):
         rows.extend(messages.values())
     now = time.monotonic()
     jobs = []
+    holders, waiting = {}, []
     for key, kind, submitted, resources, reservation, llama in rows:
         # Reading the timestamp must never consume a grant from the serving loop.
         start = getattr(reservation, "admitted_at", submitted)
@@ -186,7 +187,31 @@ def schedule(account_id):
             start = max(start, submitted)
         if llama is not None:
             resources = llama_resources(llama)
-        jobs.append(job("generation", key, kind, now, submitted, start, resources))
+        row = job("generation", key, kind, now, submitted, start, resources)
+        jobs.append(row)
+        if account_id is not None:
+            continue
+        if hasattr(reservation, "schedule_status"):
+            reason, held, blocked = reservation.schedule_status()
+            if reason:
+                row["reason"] = reason
+            if held is not None:
+                holders.setdefault(held, []).append(row["id"])
+            if blocked is not None:
+                waiting.append((row, blocked))
+            if getattr(llama, "base_url", None) and not reservation.targets_server(llama.base_url):
+                # A waiting Messages request may outlive the server it queued on.
+                row["resource_ids"] = []
+                continue
+            if start is not None and held is None and reason:
+                continue
+        if residents is not None and llama is not None:
+            resident = residents.get(id(llama))
+            if resident is not None and resident[0] is getattr(llama, "_process", None):
+                row.update(model_id = resident[1]["id"], model_label = resident[1]["name"])
+    for row, queue in waiting:
+        if queue in holders:
+            row["blocked_by"] = holders[queue]
     return jobs
 
 
