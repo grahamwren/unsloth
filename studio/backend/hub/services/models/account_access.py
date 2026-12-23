@@ -169,7 +169,10 @@ def media_generation_slot(modality: str):
     """Entered only with the slot held, so a queued request is not the running one."""
     from core.inference.gpu_arbiter import generation
 
-    with generation(modality), _track_slot(modality):
+    from contextlib import nullcontext
+    from core.inference.schedule import render_slot
+
+    with generation(modality), _track_slot(modality), render_slot() if modality == "diffusion" else nullcontext():
         yield
 
 

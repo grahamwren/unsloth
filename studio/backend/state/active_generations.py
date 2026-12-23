@@ -85,6 +85,7 @@ class ActiveGeneration:
                         entry["resource_ids"] = self.resource_ids
                         entry["reservation"] = self.reservation
                         entry["llama"] = self.llama
+                    self._handle = entry["handle"]
                     self._borrowed = True
                     return self
             self._handle = uuid.uuid4().hex
@@ -107,9 +108,18 @@ class ActiveGeneration:
                 self.cancel_event.set()
         return self
 
+    def attach_reservation(self, reservation, llama):
+        """Streaming chat registers for cancellation before counting the prompt."""
+        with _LOCK:
+            entry = _ACTIVE.get(self._handle)
+            if entry is not None:
+                entry["reservation"] = reservation
+                entry["llama"] = llama
+
     def __exit__(self, *exc) -> bool:
         if self._borrowed:
             self._borrowed = False
+            self._handle = None
             return False
         handle, self._handle = self._handle, None
         if handle is not None:
@@ -135,14 +145,38 @@ def _matching(
     ]
 
 
+# Messages wait outside the swap guard. Observe them without registering
+# a cancellation handle or preventing a model swap before admission.
+_MESSAGES = {}
+
+
+def begin_messages(event, reservation, llama):
+    key = uuid.uuid4().hex
+    with _LOCK:
+        _MESSAGES[key] = (current_account_id(), event, time.monotonic(), reservation, llama)
+    return key
+
+
+def end_messages(key):
+    with _LOCK:
+        _MESSAGES.pop(key, None)
+
+
 def schedule(account_id):
     from core.inference.schedule import job, llama_resources
 
     with _LOCK:
+        messages = {
+            (account, event): (key, "messages", submitted, (), reservation, llama)
+            for key, (account, event, submitted, reservation, llama) in _MESSAGES.items()
+            if account_id is None or account == account_id
+        }
         rows = [
             (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"])
             for e in _matching(account_id, (), include_external = False)
+            if (e["account_id"], e["event"]) not in messages
         ]
+        rows.extend(messages.values())
     now = time.monotonic()
     jobs = []
     for key, kind, submitted, resources, reservation, llama in rows:
@@ -293,4 +327,5 @@ def reset_for_tests() -> None:
     """Drop every entry. Test-only; never called from request paths."""
     with _LOCK:
         _ACTIVE.clear()
+        _MESSAGES.clear()
         _FENCED.clear()

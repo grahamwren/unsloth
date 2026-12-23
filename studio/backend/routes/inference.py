@@ -41535,6 +41535,7 @@ async def produce_openai_chat_completions(
                     llama_backend = llama_backend,
                     payload = payload,
                 )
+                _tracker._active.attach_reservation(reservation, llama_backend)
             except LlamaAdmissionQueueFull as exc:
                 _tracker.__exit__(None, None, None)
                 _llama_admission_log(
@@ -54382,6 +54383,7 @@ async def anthropic_messages(
         stream_cancelled = False
         body_started = False
         wait_started_at = None
+        schedule_key = active_generations.begin_messages(cancel_event, reservation, llama_backend)
         try:
             if lease is None:
                 wait_started_at = time.monotonic()
@@ -54442,6 +54444,7 @@ async def anthropic_messages(
             )
             return
         finally:
+            active_generations.end_messages(schedule_key)
             # Closing can raise, and a lost slot never comes back: keep the release in its own finally.
             try:
                 if body_started:
@@ -54564,6 +54567,7 @@ async def anthropic_messages(
             monitored._unstarted_cleanup = _unstarted_cleanup
             return monitored
 
+        schedule_key = active_generations.begin_messages(cancel_event, reservation, llama_backend)
         lease = None
         try:
             lease = await _wait_for_openai_admission_non_streaming(
@@ -54590,6 +54594,7 @@ async def anthropic_messages(
                 api_monitor.finish(monitor_id, "cancelled")
             raise
         finally:
+            active_generations.end_messages(schedule_key)
             if lease is not None:
                 lease.release()
             else:
@@ -57276,6 +57281,7 @@ async def _openai_passthrough_stream(
             llama_backend = llama_backend,
             payload = payload,
         )
+        _tracker._active.attach_reservation(reservation, llama_backend)
     except LlamaAdmissionQueueFull as exc:
         _tracker.__exit__(None, None, None)
         _llama_admission_log(
@@ -60405,9 +60411,9 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     stops = _direct_stops
     finished = False
     try:
-        from core.inference.schedule import running
+        from core.inference.schedule import image_request
 
-        with running("diffusion"):
+        with image_request():
             if request.xy is not None:
                 response = await _generate_xy_grid(request)
             else:
@@ -63162,9 +63168,12 @@ async def openai_image_generations(
         prompt = body.prompt,
         subject = current_subject,
     ) as monitor_id:
-        return await _generate_openai_images(
-            body, request, current_subject, hf_token, monitor_id, width, height
-        )
+        from core.inference.schedule import image_request
+
+        with image_request():
+            return await _generate_openai_images(
+                body, request, current_subject, hf_token, monitor_id, width, height
+            )
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:

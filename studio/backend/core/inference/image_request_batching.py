@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, ContextManager, Hashable, Optional
 from loggers import get_logger
 
 from . import diffusion_batch_trace as trace
+from .schedule import image_batch, image_keys
 from .diffusion_batched import SEED_MASK, no_oom_split
 
 logger = get_logger(__name__)
@@ -46,6 +47,7 @@ class _Member:
     check: Optional[Callable[[], None]] = None
     # True once the member is stopped: until then it counts as a holder of the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
+    schedule_keys: tuple[str, ...] = field(default_factory = image_keys.get)
 
 
 @dataclass
@@ -175,7 +177,8 @@ async def _render_group(
 
     riders = [(member.owner, member.stopped) for member in group if member.stopped is not None]
     try:
-        with slot_riders(riders), no_oom_split() if pinned else nullcontext():
+        keys = tuple(key for member in group for key in member.schedule_keys)
+        with image_batch(keys), slot_riders(riders), no_oom_split() if pinned else nullcontext():
             if adapter is not None:
                 result = await adapter.denoise_batched(run_batch, prompts, seeds, owners)
             else:

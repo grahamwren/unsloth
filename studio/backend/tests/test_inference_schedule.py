@@ -234,3 +234,71 @@ def test_training_retry_preserves_identity_and_original_account(monkeypatch):
     account_jobs.note_training_worker(service, "training", service._proc, replacing = proc)
     after, = account_jobs.training_schedule(ALICE.account_id)
     assert after["id"] == before["id"] and not account_jobs.training_schedule("owner")
+
+
+@pytest.mark.anyio
+async def test_stream_reserves_after_registration_and_messages_before_registration():
+    from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
+
+    llama = SimpleNamespace(_gpu_offload_active = False)
+    queue = LlamaAdmissionQueue("local")
+    first, second = [queue.reserve(capacity = 1, config = LlamaAdmissionConfig()) for _ in range(2)]
+    event = threading.Event()
+    try:
+        with active_generations.ActiveGeneration(event, run_id = "session"):
+            with active_generations.ActiveGeneration(event, run_id = "session") as borrowed:
+                borrowed.attach_reservation(second, llama)
+                waiting, = active_generations.schedule(None)
+                assert waiting["state"] == "waiting"
+        key = active_generations.begin_messages(event, second, llama)
+        try:
+            waiting, = active_generations.schedule(None)
+            assert waiting["state"] == "waiting"
+            assert not active_generations.snapshot()
+            first.cancel()
+            lease = await second.wait(1)
+            with active_generations.ActiveGeneration(event, kind = "messages"):
+                row, = active_generations.schedule(None)
+                assert row["id"] == waiting["id"] and row["state"] == "running"
+                assert row["resource_ids"] == ["cpu"]
+            lease.release()
+        finally:
+            active_generations.end_messages(key)
+        assert not active_generations.schedule(None)
+    finally:
+        first.cancel()
+        second.cancel()
+
+
+def test_image_requests_wait_for_render_and_batch_members_share_the_slot():
+    from hub.services.models.account_access import media_generation_slot
+
+    with schedule.image_request():
+        first = schedule.image_keys.get()
+        with schedule.image_request():
+            second = schedule.image_keys.get()
+            rows = schedule._direct_jobs(None)
+            assert [row["state"] for row in rows] == ["waiting", "waiting"]
+            with schedule.image_batch(first + second), media_generation_slot("diffusion"):
+                active = schedule._direct_jobs(None)
+                assert [j["id"] for j in active] == [j["id"] for j in rows]
+                assert all(j["state"] == "running" for j in active)
+            assert all(j["state"] == "waiting" for j in schedule._direct_jobs(None))
+    assert not schedule._direct_jobs(None)
+
+
+@pytest.mark.parametrize("backend", ["metal", "mlx"])
+def test_single_apple_gpu_placement(inventory, monkeypatch, backend):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
+        "backend": backend, "devices": [{"index": 0, "index_kind": "relative", "name": "Apple"}],
+    })
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": {0}})
+    llama = SimpleNamespace(_gpu_offload_active = True, gpu_footprint_gb = lambda: None,
+                            vulkan_gpu_footprint_gb = lambda: None)
+    with active_generations.ActiveGeneration(threading.Event()) as chat, schedule.running("diffusion"):
+        chat.attach_reservation(None, llama)
+        result = schedule.snapshot(None, [])
+        gpu, = [r for r in result["resources"] if r["kind"] == "gpu"]
+        assert [row["resource_ids"] for row in result["jobs"]] == [[gpu["id"]], [gpu["id"]]]

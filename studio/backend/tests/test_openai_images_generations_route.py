@@ -217,6 +217,27 @@ def _post(client, body):
     return client.post("/v1/images/generations", json = body)
 
 
+def test_image_schedule_follows_render_slot(client, monkeypatch):
+    from functools import wraps
+    from core.inference import schedule
+    from hub.services.models.account_access import media_generation_slot
+
+    generate = client.backend.generate
+
+    @wraps(generate)
+    def render(*args, **kwargs):
+        waiting, = schedule._direct_jobs(None)
+        assert waiting["state"] == "waiting"
+        with media_generation_slot("diffusion"):
+            active, = schedule._direct_jobs(None)
+            assert active["id"] == waiting["id"] and active["state"] == "running"
+            return generate(*args, **kwargs)
+
+    monkeypatch.setattr(client.backend, "generate", render)
+    assert _post(client, {"prompt": "a sloth", "size": "256x256"}).status_code == 200
+    assert not schedule._direct_jobs(None)
+
+
 def test_url_response_shape(client):
     resp = _post(client, {"prompt": "a sloth", "size": "256x256"})
     assert resp.status_code == 200

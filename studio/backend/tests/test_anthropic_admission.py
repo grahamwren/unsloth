@@ -412,10 +412,14 @@ def test_non_streaming_queued_then_admitted(monkeypatch):
         )
         await _until_queued(task)
         assert _snapshot().queued == 1
+        from state import active_generations
+        row, = active_generations.schedule(None)
+        assert (row["kind"], row["state"]) == ("messages", "waiting")
         held[0].release()
         response = await asyncio.wait_for(task, timeout = 2)
         assert response.status_code == 200
         assert _snapshot().active == 0 and _snapshot().queued == 0
+        assert not active_generations.schedule(None)
 
     asyncio.run(_run())
 
@@ -485,10 +489,14 @@ def test_streaming_emits_keepalives_while_queued_then_streams(monkeypatch):
         first = await asyncio.wait_for(body.__anext__(), timeout = 2)
         first = first.decode() if isinstance(first, (bytes, bytearray)) else first
         assert first.startswith(":")
+        from state import active_generations
+        row, = active_generations.schedule(None)
+        assert (row["kind"], row["state"]) == ("messages", "waiting")
         held[0].release()
         rest = await asyncio.wait_for(_drain(body), timeout = 2)
         assert "event: message_start" in rest
         assert _snapshot().active == 0 and _snapshot().queued == 0
+        assert not active_generations.schedule(None)
 
     asyncio.run(_run())
 

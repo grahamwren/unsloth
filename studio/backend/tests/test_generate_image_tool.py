@@ -276,6 +276,31 @@ def test_omitted_steps_and_guidance_follow_the_loaded_model(
     assert (engine.calls[0]["steps"], engine.calls[0]["guidance"]) == expected
 
 
+def test_image_tool_schedule_is_scoped_to_calling_account(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    from core.inference import schedule
+
+    _alice_loaded(monkeypatch)
+    generate = engine.generate
+
+    def render(**kwargs):
+        waiting, = schedule._direct_jobs(ALICE.account_id)
+        assert waiting["state"] == "waiting"
+        with access.media_generation_slot("diffusion"):
+            active, = schedule._direct_jobs(ALICE.account_id)
+            assert active["id"] == waiting["id"] and active["state"] == "running"
+            assert not schedule._direct_jobs(OWNER.account_id)
+            return generate(**kwargs)
+
+    monkeypatch.setattr(engine, "generate", render)
+    result = _in_thread(
+        ALICE, tool.run_generate_image, {"prompt": "x"}, workdir = str(tmp_path), timeout = 30
+    )
+    assert result.startswith("Generated"), result
+    assert not schedule._direct_jobs(None)
+
+
 def test_the_core_runs_under_the_account_bound_in_the_coroutine(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):

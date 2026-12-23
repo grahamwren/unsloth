@@ -43,10 +43,12 @@ def llama_resources(llama):
         if physical:
             return [f"gpu:{i}" for i, gb in physical.items() if gb > 0]
         vulkan = llama.vulkan_gpu_footprint_gb() or {}
-        return [f"gpu:vulkan:{i}" for i, gb in vulkan.items() if gb > 0]
+        if vulkan:
+            return [f"gpu:vulkan:{i}" for i, gb in vulkan.items() if gb > 0]
     except Exception as exc:
         logger.debug("Chat GPU placement unavailable: %s", exc)
-        return []
+    # Only retained by snapshot when the inventory confirms a single Apple GPU.
+    return ["gpu:apple"] if getattr(llama, "_gpu_offload_active", None) is True else []
 
 
 def _gpus():
@@ -69,8 +71,9 @@ def _gpus():
         index = device["index"]
         kind = device.get("index_kind", info.get("index_kind"))
         prefix = {"physical": "gpu", "vulkan": "gpu:vulkan"}.get(kind, "gpu:visible")
+        apple = info.get("backend") in ("metal", "mlx") and len(info["devices"]) == 1
         resource = {
-            "id": f"{prefix}:{index}",
+            "id": "gpu:apple" if apple else f"{prefix}:{index}",
             "name": device.get("name") or f"GPU {index}",
             "kind": "gpu",
         }
@@ -136,11 +139,50 @@ def decision(npu):
 
 def decision_executing(active):
     key = _decision.get()
-    if key is None:
+    if key is not None:
+        _set_executing((key,), active)
+
+
+def _set_executing(keys, active):
+    if not keys:
         return
     with _lock:
-        owner, kind, submitted, _, resources = _direct[key]
-        _direct[key] = (owner, kind, submitted, time.monotonic() if active else None, resources)
+        started = time.monotonic() if active else None
+        for key in keys:
+            # A batch rider can disconnect while the leader keeps rendering.
+            if key in _direct:
+                owner, kind, submitted, _, resources = _direct[key]
+                _direct[key] = (owner, kind, submitted, started, resources)
+
+
+image_keys = ContextVar("schedule_images", default = ())
+
+
+@contextmanager
+def image_batch(keys):
+    token = image_keys.set(keys)
+    try:
+        yield
+    finally:
+        image_keys.reset(token)
+
+
+@contextmanager
+def image_request():
+    """Only direct calls. The gallery queue already owns its job records."""
+    with running("diffusion", waiting = True) as key, image_batch((key,)):
+        yield
+
+
+@contextmanager
+def render_slot():
+    """Each coalesced member keeps its own ID and account throughout the render."""
+    keys = image_keys.get()
+    _set_executing(keys, True)
+    try:
+        yield
+    finally:
+        _set_executing(keys, False)
 
 
 def _direct_jobs(account):
@@ -168,7 +210,11 @@ def snapshot(account, image_queue):
     placement = residents()
     for row in media:
         if row["kind"] in ("video", "diffusion") and row["state"] == "running" and not row["resource_ids"]:
-            row["resource_ids"] = [f"gpu:{i}" for i in sorted(placement.get(row["kind"]) or ())]
+            devices = placement.get(row["kind"])
+            if devices == {0} and any(r["id"] == "gpu:apple" for r in resources):
+                row["resource_ids"] = ["gpu:apple"]
+            else:
+                row["resource_ids"] = [f"gpu:{i}" for i in sorted(devices or ())]
     jobs.extend(media)
     jobs.extend(training_schedule(account))
     known = {r["id"] for r in resources}
