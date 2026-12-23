@@ -349,10 +349,12 @@ def test_staged_encoder_stays_in_the_plan(hub, monkeypatch):
     def during(backend, token):
         backend._h3_image_te_source_hook(token)("deferred")
 
-    assert (
-        _run_h3_load(monkeypatch, during = during)["progress"]
-        == (_run_h3_load(monkeypatch)["progress"])
-    )
+    deferred = _run_h3_load(monkeypatch, during = during)["progress"]
+    ordinary = _run_h3_load(monkeypatch)["progress"]
+    for progress in (deferred, ordinary):
+        progress.pop("stage_elapsed_s")
+        progress.pop("stage_timings_s")
+    assert deferred == ordinary
 
 
 def test_loader_announces_a_deferred_encoder(monkeypatch):

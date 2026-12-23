@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 
 # stdlib-only module (no torch), so this stays inside the "imported lazily" promise above.
 from core._torchao_stub import is_stubbed, torch_is_rocm
+from .image_load_stages import load_stage
 from .diffusion_native_quant import (
     int8_act_disabled,
     int8_act_requested,
@@ -3009,13 +3010,14 @@ def quantize_transformer(
             from .diffusion_nvfp4_policy import quantize_with_policy, resolve_policy
             policy = resolve_policy(family, base_repo)
         if policy is not None:
-            quantize_with_policy(
-                transformer,
-                policy,
-                min_features = min_features,
-                fast_accum = fast_accum,
-                logger = logger,
-            )
+            with load_stage("quantization"):
+                quantize_with_policy(
+                    transformer,
+                    policy,
+                    min_features = min_features,
+                    fast_accum = fast_accum,
+                    logger = logger,
+                )
             apply_small_m_padding(transformer, scheme, family, logger = logger)
             apply_zero_row_guard(transformer, scheme, family, logger = logger)
             for attr, value in (
@@ -3037,17 +3039,18 @@ def quantize_transformer(
             require_bf16 = scheme in _REQUIRE_BF16_SCHEMES,
             require_divisible = divisible,
         )
-        rotated = apply_runtime_convrot(
-            transformer, scheme, family, filter_fn, target = target, logger = logger
-        )
-        quantize_(
-            transformer,
-            _make_quant_config(scheme, fast_accum = fast_accum),
-            filter_fn = filter_fn,
-        )
-        weight_only = quantize_streamed_weight_only(
-            transformer, scheme, family, min_features = min_features, logger = logger
-        )
+        with load_stage("quantization"):
+            rotated = apply_runtime_convrot(
+                transformer, scheme, family, filter_fn, target = target, logger = logger
+            )
+            quantize_(
+                transformer,
+                _make_quant_config(scheme, fast_accum = fast_accum),
+                filter_fn = filter_fn,
+            )
+            weight_only = quantize_streamed_weight_only(
+                transformer, scheme, family, min_features = min_features, logger = logger
+            )
         # Not best-effort: a raise means quantized but not compilable, so the caller loads GGUF.
         apply_small_m_padding(transformer, scheme, family, logger = logger)
         apply_zero_row_guard(transformer, scheme, family, logger = logger)
@@ -3123,15 +3126,16 @@ def _quantize_native(
             require_bf16 = compute_dtype is None,
             require_dtype = compute_dtype,
         )
-        if not apply_native_weight_quant(
-            transformer,
-            scheme,
-            filter_fn = filter_fn,
-            act_int8 = act_int8,
-            logger = logger,
-            scale_dtype = scale_dtype,
-        ):
-            return None
+        with load_stage("quantization"):
+            if not apply_native_weight_quant(
+                transformer,
+                scheme,
+                filter_fn = filter_fn,
+                act_int8 = act_int8,
+                logger = logger,
+                scale_dtype = scale_dtype,
+            ):
+                return None
         if compute_dtype is not None:
             from .diffusion_manual_cast import undo_same_width_manual_cast_
 

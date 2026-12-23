@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional
 
+from .image_load_stages import load_stage
 from .diffusion_auto_policy import (
     RESOLVED_APPLIED,
     RESOLVED_FELL_BACK,
@@ -529,7 +530,8 @@ def _quantize_text_encoders(
         if attr in hosted_int8:
             continue
         try:
-            caster(encoder, target)
+            with load_stage("quantization"):
+                caster(encoder, target)
             cast.append(attr)
         except Exception as exc:  # noqa: BLE001 - leave this encoder dense
             failed.append(attr)

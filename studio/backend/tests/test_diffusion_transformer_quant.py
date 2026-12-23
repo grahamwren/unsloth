@@ -993,7 +993,12 @@ def test_quantize_transformer_applies_and_marks(monkeypatch):
 
     transformer = types.SimpleNamespace()
     pipe = types.SimpleNamespace(transformer = transformer)
-    assert quantize_transformer(pipe, _target(), mode = "fp8", fast_accum = False) == TQ_FP8
+    from core.inference.image_load_stages import LoadStages
+
+    stages = LoadStages()
+    with stages.pipeline():
+        assert quantize_transformer(pipe, _target(), mode = "fp8", fast_accum = False) == TQ_FP8
+    assert "quantization" in stages.snapshot()["stage_timings_s"]
     assert len(recorder) == 1 and recorder[0][0] is transformer and recorder[0][1] == "fp8cfg"
     assert callable(recorder[0][2])
     assert transformer._unsloth_runtime_quant == TQ_FP8
@@ -1005,7 +1010,12 @@ def test_quantize_transformer_none_when_unsupported(monkeypatch):
         tq, "select_transformer_quant_scheme", lambda target, mode, family = None, **_kw: None
     )
     pipe = types.SimpleNamespace(transformer = types.SimpleNamespace())
-    assert quantize_transformer(pipe, _target(), mode = "auto") is None
+    from core.inference.image_load_stages import LoadStages
+
+    stages = LoadStages()
+    with stages.pipeline():
+        assert quantize_transformer(pipe, _target(), mode = "auto") is None
+    assert "quantization" not in stages.snapshot()["stage_timings_s"]
 
 
 def test_quantize_transformer_tolerates_failure(monkeypatch):

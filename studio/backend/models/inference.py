@@ -33,6 +33,7 @@ from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
 from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
+from core.inference.image_load_stages import STAGES as IMAGE_LOAD_STAGES
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -6714,7 +6715,14 @@ class DiffusionLoadProgressResponse(BaseModel):
     ] = Field(None, description = "Load phase; null when idle")
     bytes_downloaded: int = Field(0, description = "Bytes present in the HF cache so far")
     bytes_total: int = Field(0, description = "Estimated total bytes to download (0 = unknown)")
-    fraction: float = Field(0.0, description = "bytes_downloaded / bytes_total, clamped to [0,1]")
+    fraction: float = Field(0.0, description = "Cached byte fraction only. Only phase ready signals readiness.")
+    load_stage: Optional[str] = Field(None, description = "Current observed loader operation")
+    stage_elapsed_s: Optional[float] = Field(None, ge = 0, description = "Seconds in the current operation")
+    stage_timings_s: dict[str, float] = Field(
+        default_factory = dict,
+        max_length = len(IMAGE_LOAD_STAGES),
+        description = "Exclusive seconds accumulated across completed intervals by operation",
+    )
     error: Optional[str] = Field(None, description = "Failure message when phase is 'error'")
     error_code: Optional[str] = Field(
         None,

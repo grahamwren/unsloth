@@ -25,6 +25,8 @@ import sys
 import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
+
+from .image_load_stages import load_stage
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .rocm_bf16 import is_rocm_torch
 
@@ -6520,6 +6522,7 @@ def _gguf_parameter(src: Any) -> bool:
     return type(src).__name__ == "GGUFParameter" and hasattr(src, "quant_type")
 
 
+@load_stage("device_transfer")
 def _resident_device_copy(src: Any, device: Any) -> Any:
     """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
     pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
@@ -9042,7 +9045,8 @@ def apply_memory_plan(
         components = getattr(pipe, "components", None)
         modules = list(components.values()) if isinstance(components, dict) else []
         with fast_upload(modules, placement, logger = logger):
-            pipe.to(placement)
+            with load_stage("device_transfer"):
+                pipe.to(placement)
     from .diffusion_manual_cast import convert_resident_pipe_
 
     convert_resident_pipe_(pipe, logger = logger)

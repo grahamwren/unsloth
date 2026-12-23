@@ -507,3 +507,32 @@ def test_every_custom_assembler_call_is_scoped():
                 bare.append(None)
     assert [n for n in bare if n is not None] == [], "unscoped custom assembler calls"
     assert len(bare) == 14
+
+
+@pytest.mark.parametrize("reader", ["pread", "mmap"])
+def test_image_load_times_the_read_separately_from_prequantized_materialization(
+    monkeypatch, tmp_path, reader
+):
+    from types import SimpleNamespace
+    from core.inference.image_load_stages import LoadStages
+
+    stages = LoadStages()
+    _gpu(monkeypatch, "rocm", True, TIGHT)
+    monkeypatch.setenv(sp.PREAD_ENV, reader)
+    original = mlu.load_state_dict
+    seen = []
+
+    def materialize(**kwargs):
+        seen.append(stages.snapshot()["load_stage"])
+
+    monkeypatch.setattr(mlu, "load_model_dict_into_meta", materialize)
+    with stages.pipeline():
+        _run(monkeypatch, tmp_path)
+        with diffusion._converted_shards_pread(torch.bfloat16, None, "cuda"):
+            mlu.load_model_dict_into_meta(hf_quantizer = SimpleNamespace(pre_quantized = True))
+        assert stages.snapshot()["load_stage"] == "loading_pipeline"
+    assert mlu.load_state_dict is original
+    assert mlu.load_model_dict_into_meta is materialize
+    assert seen == ["loading_quantized_weights"]
+    timings = stages.snapshot()["stage_timings_s"]
+    assert "reading_weights" in timings and "quantization" not in timings

@@ -16,6 +16,8 @@ import sys
 import threading
 from typing import Any, Iterable, Iterator, Optional
 
+from .image_load_stages import load_stage, tracking_load
+
 PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
 MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
@@ -27,7 +29,8 @@ PRESSURE_FRACTION = 0.25
 _lock = threading.Lock()
 _depth = 0
 _original: Any = None
-_diffusers_original: dict[Any, Any] = {}
+_diffusers_original: dict[tuple[Any, str], Any] = {}
+_diffusers_depth = 0
 _DIFFUSERS_LOADERS = ("diffusers.models.model_loading_utils", "diffusers.models.modeling_utils")
 # per load thread, so concurrent media loads never share rules: (target dtype or None = fp32-only video rule, kept dirs,
 # every shard, diffusers shards too[, memory-pressure gate of a ROCm integrated GPU])
@@ -305,6 +308,7 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
         return location if str(checkpoint_file).endswith(".safetensors") else None
 
     @functools.wraps(load_state_dict)
+    @load_stage("reading_weights")
     def pread_load_state_dict(checkpoint_file: Any, *args: Any, **kwargs: Any) -> Any:
         location = _plain_shard(checkpoint_file, args, kwargs) if _active_rules() else None
         if location is not None and _backend_for(checkpoint_file, diffusers = True) == "pread":
@@ -374,8 +378,27 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
     return out
 
 
+def _timed_materialization(original: Any) -> Any:
+    @functools.wraps(original)
+    def materialize(*args: Any, **kwargs: Any) -> Any:
+        if not tracking_load():
+            return original(*args, **kwargs)
+        pre_quantized = getattr(kwargs.get("hf_quantizer"), "pre_quantized", None)
+        stage = "materializing_weights"
+        if pre_quantized is True:
+            stage = "loading_quantized_weights"
+        elif pre_quantized is False:
+            stage = "quantization"
+        with load_stage(stage):
+            return original(*args, **kwargs)
+
+    return materialize
+
+
 def _install_diffusers() -> None:
-    # under _lock, first scope only: diffusers already imported (a media load), safetensors with the backend keyword
+    # Share the same wrappers between pread and timed mmap scopes, including overlapping video loads.
+    global _diffusers_depth
+    _diffusers_depth += 1
     try:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
@@ -384,17 +407,29 @@ def _install_diffusers() -> None:
         return
     for name in _DIFFUSERS_LOADERS:
         module = sys.modules.get(name)
-        current = getattr(module, "load_state_dict", None)
-        if module is None or not callable(current):
+        if module is None:
             continue
-        _diffusers_original[module] = current
-        module.load_state_dict = _with_pread_state_dict(current)
+        for attr, wrap in (
+            ("load_state_dict", _with_pread_state_dict),
+            ("load_model_dict_into_meta", _timed_materialization),
+        ):
+            if attr == "load_model_dict_into_meta" and not tracking_load():
+                continue
+            key = (module, attr)
+            current = getattr(module, attr, None)
+            if key not in _diffusers_original and callable(current):
+                _diffusers_original[key] = current
+                setattr(module, attr, wrap(current))
 
 
 def _restore_diffusers() -> None:
-    for module, original in _diffusers_original.items():
-        if getattr(getattr(module, "load_state_dict", None), "__wrapped__", None) is original:
-            module.load_state_dict = original
+    global _diffusers_depth
+    _diffusers_depth -= 1
+    if _diffusers_depth:
+        return
+    for (module, attr), original in _diffusers_original.items():
+        if getattr(getattr(module, attr, None), "__wrapped__", None) is original:
+            setattr(module, attr, original)
     _diffusers_original.clear()
 
 
@@ -427,7 +462,6 @@ def pread_safetensors(
                 elif current is not None and _supports_backend(current):
                     _original = current
                     modeling_utils.safe_open = _with_pread(current)
-                    _install_diffusers()
                     installed = True
                 if installed:
                     _depth += 1
@@ -441,9 +475,16 @@ def pread_safetensors(
             if integrated_rocm and not integrated_cuda:
                 rule += (_PressureGate(),)
             _local.rules = previous_rules + (rule,)
+    observe = installed or tracking_load()
     try:
+        if observe:
+            with _lock:
+                _install_diffusers()
         yield installed
     finally:
+        if observe:
+            with _lock:
+                _restore_diffusers()
         if installed:
             _local.rules = previous_rules
             with _lock:
@@ -454,4 +495,3 @@ def pread_safetensors(
                     if getattr(modeling_utils.safe_open, "__wrapped__", None) is _original:
                         modeling_utils.safe_open = _original
                     _original = None
-                    _restore_diffusers()

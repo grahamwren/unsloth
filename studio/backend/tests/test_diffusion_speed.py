@@ -431,9 +431,14 @@ def test_speed_compiles_both_dits_for_dual_dit_family(monkeypatch):
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True, with_second_dit = True)
-    applied = apply_speed_optims(
-        pipe, _target(), is_gguf = False, family = _family(), speed_mode = SPEED_DEFAULT
-    )
+    from core.inference.image_load_stages import LoadStages
+
+    stages = LoadStages()
+    with stages.pipeline():
+        applied = apply_speed_optims(
+            pipe, _target(), is_gguf = False, family = _family(), speed_mode = SPEED_DEFAULT
+        )
+    assert "compilation" in stages.snapshot()["stage_timings_s"]
     assert applied["compiled"] is True
     assert pipe.compiled is True and pipe.second_compiled is True
 

@@ -13,6 +13,8 @@ import os
 import threading
 from typing import Any, Iterator, Optional
 
+from .image_load_stages import load_stage
+
 BNB_HOST_LOAD_ENV = "UNSLOTH_DIFFUSION_BNB_HOST_LOAD"
 _LOAD_RESERVE_MIB = 1024
 _HOST_MAP = {"": "cpu"}
@@ -46,7 +48,8 @@ class HostLoad:
             for param in parameters():
                 state = getattr(param, "quant_state", None)
                 if state is not None and callable(getattr(state, "to", None)):
-                    state.to(self.device)
+                    with load_stage("device_transfer"):
+                        state.to(self.device)
                     moved += 1
         if logger is not None:
             logger.info(

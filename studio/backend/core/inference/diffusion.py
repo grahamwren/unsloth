@@ -251,6 +251,7 @@ from .diffusion_small_host import (
 )
 from .model_ids import hf_cache_repo_id
 from .host_pinning import rocm_is_integrated
+from .image_load_stages import LoadStages, load_stage
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
     plan_memory_mode,
@@ -2409,6 +2410,7 @@ class _LoadState:
     # Unified memory only: frees the text encoders during each denoise and reloads them before they run again.
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    stage_timings_s: dict[str, float] = field(default_factory = dict, compare = False)
 
 
 @dataclass
@@ -2449,6 +2451,7 @@ class _LoadingState:
     # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
     h3_image_te_source: Optional[Callable[[str], None]] = None
     h3_image_listings: Optional[dict[str, dict[str, tuple[int, Optional[str]]]]] = None
+    stages: LoadStages = field(default_factory = LoadStages)
 
 
 def _account_owned_load(method):
@@ -8744,6 +8747,15 @@ class DiffusionBackend:
     @cached_hosted_vae_scope()
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
+
+        def finish() -> None:
+            with self._load_cancel_lock:
+                if self._load_token == token and self._loading is loading:
+                    if loading is not None and loading.committed and self._state is not None:
+                        stages.transition("ready")
+                        self._state.stage_timings_s.update(stages.snapshot()["stage_timings_s"])
+                    self._loading = None
+
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = kwargs.pop("_cancel_event", None) or self._cancel_event
         # API-initiated loads must download nothing; read local_files_only, do not pop it, since load_pipeline reads it too.
@@ -8762,6 +8774,12 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            with self._load_cancel_lock:
+                if token is not None and self._load_token != token:
+                    return
+                loading = self._loading if token is not None else None
+                stages = loading.stages if loading is not None else LoadStages()
+
             # Before any thread builds a kernel.
             from .._triton_guard import ensure_triton_builds
 
@@ -8819,12 +8837,11 @@ class DiffusionBackend:
                 cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
                 try:
                     take_damaged_file_notice()  # one left by a failed attempt
-                    self.load_pipeline(**kwargs)
+                    with stages.pipeline():
+                        self.load_pipeline(**kwargs)
                 finally:
                     _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
-                with self._load_cancel_lock:
-                    if self._load_token == token:
-                        self._loading = None
+                finish()
                 return
             discovered = False
             if (
@@ -9298,6 +9315,7 @@ class DiffusionBackend:
                 forced_offline = True
 
             def _prefetch_and_load(offline: bool) -> None:
+                stages.transition("prefetching")
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
                     reuse_hosted_encoder_files(fetch_te_files, hub_cache_dir(), cancel_event)
@@ -9348,7 +9366,8 @@ class DiffusionBackend:
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 take_damaged_file_notice()  # one left by a failed attempt
-                self.load_pipeline(**kwargs)
+                with stages.pipeline():
+                    self.load_pipeline(**kwargs)
 
             try:
                 _prefetch_and_load(local_files_only or forced_offline)
@@ -9371,10 +9390,7 @@ class DiffusionBackend:
                     _clear_exception_frames(exc)
                     failed_load_cleanup.release(clear_gpu_cache, logger)
                 _prefetch_and_load(False)
-            with self._load_cancel_lock:
-                # Only clear the marker if this load is still current (a superseder has its own token).
-                if self._load_token == token:
-                    self._loading = None
+            finish()
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
             # ROCm: the error first, then the memory (diffusion_failed_load_cleanup); the next load waits for it.
@@ -9420,7 +9436,8 @@ class DiffusionBackend:
                     text = str(exc)
                 with self._load_cancel_lock:
                     if self._load_token == token and self._loading is not None:
-                        self._loading.error = redact_native_paths(text)
+                        self._loading.stages.transition("error")
+                        self._loading.error = redact_native_paths(text) or type(exc).__name__
                         self._loading.error_code = unified_memory_refusal_code(exc)
             finally:
                 if release_after:
@@ -9446,10 +9463,26 @@ class DiffusionBackend:
     def load_progress(self) -> dict[str, Any]:
         """Phase + downloaded/total bytes for the in-flight load (cache-scan based)."""
         loading = self._loading
-        if loading is not None and loading.error:
-            return _progress("error", error = loading.error, error_code = loading.error_code)
         if loading is None:
-            return _progress("ready" if self._state is not None else None)
+            state = self._state
+            if state is None:
+                return _progress(None)
+            return dict(
+                _progress("ready"),
+                load_stage = "ready",
+                stage_elapsed_s = 0.0,
+                stage_timings_s = dict(getattr(state, "stage_timings_s", {})),
+            )
+        # Snapshot before a potentially slow cache walk so a completed load cannot mix a ready
+        # stage into an earlier downloading response.
+        details = loading.stages.snapshot()
+        if loading.error:
+            progress = _progress("error", error = loading.error, error_code = loading.error_code)
+        else:
+            progress = DiffusionBackend._download_progress(self, loading)
+        return {**progress, **details}
+
+    def _download_progress(self, loading: "_LoadingState") -> dict[str, Any]:
         finalized = loading.finalized_scan
         if (
             finalized is not None
@@ -9530,8 +9563,9 @@ class DiffusionBackend:
         expected = loading.expected_bytes
         # Downloads done, still finalizing. The cache scan can exceed the estimate, so clamp to 100%.
         if expected > 0 and downloaded >= expected * 0.999:
-            loading.finalized_scan = (expected, min(downloaded, expected))
-            return _progress("finalizing", min(downloaded, expected), expected, 1.0)
+            if downloaded >= expected:
+                loading.finalized_scan = (expected, expected)
+            return _progress("finalizing", min(downloaded, expected), expected, min(downloaded / expected, 1.0))
         if expected <= 0:
             # No size estimate: report the phase with no byte claim, since `downloaded` scans what is PRESENT.
             return _progress("downloading")
@@ -15539,32 +15573,33 @@ class DiffusionBackend:
                     # Speed optims run before placement: snapshot the global backend flags for unload restore.
                     backend_flags_before = snapshot_backend_flags()
                     # Pick the attention kernel BEFORE compile: auto upgrades to cuDNN fused attention on NVIDIA (~1.18x)
-                    attention_engaged = apply_attention_backend(
-                        pipe,
-                        select_attention_backend(
-                            target,
-                            attention_backend,
-                            speed_active = effective_speed != SPEED_OFF,
-                            family = fam,
-                            speed_unset = speed_mode is None,
-                        ),
-                        logger = logger,
-                        target = target,
-                        requested = attention_backend,
-                        speed_active = int8_attention_speed_active(
-                            speed_mode, effective_speed, speed_deferred
-                        ),
-                        # granted by the unset-speed rule alone: only SPEED_UNSET_DITS race
-                        speed_unset_only = unset_speed_only,
-                        int8_policy = int8_policy,
-                        # an explicit kernel that cannot run keeps the automatic pick, not bare native SDPA
-                        fallback = explicit_pick_fallback(
-                            target,
-                            attention_backend,
-                            speed_active = effective_speed != SPEED_OFF,
-                            family = fam,
-                        ),
-                    )
+                    with load_stage("attention"):
+                        attention_engaged = apply_attention_backend(
+                            pipe,
+                            select_attention_backend(
+                                target,
+                                attention_backend,
+                                speed_active = effective_speed != SPEED_OFF,
+                                family = fam,
+                                speed_unset = speed_mode is None,
+                            ),
+                            logger = logger,
+                            target = target,
+                            requested = attention_backend,
+                            speed_active = int8_attention_speed_active(
+                                speed_mode, effective_speed, speed_deferred
+                            ),
+                            # granted by the unset-speed rule alone: only SPEED_UNSET_DITS race
+                            speed_unset_only = unset_speed_only,
+                            int8_policy = int8_policy,
+                            # an explicit kernel that cannot run keeps the automatic pick, not bare native SDPA
+                            fallback = explicit_pick_fallback(
+                                target,
+                                attention_backend,
+                                speed_active = effective_speed != SPEED_OFF,
+                                family = fam,
+                            ),
+                        )
                     self._raise_if_load_cancelled(_load_token)
                     # Step cache drops compile fullgraph; off/fbcache pin it, auto only on max by FBCACHE_MIN_STEPS.
                     cache_request = normalize_transformer_cache(transformer_cache)
@@ -16198,20 +16233,21 @@ class DiffusionBackend:
                     request_background_encoder_pins(pipe)
                     # TP placement is atomic: a placement that cannot keep the shards resident uninstalls TP and
                     # places the unsplit denoiser with the plan it had before TP
-                    (effective_policy, effective_tiling), plan = _tp2_place(
-                        pipe,
-                        plan,
-                        plan_without_tp,
-                        lambda p: apply_memory_plan(
+                    with load_stage("placement"):
+                        (effective_policy, effective_tiling), plan = _tp2_place(
                             pipe,
-                            p,
-                            device = device,
-                            # Indexed: CPU-offload APIs default to cuda:0 without an index.
-                            placement_device = target.torch_device,
-                            logger = logger,
-                        ),
-                        logger,
-                    )
+                            plan,
+                            plan_without_tp,
+                            lambda p: apply_memory_plan(
+                                pipe,
+                                p,
+                                device = device,
+                                # Indexed: CPU-offload APIs default to cuda:0 without an index.
+                                placement_device = target.torch_device,
+                                logger = logger,
+                            ),
+                            logger,
+                        )
                     _drop_tp2_compile_marks(pipe, speed_applied)
                     start_background_pins(pipe)
                     # a transient OOM during setup may have re-planned to lower residency
@@ -17699,7 +17735,8 @@ class DiffusionBackend:
                     storage_dtype = flux3_storage_dtype(target, dtype),
                 )
             check_cancelled()
-            pipe.to(device)
+            with load_stage("device_transfer"):
+                pipe.to(device)
             return pipe
         if is_anima_family(fam):
             from .diffusion_anima import load_anima_pipeline
@@ -17715,7 +17752,8 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                 )
             check_cancelled()
-            pipe.to(device)
+            with load_stage("device_transfer"):
+                pipe.to(device)
             return pipe
         if getattr(fam, "name", None) == MOSS_IMAGE_FAMILY_NAME:
             from .diffusion_moss_image import load_moss_image_pipeline
@@ -17755,7 +17793,8 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            with load_stage("device_transfer"):
+                pipe.to(device)
             return pipe
         if getattr(fam, "name", None) == KREA2_FAMILY_NAME:
             # krea ships transformers-5.x configs and no top-level tokenizer files, so assemble per-component.
@@ -17793,7 +17832,8 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            with load_stage("device_transfer"):
+                pipe.to(device)
             return pipe
         pipe_kwargs: dict[str, Any] = {
             "local_files_only": local_files_only,
@@ -17854,7 +17894,8 @@ class DiffusionBackend:
                 ),
             )
         check_cancelled()
-        pipe.to(device)
+        with load_stage("device_transfer"):
+            pipe.to(device)
         return pipe
 
     def _bf16_table_plan(

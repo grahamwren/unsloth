@@ -2647,6 +2647,16 @@ def test_load_progress_downloading_then_finalizing(monkeypatch):
     assert backend.load_progress()["phase"] == "finalizing"
 
 
+def test_nearly_cached_load_keeps_the_actual_byte_fraction(monkeypatch):
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState("r", "r", expected_bytes = 1000)
+    scans = iter((999, 1000))
+    monkeypatch.setattr(DiffusionBackend, "_cache_bytes", staticmethod(lambda repo: next(scans)))
+    assert backend.load_progress()["fraction"] == 0.999
+    assert backend.load_progress()["fraction"] == 1.0
+    assert backend.load_progress()["phase"] == "finalizing"
+
+
 def test_load_progress_counts_only_the_selected_prequant_file_in_its_artifact_repo(monkeypatch):
     # unsloth/Qwen-Image-FP8 holds one checkpoint per scheme; count only the selected file.
     backend = DiffusionBackend()
@@ -4986,7 +4996,10 @@ def test_a_partly_cached_load_forced_offline_retries_online(monkeypatch):
 def test_a_caller_offline_load_is_not_retried_online(monkeypatch):
     backend, prefetched, loaded = _forced_offline_load(monkeypatch, caller_offline = True)
     assert prefetched == [True] and loaded == [True]
-    assert backend.load_progress()["phase"] == "error"
+    failure = backend.load_progress()
+    assert failure["phase"] == failure["load_stage"] == "error"
+    assert "loading_pipeline" in failure["stage_timings_s"]
+    assert backend.load_progress() == failure
 
 
 def test_run_load_reports_the_pre_cast_encoder_download_as_downloading(monkeypatch):
@@ -5024,6 +5037,7 @@ def test_run_load_reports_the_pre_cast_encoder_download_as_downloading(monkeypat
         ("downloading", 1400, 1900),
         ("finalizing", 1900, 1900),
     ]
+    assert seen[-1]["load_stage"] == "loading_pipeline"
     assert _TE_REPO in repo_ids  # the delete-cached guard covers the encoder repo too
 
 
@@ -15846,3 +15860,57 @@ def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypa
     monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
     plan = backend.download_plan(base, model_kind = "pipeline", memory_verdict = False)
     assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room
+
+
+def test_image_load_observes_pipeline_work_without_guessing_from_bnb_repo(fake_runtime):
+    backend = DiffusionBackend()
+    loading = _LoadingState("r", "r", expected_bytes = 10, finalized_scan = (10, 10))
+    backend._loading = loading
+    with loading.stages.pipeline():
+        backend.load_pipeline(
+            "unsloth/Z-Image-Turbo-unsloth-bnb-4bit", family_override = "z-image", speed_mode = "off"
+        )
+    progress = backend.load_progress()
+    assert progress["phase"] == "finalizing" and progress["fraction"] == 1
+    timings = progress["stage_timings_s"]
+    assert {"attention", "placement", "device_transfer"} <= timings.keys()
+    assert not {"quantization", "loading_quantized_weights", "compilation"} & timings.keys()
+
+
+def test_image_load_stages_are_exclusive_bounded_and_isolated(monkeypatch):
+    from core.inference import image_load_stages as stages
+
+    now = 0
+    monkeypatch.setattr(stages, "monotonic", lambda: now)
+    backend = DiffusionBackend()
+    old = _LoadingState("r", "r", expected_bytes = 10, finalized_scan = (10, 10))
+    backend._loading = old
+    with old.stages.pipeline():
+        for _ in range(50):
+            now += 1
+            with stages.load_stage("reading_weights"):
+                now += 2
+                assert backend.load_progress()["stage_elapsed_s"] == 2
+        old.stages.transition("/untrusted/path")
+        assert backend.load_progress()["stage_timings_s"] == {
+            "preparing": 0, "reading_weights": 100, "loading_pipeline": 50,
+        }
+        backend._loading = _LoadingState("s", "s", expected_bytes = 4, finalized_scan = (4, 4))
+        with stages.load_stage("compilation"):
+            assert backend.load_progress()["load_stage"] == "preparing"
+        assert backend.load_progress()["stage_timings_s"] == {}
+
+
+def test_image_ready_keeps_frozen_timings(monkeypatch):
+    _stub_te_run_load(
+        monkeypatch, base = "Qwen/Qwen-Image-2.1", base_bytes = 0, cache = {}, file_bytes = {}
+    )
+
+    def publish(backend):
+        backend._publish_state_locked(_LoadState(object(), None, "r", "b", "cpu", "float32", False))
+
+    backend = _run_te_load(monkeypatch, publish, repo_id = "Qwen/Qwen-Image-2.1", model_kind = "pipeline")
+    ready = backend.load_progress()
+    assert ready["phase"] == ready["load_stage"] == "ready"
+    assert "loading_pipeline" in ready["stage_timings_s"]
+    assert backend.load_progress() == ready

@@ -1259,6 +1259,9 @@ def test_load_progress_route_logs_backend_snapshot(client, monkeypatch):
         "phase": "downloading",
         "bytes_downloaded": 40,
         "bytes_total": 100,
+        "load_stage": "reading_weights",
+        "stage_elapsed_s": 2.5,
+        "stage_timings_s": {"preparing": 1.25},
         "fraction": 0.4,
         "error": None,
     }
@@ -1266,6 +1269,9 @@ def test_load_progress_route_logs_backend_snapshot(client, monkeypatch):
     response = client.get("/api/inference/images/load-progress")
 
     assert response.status_code == 200
+    assert response.json()["load_stage"] == "reading_weights"
+    assert response.json()["stage_elapsed_s"] == 2.5
+    assert response.json()["stage_timings_s"] == {"preparing": 1.25}
     assert seen == [("image", "downloading", 0.4)]
 
 

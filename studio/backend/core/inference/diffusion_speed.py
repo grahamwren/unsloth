@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from typing import Any, Callable, Iterator, Optional
 
+from .image_load_stages import load_stage
 from . import diffusion_compile_config as compile_config
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced
 from .diffusion_bg_compile import yield_point as _bg_yield_point
@@ -1510,7 +1511,8 @@ def _compile_repeated_blocks(
         if unet_compiles_regionally(unet, max_autotune = max_autotune):
             return _compile_unet_blocks(unet, unet_kwargs, logger)
         try:
-            unet.compile(**unet_kwargs)
+            with load_stage("compilation"):
+                unet.compile(**unet_kwargs)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "unet whole-module compile", exc)
             return False
@@ -1595,7 +1597,8 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            with load_stage("compilation"):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
@@ -1675,7 +1678,8 @@ def _compile_unet_blocks(unet: Any, unet_kwargs: dict[str, Any], logger: Any) ->
         _warn(logger, "unet recompile limit", exc)
     try:
         for module in _unet_blocks(unet):
-            module.compile(**unet_kwargs)
+            with load_stage("compilation"):
+                module.compile(**unet_kwargs)
             count += 1
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "unet regional compile", exc)
@@ -2263,7 +2267,8 @@ def _compile_vae_decode(
         kwargs: dict[str, Any] = {"fullgraph": False, "dynamic": True}
         if max_autotune:
             kwargs["mode"] = "max-autotune-no-cudagraphs"
-        compiled = torch.compile(decode, **kwargs)
+        with load_stage("compilation"):
+            compiled = torch.compile(decode, **kwargs)
         owner.decode = _guard_compiled_decode(
             vae, compiled, decode, logger, eager_when_tiled = eager_when_tiled, owner = owner
         )
@@ -2294,7 +2299,8 @@ def _compile_vae_regionally(
         kwargs: dict[str, Any] = {"fullgraph": False, "dynamic": False}
         if max_autotune:
             kwargs["mode"] = "max-autotune-no-cudagraphs"
-        vae.compile_repeated_blocks(**kwargs)
+        with load_stage("compilation"):
+            vae.compile_repeated_blocks(**kwargs)
         guard_compiled_blocks(vae, logger)
         vae._unsloth_compiled_decode = True
         return True
