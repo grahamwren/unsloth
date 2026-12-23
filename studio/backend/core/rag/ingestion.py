@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
-from core.rag.embedding_admission import EmbeddingWaitCancelled, wait_for_embeddings
+from core.rag.embedding_admission import EmbeddingWaitCancelled, embedding_wait_check, wait_for_embeddings
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
@@ -234,6 +234,8 @@ class _EmbedQueue:
         return embeddings.encode_with_identity(texts, model_name = model_name, normalize = True)
 
     def _land(self, request: _EmbedRequest, start: int, end: int, vectors, identity) -> None:
+        if request.done:
+            return
         request.vectors[start:end] = list(vectors)
         request.filled += end - start
         request.changed = request.changed or (
@@ -242,6 +244,8 @@ class _EmbedQueue:
         request.identity = identity
 
     def _fail(self, request: _EmbedRequest, exc: BaseException) -> None:
+        if request.done:
+            return
         request.error = exc
         if request in self._pending:
             self._pending.remove(request)
@@ -305,12 +309,23 @@ class _EmbedQueue:
         its parse slot (see ``_run``), so waiting would stall the documents it waits for."""
         request = _EmbedRequest(texts, model_name)
         may_wait = len(texts) < _EMBED_BATCH
+        check = embedding_wait_check()
+        follower = False
         reported = 0
         with self._cond:
             self._pending.append(request)
             self._cond.notify_all()
         try:
             while True:
+                # A different folder can own the batch for the entire admission
+                # wait. Check this caller outside the queue lock.
+                if follower and check is not None:
+                    try:
+                        check()
+                    except BaseException as exc:
+                        with self._cond:
+                            self._fail(request, exc)
+                        raise
                 if on_progress is not None and request.filled > reported:
                     reported = request.filled
                     on_progress(reported, len(texts))
@@ -318,8 +333,10 @@ class _EmbedQueue:
                     if request.done:
                         break
                     if request.key in self._encoding or request not in self._pending:
-                        self._cond.wait()
+                        follower = True
+                        self._cond.wait(timeout = 0.25 if check is not None else None)
                         continue
+                    follower = False
                     self._encoding.add(request.key)
                     if may_wait:
                         self._linger(request.key)
@@ -641,7 +658,9 @@ def _check_embedding_wait():
     from . import folder_sync
 
     if is_process_shutting_down():
-        raise _IngestionCancelled
+        # Unlike an unlink, shutdown leaves the document in the library.
+        # Use the failure path so its status and the job stay in sync.
+        raise EmbeddingWaitCancelled("Indexing interrupted by Studio shutdown")
 
     if account_is_retired():
         raise job_leases.JobLeaseLost("Account is retired")

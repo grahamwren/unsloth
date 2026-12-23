@@ -505,3 +505,60 @@ def test_cancelled_leader_releases_unstarted_upload_to_its_own_worker(monkeypatc
             assert upload_waiting.wait(2)
         assert second.result(timeout = 2)[0] == [[1]]
     assert calls == [["upload"]]
+
+
+@requires_sqlite_vec
+def test_shutdown_marks_both_upload_and_document_failed(rag_home, stub_embeddings, tmp_path, monkeypatch):
+    from utils import process_lifetime
+
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: True)
+    path = _write(tmp_path, "upload.txt", "A document interrupted during shutdown.")
+    doc, job = ingestion.start_ingestion(
+        store.thread_scope("quit"), None, "quit", "upload.txt", path, background = False
+    )
+    assert ingestion.get_job_status(job)["status"] == "failed"
+    conn = rag_db.get_connection()
+    try:
+        assert store.get_document(conn, doc)["status"] == "failed"
+    finally:
+        conn.close()
+
+
+def test_folder_follower_can_unlink_while_upload_leads_blocked_batch(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.rag.embedding_admission import wait_for_embeddings
+
+    queue = ingestion._EmbedQueue()
+    lingering, encoding, release = threading.Event(), threading.Event(), threading.Event()
+
+    def linger(key):
+        lingering.set()
+        assert queue._cond.wait_for(lambda: queue._queued(key) == 2, timeout = 3)
+
+    def blocked(pieces, model_name):
+        encoding.set()
+        assert release.wait(5)
+        return [[1], [2]], "identity"
+
+    def check():
+        if encoding.is_set():
+            raise ingestion._IngestionCancelled
+
+    def folder():
+        with wait_for_embeddings(check):
+            return queue.embed(["folder"], "org/model")
+
+    monkeypatch.setattr(queue, "_linger", linger)
+    monkeypatch.setattr(queue, "_encode", blocked)
+    with ThreadPoolExecutor(2) as pool:
+        upload = pool.submit(queue.embed, ["upload"], "org/model")
+        assert lingering.wait(2)
+        follower = pool.submit(folder)
+        try:
+            assert encoding.wait(2)
+            with pytest.raises(ingestion._IngestionCancelled):
+                follower.result(timeout = 2)
+        finally:
+            release.set()
+        assert upload.result(timeout = 2)[0] == [[1]]
+    assert not queue._pending and not queue._encoding

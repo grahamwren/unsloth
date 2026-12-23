@@ -74,6 +74,12 @@ def wait_for_embeddings(check, *, timeout = 1800):
         _wait.reset(token)
 
 
+def embedding_wait_check():
+    """Each document retains its own cancellation policy while sharing a batch."""
+    policy = _wait.get()
+    return policy[0] if policy is not None else None
+
+
 @contextmanager
 def indexing_batch(model_name):
     """Retry only the lease acquisition, outside backend locks and before yielding."""
