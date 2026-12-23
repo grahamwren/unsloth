@@ -1150,6 +1150,7 @@ export const en = {
   },
   picker: {
     unifiedTightFit: "Tight fit",
+    sharedLoadEstimate: "Estimated load {estimate} · Studio budget {budget}",
     unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
     residentToRun: "to run",
     residentToRunHint: "GPU memory the load check needs while running",

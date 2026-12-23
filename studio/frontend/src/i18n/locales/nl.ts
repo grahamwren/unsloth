@@ -1252,6 +1252,7 @@ export const nl = {
   },
   picker: {
     unifiedTightFit: "Krap",
+    sharedLoadEstimate: "Geschat gebruik {estimate} · Studio-budget {budget}",
     unifiedTightFitHint:
       "Wordt op deze computer mogelijk geladen met een kortere context of werkt langzamer.",
     residentToRun: "om te draaien",

@@ -1147,6 +1147,7 @@ export const fr = {
   },
   picker: {
     unifiedTightFit: "Juste",
+    sharedLoadEstimate: "Charge estimée {estimate} · Budget de Studio {budget}",
     unifiedTightFitHint: "Peut se charger avec un contexte plus court ou être plus lent sur cet ordinateur.",
     residentToRun: "pour l'exécution",
     residentToRunHint: "Mémoire GPU que la vérification de chargement exige pendant l'exécution",

@@ -61,7 +61,29 @@ export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
   exceeds: WONT_FIT,
 };
 
-/** `marginal` is not over budget: it is a full GPU load with little room to spare. */
+export function pickerFitVerdict(
+  status: PickerFitStatus | null | undefined,
+  sharedBudgetGb?: number | null,
+): FitVerdict | null {
+  if (!status) return null;
+  if (sharedBudgetGb != null) {
+    if (status === "oom") {
+      return {
+        ...WONT_FIT,
+        hintKey: "modelConfigPage.memoryEstimate.advisory.sharedExceeds",
+      };
+    }
+    if (status === "marginal" || status === "partial") {
+      return {
+        labelKey: "picker.unifiedTightFit",
+        tone: AMBER,
+        hintKey: "picker.unifiedTightFitHint",
+      };
+    }
+  }
+  return VRAM_VERDICT[status];
+}
+
 export function isOverBudget(status?: PickerFitStatus | null): boolean {
   return (
     status === "partial" ||

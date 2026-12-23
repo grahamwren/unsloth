@@ -12,6 +12,7 @@ import type { SelectedModelView } from "../types";
 
 export interface ModelVramInfo {
   est: number;
+  sharedBudgetGb?: number;
   status: VramFitStatus;
 }
 
@@ -24,8 +25,16 @@ export function useHubModelVram(
       return null;
     }
     const est = estimateLoadingVram(selectedModel.totalParams, "qlora");
-    const status = checkVramFit(est, gpu.available ? gpu.memoryTotalGb : 0);
-    return status ? { est, status } : null;
+    if (!gpu.available && !gpu.budgetKnown) return null;
+    const sharedBudgetGb =
+      gpu.unifiedLoadBudgetGb == null
+        ? undefined
+        : Math.min(gpu.memoryTotalGb, gpu.unifiedLoadBudgetGb);
+    const status = checkVramFit(
+      est,
+      gpu.available ? (sharedBudgetGb ?? gpu.memoryTotalGb) : 0,
+    );
+    return { est, status, sharedBudgetGb };
   }, [gpu, selectedModel]);
 
   return { vramInfo };

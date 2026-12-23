@@ -46,7 +46,7 @@ import { useIsCompact } from "@/hooks/use-mobile";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
-import { audioCppCardGb } from "@/lib/gguf-fit";
+import { audioCppCardGb, gpuForGgufLoad } from "@/lib/gguf-fit";
 import { subscribeModelLifecycle } from "@/lib/model-lifecycle-events";
 import { cn } from "@/lib/utils";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -104,6 +104,7 @@ import type {
   HfSortDirection,
   HfSortKey,
 } from "./hooks/use-hub-model-search";
+import { hubGpuMemory } from "./lib/gpu-memory";
 import { useHubModelVram } from "./hooks/use-hub-model-vram";
 import { useModelsSelection } from "./hooks/use-models-selection";
 import { resolveSelectionUrlSync } from "./lib/selection-resolution";
@@ -437,24 +438,6 @@ export function ModelsPage() {
   // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
   const [audioDevice] = usePersistedChoice(AUDIO_DEVICE_KEY, "auto");
   const hubAudioCardGb = audioCppCardGb(gpu, audioDevice === "cpu");
-  // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
-  // everything else the GGUF backend's inventory.
-  const rowFitsDevice = useCallback(
-    (result: HfModelResult) => {
-      const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
-      const source = loadScopedGpu(
-        mediaRow || !result.isGguf ? gpu : inferenceGpu,
-        mediaRow,
-      );
-      return hfModelFitsDevice(result, source, {
-        budgetFraction,
-        gpuCount: source.deviceCount,
-        mediaLoad: mediaRow,
-        hostPooledMemory: gpu.loadDeviceSharesHostMemory,
-      });
-    },
-    [budgetFraction, gpu, inferenceGpu],
-  );
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -475,6 +458,30 @@ export function ModelsPage() {
       : null;
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const keepModelsLoaded = useChatRuntimeStore((s) => s.keepModelsLoaded);
+  // A replacement load may reclaim a resident model on Metal. Use the same
+  // snapshot for the filter, header and both variant cards.
+  const ggufGpu = useMemo(
+    () => gpuForGgufLoad(inferenceGpu, !keepModelsLoaded && Boolean(residentCheckpoint)),
+    [inferenceGpu, keepModelsLoaded, residentCheckpoint],
+  );
+  // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
+  // everything else the GGUF backend's inventory.
+  const rowFitsDevice = useCallback(
+    (result: HfModelResult) => {
+      const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
+      const source = loadScopedGpu(
+        mediaRow || !result.isGguf ? gpu : ggufGpu,
+        mediaRow,
+      );
+      return hfModelFitsDevice(result, source, {
+        budgetFraction,
+        gpuCount: source.deviceCount,
+        mediaLoad: mediaRow,
+        hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+      });
+    },
+    [budgetFraction, gpu, ggufGpu],
+  );
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const loadingModel = useChatRuntimeStore((s) => s.loadingModelPick);
   const [initialResidentStatusSettled, setInitialResidentStatusSettled] =
@@ -1838,13 +1845,11 @@ export function ModelsPage() {
 
   // GGUFs can have a GPU training lacks: Metal on a GGUF-only Mac, a separate Vulkan llama.cpp.
   const headerGpu = gpu.available ? gpu : inferenceGpu;
-  const gpuLabel = headerGpu.available
-    ? `${Math.round(headerGpu.dedicatedMemoryTotalGb)} GiB`
-    : "Unavailable";
-  const gpuSharedLabel =
-    headerGpu.available && headerGpu.memorySharedGb > 0
-      ? `${Math.round(headerGpu.memorySharedGb)} GiB`
-      : null;
+  const gpuMemory = hubGpuMemory(
+    selectedModel?.isGguf && ggufGpu.unifiedLoadBudgetGb != null
+      ? ggufGpu
+      : headerGpu,
+  );
   const ramLabel =
     gpu.systemRamTotalGb > 0
       ? `${Math.round(gpu.systemRamTotalGb)} GiB`
@@ -2014,10 +2019,7 @@ export function ModelsPage() {
         inferenceGpu.systemRamAvailableGb > 0
           ? inferenceGpu.systemRamAvailableGb
           : undefined,
-      unifiedLoadBudgetGb:
-        (!keepModelsLoaded && residentCheckpoint
-          ? inferenceGpu.unifiedLoadCeilingGb
-          : inferenceGpu.unifiedLoadBudgetGb) ?? null,
+      unifiedLoadBudgetGb: ggufGpu.unifiedLoadBudgetGb ?? null,
     }),
     [
       isActive,
@@ -2030,10 +2032,7 @@ export function ModelsPage() {
       inferenceGpu.deviceCount,
       hubAudioCardGb,
       inferenceGpu.systemRamAvailableGb,
-      inferenceGpu.unifiedLoadBudgetGb,
-      inferenceGpu.unifiedLoadCeilingGb,
-      keepModelsLoaded,
-      residentCheckpoint,
+      ggufGpu.unifiedLoadBudgetGb,
     ],
   );
 
@@ -2343,8 +2342,7 @@ export function ModelsPage() {
         cachedCount={visibleCachedCount}
         localCount={visibleLocalCount}
         isDataset={isDatasetMode}
-        gpuLabel={gpuLabel}
-        gpuSharedLabel={gpuSharedLabel}
+        gpuMemory={gpuMemory}
         ramLabel={ramLabel}
         coreLabel={coreLabel}
         onTitleClick={handleResetToDiscover}

@@ -1146,6 +1146,7 @@ export const ru = {
   },
   picker: {
     unifiedTightFit: "Впритык",
+    sharedLoadEstimate: "Оценка расхода памяти {estimate} · Бюджет Studio {budget}",
     unifiedTightFitHint: "На этом компьютере может загрузиться с более коротким контекстом или работать медленнее.",
     residentToRun: "для запуска",
     residentToRunHint: "Память GPU, которую проверка загрузки требует во время работы",

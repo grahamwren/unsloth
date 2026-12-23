@@ -1242,6 +1242,7 @@ export const id = {
   },
   picker: {
     unifiedTightFit: "Pas-pasan",
+    sharedLoadEstimate: "Perkiraan penggunaan {estimate} · Anggaran Studio {budget}",
     unifiedTightFitHint:
       "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",
     residentToRun: "untuk menjalankan",

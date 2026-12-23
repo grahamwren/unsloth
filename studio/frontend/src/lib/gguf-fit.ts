@@ -11,6 +11,16 @@ export type GgufFitClass =
   | "streamed"
   | "oom";
 
+/** Only a replacement load can reclaim a resident model's measured memory. */
+export function gpuForGgufLoad<T extends {
+  unifiedLoadBudgetGb?: number | null;
+  unifiedLoadCeilingGb?: number | null;
+}>(gpu: T, loadFreesResident: boolean): T {
+  if (!loadFreesResident || gpu.unifiedLoadCeilingGb == null ||
+      gpu.unifiedLoadCeilingGb === gpu.unifiedLoadBudgetGb) return gpu;
+  return { ...gpu, unifiedLoadBudgetGb: gpu.unifiedLoadCeilingGb };
+}
+
 export interface GgufFitInput {
   gpuGb?: number;
   systemRamGb?: number;
@@ -174,6 +184,20 @@ export function classifyGgufFitWithLookupTables(
   const rest = fitOf(size - table);
   if (full !== "oom") return rest;
   return rest === "oom" ? full : "streamed";
+}
+
+/** The resident estimate used for the verdict, excluding streamed lookup tables. */
+export function ggufVariantLoadGb(variant: GgufVariantSizes): number {
+  return requiredGgufMemoryGb(
+    ggufVariantFitSizeBytes(variant) - ggufVariantLookupTableBytes(variant),
+  );
+}
+
+export function sharedLoadEstimate(estimateGb: number, budgetGb: number) {
+  return {
+    estimate: `${estimateGb.toFixed(1)} GiB`,
+    budget: `${budgetGb} GiB`,
+  };
 }
 
 export function classifyGgufVariantFit(

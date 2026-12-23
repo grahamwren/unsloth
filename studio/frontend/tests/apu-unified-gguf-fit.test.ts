@@ -380,3 +380,43 @@ test("the optional chat memory bar can use a verified 96 GiB VRAM heap, never a 
   strixHaloRocm();
   assert.equal(bar(38).status, "unknown");
 });
+
+test("Fits on device excludes shared loads above the live budget even below the host limit", async () => {
+  const { hfModelFitsDevice } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  const gpu = { memoryTotalGb: 16, systemRamAvailableGb: 0, unifiedLoadBudgetGb: 12 };
+  const gguf = { id: "example/model-GGUF", isGguf: true, estimatedSizeBytes: 10 * GiB };
+  assert.equal(hfModelFitsDevice(gguf, gpu), false);
+  assert.equal(hfModelFitsDevice({ ...gguf, estimatedSizeBytes: 8 * GiB }, gpu), true);
+  assert.equal(hfModelFitsDevice(gguf, { ...gpu, unifiedLoadBudgetGb: 0 }), false);
+  assert.equal(hfModelFitsDevice({ id: "example/model", totalParams: 13e9 }, gpu,
+    { hostPooledMemory: true }), false);
+});
+
+test("the shared filter also honors a lower saved GPU budget", async () => {
+  const { hfModelFitsDevice } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  const row = { id: "example/model-GGUF", isGguf: true, estimatedSizeBytes: bytesRequiring(14) };
+  const gpu = { memoryTotalGb: 16, systemRamAvailableGb: 0, unifiedLoadBudgetGb: 15 };
+  assert.equal(hfModelFitsDevice(row, gpu, { budgetFraction: 0.8 }), false);
+  assert.equal(hfModelFitsDevice(row, gpu, { budgetFraction: 0.97 }), true);
+});
+
+test("Hub checkpoint estimates track shared memory pressure and stay silent before probing", async () => {
+  const { useHubModelVram } = loadWithStubs<typeof import("../src/features/hub/hooks/use-hub-model-vram.ts")>(
+    new URL("../src/features/hub/hooks/use-hub-model-vram.ts", import.meta.url),
+    {
+      react: { useMemo: (read: () => unknown) => read() },
+      "@/lib/vram": await import("../src/lib/vram.ts"),
+    },
+  );
+  const model = { totalParams: 13e9, isGguf: false } as Parameters<typeof useHubModelVram>[0];
+  const gpu = strixHaloRocm({ totalGb: 16, availableGb: 15.25 });
+  assert.deepEqual(useHubModelVram(model, gpu).vramInfo, {
+    est: 13.1, status: "exceeds", sharedBudgetGb: 12,
+  });
+  assert.equal(useHubModelVram(model, strixHaloRocm()).vramInfo?.status, "fits");
+  assert.equal(useHubModelVram(model, { ...gpu, available: false, budgetKnown: false }).vramInfo, null);
+});

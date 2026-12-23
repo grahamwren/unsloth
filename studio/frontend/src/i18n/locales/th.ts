@@ -1194,6 +1194,7 @@ export const th = {
   },
   picker: {
     unifiedTightFit: "พอดีแบบเฉียดฉิว",
+    sharedLoadEstimate: "การใช้งานโดยประมาณ {estimate} · งบหน่วยความจำ Studio {budget}",
     unifiedTightFitHint: "อาจโหลดด้วยบริบทที่สั้นลงหรือทำงานช้าลงบนคอมพิวเตอร์เครื่องนี้",
     residentToRun: "สำหรับการรัน",
     residentToRunHint: "หน่วยความจำ GPU ที่การตรวจสอบการโหลดต้องใช้ระหว่างทำงาน",

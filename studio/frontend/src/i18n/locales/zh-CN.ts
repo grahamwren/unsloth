@@ -1143,6 +1143,7 @@ export const zhCN = {
   },
   picker: {
     unifiedTightFit: "勉强可用",
+    sharedLoadEstimate: "预计占用 {estimate} · Studio 内存预算 {budget}",
     unifiedTightFitHint: "在这台电脑上可能以更短的上下文加载，或运行更慢。",
     residentToRun: "运行所需",
     residentToRunHint: "加载检查要求的运行时 GPU 显存",

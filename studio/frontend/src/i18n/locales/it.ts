@@ -4940,6 +4940,7 @@ export const it = {
   },
   picker: {
     unifiedTightFit: "Al limite",
+    sharedLoadEstimate: "Carico stimato {estimate} · Budget di Studio {budget}",
     unifiedTightFitHint: "Su questo computer potrebbe caricarsi con un contesto più breve o essere più lento.",
     residentToRun: "per l'esecuzione",
     residentToRunHint: "Memoria GPU richiesta dal controllo di caricamento durante l'esecuzione",

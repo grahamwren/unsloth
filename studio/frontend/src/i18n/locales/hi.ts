@@ -1145,6 +1145,7 @@ export const hi = {
   },
   picker: {
     unifiedTightFit: "तंग फ़िट",
+    sharedLoadEstimate: "अनुमानित उपयोग {estimate} · Studio का बजट {budget}",
     unifiedTightFitHint: "इस कंप्यूटर पर छोटे कॉन्टेक्स्ट के साथ लोड हो सकता है या धीमा चल सकता है।",
     residentToRun: "चलाने के लिए",
     residentToRunHint: "चलते समय लोड जांच के लिए आवश्यक GPU मेमोरी",

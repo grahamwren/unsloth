@@ -1236,6 +1236,7 @@ export const tr = {
   },
   picker: {
     unifiedTightFit: "Sınırda",
+    sharedLoadEstimate: "Tahmini kullanım {estimate} · Studio bütçesi {budget}",
     unifiedTightFitHint:
       "Bu bilgisayarda daha kısa bir bağlamla yüklenebilir veya daha yavaş çalışabilir.",
     residentToRun: "çalıştırmak için",

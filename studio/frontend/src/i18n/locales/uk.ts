@@ -1248,6 +1248,7 @@ export const uk = {
   },
   picker: {
     unifiedTightFit: "Впритул",
+    sharedLoadEstimate: "Орієнтовне використання пам’яті {estimate} · Бюджет Studio {budget}",
     unifiedTightFitHint:
       "Може завантажитися з коротшим контекстом або працювати повільніше на цьому комп’ютері.",
     residentToRun: "для запуску",

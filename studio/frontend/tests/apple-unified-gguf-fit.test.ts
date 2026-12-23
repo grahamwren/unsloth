@@ -194,7 +194,11 @@ test("keep-loaded mode keeps the live budget: the resident may stay beside the n
     src,
     /const loadFreesResident =\s*!keepModelsLoaded &&\s*typeof residentCheckpoint === "string"/,
   );
-  assert.equal(src.match(/loadFreesResident\s*\?/g)?.length, 2);
+  assert.match(src, /gpuForGgufLoad\(liveInferenceGpu, loadFreesResident\)/);
+  const { gpuForGgufLoad } = await import("../src/lib/gguf-fit.ts");
+  const gpu = { unifiedLoadBudgetGb: 5, unifiedLoadCeilingGb: 12 };
+  assert.equal(gpuForGgufLoad(gpu, false).unifiedLoadBudgetGb, 5);
+  assert.equal(gpuForGgufLoad(gpu, true).unifiedLoadBudgetGb, 12);
 });
 
 test("after unload the budget gains the resident's AGX memory, not every app's", () => {

@@ -1238,6 +1238,7 @@ export const fa = {
   },
   picker: {
     unifiedTightFit: "جای تنگ",
+    sharedLoadEstimate: "مصرف تخمینی {estimate} · بودجهٔ Studio ‏{budget}",
     unifiedTightFitHint:
       "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این رایانه کندتر اجرا شود.",
     residentToRun: "برای اجرا",

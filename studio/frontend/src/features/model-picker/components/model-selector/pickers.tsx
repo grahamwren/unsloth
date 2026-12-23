@@ -138,6 +138,9 @@ import {
   audioCppRowFit,
   classifyVariantFitOnCard,
   ggufVariantLookupTableBytes,
+  ggufVariantLoadGb,
+  gpuForGgufLoad,
+  sharedLoadEstimate,
   requiredGgufMemoryGb,
 } from "@/lib/gguf-fit";
 import { formatGiB } from "@/lib/memory/format";
@@ -246,7 +249,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { isOverBudget, pickerFitVerdict } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -901,41 +904,29 @@ function mediaRamBudgetGb(systemRamGb: number, hostPooled: boolean): number {
  *  cannot run there at any size; elsewhere no GPU means nothing to judge it against. */
 function checkpointFit(
   estGb: number,
-  gpu: Pick<GpuInfo, "available" | "backend" | "budgetKnown" | "memoryTotalGb">,
+  gpu: Pick<GpuInfo, "available" | "backend" | "budgetKnown" | "memoryTotalGb" | "unifiedLoadBudgetGb">,
   chat: boolean,
 ): VramFitStatus | null {
   if (chat && gpu.budgetKnown && gpu.backend === "cpu") return "exceeds";
   return estGb > 0 && gpu.available
-    ? checkVramFit(estGb, gpu.memoryTotalGb)
+    ? checkVramFit(estGb, Math.min(gpu.memoryTotalGb, gpu.unifiedLoadBudgetGb ?? Infinity))
     : null;
 }
 
 /** VRAM verdict: an info mark that names itself on hover, rather than a shouted pill. */
 function VramBadge({
   status,
+  estimateGb,
   /** Model rows hold the mark in the layout and paint it on hover; variant rows always show it. */
   revealOnHover = false,
 }: {
   status?: PickerFitStatus | null;
+  estimateGb?: number;
   revealOnHover?: boolean;
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
-  const verdict =
-    status === "marginal" && unifiedLoadBudgetGb !== null
-      ? {
-          label: t("picker.unifiedTightFit"),
-          tone: AMBER,
-          hint: t("picker.unifiedTightFitHint"),
-        }
-      : fitVerdict
-        ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
-          }
-        : null;
+  const verdict = pickerFitVerdict(status, unifiedLoadBudgetGb);
   if (!verdict) return null;
   return (
     <Tooltip delayDuration={0}>
@@ -943,7 +934,7 @@ function VramBadge({
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the handler suppresses the enclosing
             button, it does not add an interaction of its own */}
         <span
-          aria-label={verdict.label}
+          aria-label={t(verdict.labelKey)}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -963,7 +954,10 @@ function VramBadge({
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
-        {verdict.hint}
+        {estimateGb != null && unifiedLoadBudgetGb != null && (
+          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))}</span>
+        )}
+        {t(verdict.hintKey)}
       </TooltipContent>
     </Tooltip>
   );
@@ -1322,13 +1316,17 @@ export function ModelRow({
   memory?: ModelMemorySource;
   className?: string;
 }) {
+  const t = useT();
+  const sharedBudgetGb = useContext(UnifiedLoadBudget);
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
   const showVramTooltip =
     vramEst != null && vramEst > 0 && gpuGb != null && gpuGb > 0;
   const vramTooltipText =
-    showVramTooltip && vramStatus
+    showVramTooltip && vramStatus && sharedBudgetGb != null && !vramBudget
+      ? t("picker.sharedLoadEstimate", sharedLoadEstimate(vramEst, sharedBudgetGb))
+      : showVramTooltip && vramStatus
       ? exceeds
         // "memory", not "VRAM": a `partial` GGUF splits across VRAM and RAM.
         ? vramBudget
@@ -3352,6 +3350,7 @@ function GgufVariantExpander({
                 status={
                   diffusionLoad ? mediaGgufPickerStatus(fit) : fit
                 }
+                estimateGb={unifiedLoadBudgetGb != null ? ggufVariantLoadGb(v) : undefined}
               />
               {residentGb ? (
                 <ResidentText
@@ -3971,7 +3970,7 @@ export function HubModelPicker({
   cpuLoad?: boolean;
 }) {
   const gpu = useGpuInfo();
-  const inferenceGpu = useInferenceGpuInfo();
+  const liveInferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
   const budgetFraction = useVramBudgetFraction() ?? undefined;
@@ -4032,6 +4031,10 @@ export function HubModelPicker({
     !keepModelsLoaded &&
     typeof residentCheckpoint === "string" &&
     residentCheckpoint !== "";
+  const inferenceGpu = useMemo(
+    () => gpuForGgufLoad(liveInferenceGpu, loadFreesResident),
+    [liveInferenceGpu, loadFreesResident],
+  );
   // Loaded GGUF quant of the active model; marks the matching pinned row.
   const storeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const activeGgufVariant =
@@ -5072,9 +5075,7 @@ export function HubModelPicker({
             gpuCount: budget.deviceCount,
             unifiedLoadBudgetGb: loadsOnAudioCpp(repoId)
               ? null
-              : loadFreesResident
-                ? budget.unifiedLoadCeilingGb
-                : budget.unifiedLoadBudgetGb,
+              : budget.unifiedLoadBudgetGb,
           });
       if (fit === "fits") return null;
       return diffusionLoad ? mediaGgufPickerStatus(fit) : fit;
@@ -5181,7 +5182,6 @@ export function HubModelPicker({
     gpu,
     inferenceGpu,
     audioCardGb,
-    loadFreesResident,
   ]);
 
   // Handed to the page on pick so a task page can classify an uncurated repo.
@@ -8015,11 +8015,7 @@ export function HubModelPicker({
     <PickerScopes
       capabilityScope={capabilityScope}
       audioCppCardGb={audioCardGb}
-      unifiedLoadBudgetGb={
-        (loadFreesResident
-          ? inferenceGpu.unifiedLoadCeilingGb
-          : inferenceGpu.unifiedLoadBudgetGb) ?? null
-      }
+      unifiedLoadBudgetGb={diffusionLoad ? null : inferenceGpu.unifiedLoadBudgetGb ?? null}
     >
       <div className="relative space-y-2">
         <div

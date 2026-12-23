@@ -4,6 +4,7 @@
 import {
   audioCppRowFit,
   classifyGgufFit,
+  gpuForGgufLoad,
 } from "../../../../lib/gguf-fit.ts";
 import {
   compactSearchHaystack,
@@ -169,7 +170,7 @@ export function estimateQuantBytes(params: number): number {
   return params * MIN_QUANT_BYTES_PER_PARAM;
 }
 
-/** Fits when classifyGgufFit is short of `oom` (CPU offload counts); also gates "Fits on device".
+/** Gate "Fits on device" by the current shared budget or discrete GPU and spill capacity.
   Unknown device fits; unknown size fits unless `requireKnown`. */
 export function fitsDevice(opts: {
   sizeBytes?: number;
@@ -177,6 +178,7 @@ export function fitsDevice(opts: {
   systemRamGb?: number;
   budgetKnown?: boolean;
   requireKnown?: boolean;
+  unifiedLoadBudgetGb?: number | null;
   budgetFraction?: number;
   /** GPUs summed in gpuGb, so the per-card VRAM reserve is charged as the badge does. Default 1. */
   gpuCount?: number;
@@ -211,14 +213,16 @@ export function fitsDevice(opts: {
         ) !== "oom"
       );
     }
-    return (
-      classifyGgufFit(sizeBytes, {
-        gpuGb,
-        systemRamGb: hostPooledMemory && (gpuGb ?? 0) > 0 ? 0 : systemRamGb,
-        budgetFraction,
-        gpuCount,
-      }) !== "oom"
-    );
+    const fit = classifyGgufFit(sizeBytes, {
+      gpuGb,
+      systemRamGb: hostPooledMemory && (gpuGb ?? 0) > 0 ? 0 : systemRamGb,
+      budgetFraction,
+      gpuCount,
+      unifiedLoadBudgetGb: opts.unifiedLoadBudgetGb,
+    });
+    // A shorter context may rescue a marginal load, but its standard estimate
+    // exceeds the shared budget. Keep the warning visible outside the filter.
+    return fit !== "oom" && !(opts.unifiedLoadBudgetGb != null && fit === "marginal");
   }
   return requireKnown ? false : true;
 }
@@ -267,6 +271,7 @@ export function hfModelFitsDevice(
     memoryTotalGb: number;
     systemRamAvailableGb: number;
     budgetKnown?: boolean;
+    unifiedLoadBudgetGb?: number | null;
     backend?: string;
   },
   /** Omitted `budgetFraction` scores against the loader default, not the user's saved budget. */
@@ -298,10 +303,14 @@ export function hfModelFitsDevice(
     !isGguf &&
     !isMlxId(model.id) &&
     !opts.mediaLoad &&
-    !opts.hostPooledMemory &&
     gpu.memoryTotalGb > 0
-  )
-    return fitsTransformersLoad({ ...model, totalParams: params }, gpu, opts.gpuCount);
+  ) {
+    if (gpu.unifiedLoadBudgetGb != null) {
+      return estimateLoadingVram(params, "qlora") <= Math.min(gpu.unifiedLoadBudgetGb, gpu.memoryTotalGb);
+    }
+    if (!opts.hostPooledMemory)
+      return fitsTransformersLoad({ ...model, totalParams: params }, gpu, opts.gpuCount);
+  }
   const quantBytes = params ? estimateQuantBytes(params) : undefined;
   const sizeBytes =
     model.curatedSizeBytes ??
@@ -310,6 +319,7 @@ export function hfModelFitsDevice(
       : (quantBytes ?? model.estimatedSizeBytes));
   return fitsDevice({
     sizeBytes,
+    unifiedLoadBudgetGb: isGguf ? gpu.unifiedLoadBudgetGb : undefined,
     gpuGb: gpu.memoryTotalGb,
     systemRamGb: gpu.systemRamAvailableGb,
     budgetKnown: gpu.budgetKnown,
@@ -634,9 +644,7 @@ export function chatGgufFit(
     systemRamGb: gpu.systemRamAvailableGb,
     budgetFraction,
     gpuCount: gpu.deviceCount,
-    unifiedLoadBudgetGb: loadFreesResident
-      ? gpu.unifiedLoadCeilingGb
-      : gpu.unifiedLoadBudgetGb,
+    unifiedLoadBudgetGb: gpuForGgufLoad(gpu, loadFreesResident).unifiedLoadBudgetGb,
   });
   return fit === "fits" ? null : fit;
 }

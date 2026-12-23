@@ -1242,6 +1242,7 @@ export const vi = {
   },
   picker: {
     unifiedTightFit: "Sát giới hạn",
+    sharedLoadEstimate: "Mức dùng ước tính {estimate} · Ngân sách Studio {budget}",
     unifiedTightFitHint:
       "Có thể được nạp với ngữ cảnh ngắn hơn hoặc chạy chậm hơn trên máy tính này.",
     residentToRun: "để chạy",

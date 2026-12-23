@@ -1144,6 +1144,7 @@ export const ar = {
   },
   picker: {
     unifiedTightFit: "ملاءمة محدودة",
+    sharedLoadEstimate: "الاستخدام المقدّر {estimate} · ميزانية Studio ‏{budget}",
     unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على هذا الجهاز.",
     residentToRun: "للتشغيل",
     residentToRunHint: "ذاكرة GPU التي يتطلبها فحص التحميل أثناء التشغيل",

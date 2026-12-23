@@ -1146,6 +1146,7 @@ export const ptBR = {
   },
   picker: {
     unifiedTightFit: "Ajuste apertado",
+    sharedLoadEstimate: "Carga estimada {estimate} · Orçamento do Studio {budget}",
     unifiedTightFitHint: "Pode carregar com um contexto menor ou rodar mais devagar neste computador.",
     residentToRun: "para rodar",
     residentToRunHint: "Memória de GPU que a verificação de carregamento exige durante a execução",

@@ -1250,6 +1250,7 @@ export const pl = {
   },
   picker: {
     unifiedTightFit: "Ciasne dopasowanie",
+    sharedLoadEstimate: "Szacowane zużycie {estimate} · Budżet Studio {budget}",
     unifiedTightFitHint:
       "Może wczytać się z krótszym kontekstem lub działać wolniej na tym komputerze.",
     residentToRun: "do uruchomienia",

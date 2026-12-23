@@ -1144,6 +1144,7 @@ export const ja = {
   },
   picker: {
     unifiedTightFit: "ぎりぎり",
+    sharedLoadEstimate: "推定使用量 {estimate} · Studio のメモリ予算 {budget}",
     unifiedTightFitHint: "このコンピューターでは短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
     residentToRun: "実行に必要",
     residentToRunHint: "実行中に読み込みチェックが必要とする GPU メモリ",

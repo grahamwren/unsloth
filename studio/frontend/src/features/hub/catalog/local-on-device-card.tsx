@@ -84,6 +84,7 @@ import { useGgufVariantFetchState } from "./use-gguf-variant-fetch-state";
 import {
   classifyGgufVariantFit,
   ggufVariantLookupTableBytes,
+  ggufVariantLoadGb,
 } from "@/lib/gguf-fit";
 
 interface LocalOnDeviceCardProps {
@@ -115,6 +116,7 @@ interface LocalOnDeviceCardProps {
   gpuCount?: number;
   audioCppCardGb?: number;
   systemRamGb?: number;
+  unifiedLoadBudgetGb?: number | null;
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
@@ -268,6 +270,7 @@ export function LocalOnDeviceCard({
   gpuCount,
   audioCppCardGb,
   systemRamGb,
+  unifiedLoadBudgetGb,
   unsupportedReason,
   onRun,
   onConfigure,
@@ -400,6 +403,7 @@ export function LocalOnDeviceCard({
       gpuCount,
       audioCppCardGb,
       systemRamGb,
+      unifiedLoadBudgetGb,
       budgetFraction,
     });
   const sortedVariants = useMemo(
@@ -411,6 +415,7 @@ export function LocalOnDeviceCard({
             gpuCount,
             audioCppCardGb,
             systemRamGb,
+            unifiedLoadBudgetGb,
             budgetFraction,
           })
         : null,
@@ -421,6 +426,7 @@ export function LocalOnDeviceCard({
       gpuCount,
       audioCppCardGb,
       systemRamGb,
+      unifiedLoadBudgetGb,
       budgetFraction,
     ],
   );
@@ -577,6 +583,8 @@ export function LocalOnDeviceCard({
                         <QuantBadge
                           quant={ggufVariantDisplayLabel(selectedVariant)}
                           fit={fitOf(selectedVariant)}
+                          unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                          estimateGb={ggufVariantLoadGb(selectedVariant)}
                           lookupTableBytes={ggufVariantLookupTableBytes(
                             selectedVariant,
                           )}
@@ -652,6 +660,8 @@ export function LocalOnDeviceCard({
                             <QuantBadge
                               quant={ggufVariantDisplayLabel(variant)}
                               fit={fitOf(variant)}
+                              unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+                              estimateGb={ggufVariantLoadGb(variant)}
                               lookupTableBytes={ggufVariantLookupTableBytes(
                                 variant,
                               )}

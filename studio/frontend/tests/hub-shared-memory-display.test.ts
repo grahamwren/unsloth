@@ -6,15 +6,47 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-const hubPage = readSrc("features/hub/hub-page.tsx");
-const modelsHeader = readSrc("features/hub/catalog/models-header.tsx");
+import { hubGpuMemory } from "../src/features/hub/lib/gpu-memory.ts";
 
-test("Model Hub separates dedicated VRAM from shared GPU memory", () => {
-  assert.match(hubPage, /headerGpu\.dedicatedMemoryTotalGb/);
-  assert.match(hubPage, /headerGpu\.memorySharedGb/);
-  assert.match(hubPage, /gpuSharedLabel=\{gpuSharedLabel\}/);
-  assert.match(modelsHeader, /`\$\{gpuLabel\} VRAM \+ \$\{gpuSharedLabel\}`/);
-  assert.match(modelsHeader, /label=\{gpuSharedLabel \? "shared" : "VRAM"\}/);
+const hubPage = readSrc("features/hub/hub-page.tsx");
+const apu = {
+  available: true,
+  dedicatedMemoryTotalGb: 0,
+  memorySharedGb: 112,
+  unifiedHostLimitGb: 16,
+  unifiedLoadBudgetGb: 12,
+  systemRamAvailableHostGb: 15.25,
+  systemRamAvailableKnown: true,
+};
+
+test("the Hub shows the Studio budget first and explains the overlapping hardware limit", () => {
+  const { value, label, details } = hubGpuMemory(apu);
+  assert.equal(value, "12 GiB");
+  assert.equal(label, "Studio budget");
+  assert.match(details, /112 GiB/);
+  assert.match(details, /16 GiB/);
+  assert.match(details, /15.25 GiB/);
+  assert.doesNotMatch(details, /0 GiB VRAM|\+/);
+});
+
+test("only a measured reservation is labeled, with sub-GiB precision", () => {
+  const measured = hubGpuMemory({
+    ...apu,
+    dedicatedMemoryTotalGb: 0.5,
+    unifiedHostLimitGb: undefined,
+  });
+  assert.match(measured.details, /512 MiB/);
+  assert.equal(hubGpuMemory({ ...apu, unifiedLoadBudgetGb: 0 }).value, "0 GiB");
+  assert.equal(
+    hubGpuMemory({ ...apu, unifiedLoadBudgetGb: null }).value,
+    "112 GiB",
+  );
+  assert.equal(
+    hubGpuMemory({ ...apu, memorySharedGb: 0, dedicatedMemoryTotalGb: 24 })
+      .label,
+    "VRAM",
+  );
+  assert.equal(hubGpuMemory({ ...apu, available: false }).value, "Unavailable");
 });
 
 test("the Hub GPU chip falls back to the GGUF inventory when training sees no GPU", () => {

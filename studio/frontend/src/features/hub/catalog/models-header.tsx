@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import type { hubGpuMemory } from "../lib/gpu-memory";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -42,8 +44,7 @@ export function ModelsHeader({
   cachedCount,
   localCount,
   isDataset,
-  gpuLabel,
-  gpuSharedLabel,
+  gpuMemory,
   ramLabel,
   coreLabel,
   onTitleClick,
@@ -51,8 +52,7 @@ export function ModelsHeader({
   cachedCount: number;
   localCount: number;
   isDataset: boolean;
-  gpuLabel: string;
-  gpuSharedLabel: string | null;
+  gpuMemory: ReturnType<typeof hubGpuMemory>;
   ramLabel: string;
   coreLabel: string;
   onTitleClick: () => void;
@@ -64,9 +64,7 @@ export function ModelsHeader({
   const subtitle = isDataset
     ? "Discover and download datasets locally."
     : "Discover and download models locally.";
-  const gpuMemoryValue = gpuSharedLabel
-    ? `${gpuLabel} VRAM + ${gpuSharedLabel}`
-    : gpuLabel;
+  const gpuPill = <StatPill icon={ChipIcon} label={gpuMemory.label} value={gpuMemory.value} />;
   return (
     <header className="font-heading flex flex-wrap items-center justify-between gap-3">
       <PageHeading
@@ -114,11 +112,19 @@ export function ModelsHeader({
           label="Local"
           value={String(localCount)}
         />
-        <StatPill
-          icon={ChipIcon}
-          label={gpuSharedLabel ? "shared" : "VRAM"}
-          value={gpuMemoryValue}
-        />
+        {gpuMemory.details ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" className="inline-flex cursor-help items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring">
+                {gpuPill}
+                <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3.5 rotate-90" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent aria-label="GPU memory details" sideOffset={6}>
+              {gpuMemory.details}
+            </PopoverContent>
+          </Popover>
+        ) : gpuPill}
         <StatPill icon={RamMemoryIcon} label="RAM" value={ramLabel} />
         <StatPill icon={CpuIcon} label="CPU" value={coreLabel} />
       </div>

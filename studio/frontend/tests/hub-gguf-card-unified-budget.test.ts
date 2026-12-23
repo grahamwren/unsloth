@@ -124,7 +124,8 @@ function loadCard(
       "@/components/ui/spinner": anyExport,
       "@/components/ui/tooltip": anyExport,
       "@/config/env": anyExport,
-      "@/i18n": { useT: () => (key: string) => key },
+      "@/i18n/en/surfaces": {},
+      "@/i18n": { useT: () => (key: string, values?: object) => values ? key + JSON.stringify(values) : key },
       "@/features/chat": anyExport,
       "@/features/model-picker": anyExport,
       "@/lib/chevron-icons": anyExport,
@@ -279,4 +280,20 @@ test("the Hub offers a Strata table for download and hides Run once cached", () 
     );
     assert.equal(hasRun, !companion);
   }
+});
+
+test("an oversized shared GGUF reports the runtime estimate and Studio budget without promising offload", () => {
+  const tree = loadCard(undefined, [{ ...VARIANTS[2], size_bytes: 16e9 }]).GgufDownloadCard({
+    repoId: "example/Muse-Glimmer-1.5-30B-GGUF",
+    gpuGb: 16,
+    unifiedLoadBudgetGb: 12,
+  });
+  const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+  assert.equal(trigger?.props.fit, "oom");
+  const badge = (trigger?.type as (props: unknown) => unknown)(trigger?.props);
+  const text = JSON.stringify(badge);
+  assert.match(text, /18.1 GiB/);
+  assert.match(text, /12 GiB/);
+  assert.match(text, /sharedExceeds/);
+  assert.doesNotMatch(text, /still works/);
 });

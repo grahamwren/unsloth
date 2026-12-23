@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useHubDownloadPlan } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload } from "./use-required-assets-download";
@@ -39,6 +40,8 @@ import {
   type GgufFitClass,
   classifyGgufVariantFit,
   ggufVariantLookupTableBytes,
+  ggufVariantLoadGb,
+  sharedLoadEstimate,
 } from "@/lib/gguf-fit";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -183,7 +186,8 @@ export function QuantBadge({
   fit,
   lookupTableBytes = 0,
   showFit = true,
-  unifiedBudget = false,
+  unifiedLoadBudgetGb,
+  estimateGb,
   variant = "trigger",
   tooltipMode = "eager",
 }: {
@@ -191,12 +195,21 @@ export function QuantBadge({
   fit: GgufFitClass;
   lookupTableBytes?: number;
   showFit?: boolean;
-  unifiedBudget?: boolean;
+  unifiedLoadBudgetGb?: number | null;
+  estimateGb?: number;
   variant?: "trigger" | "menu";
   tooltipMode?: "eager" | "lazy" | "none";
 }) {
   const t = useT();
   const meta = FIT_BADGE[fit];
+  const sharedWarning = unifiedLoadBudgetGb != null &&
+    (fit === "marginal" || fit === "partial" || fit === "oom");
+  const hint = !sharedWarning ? meta.tooltip : fit === "oom"
+    ? t("modelConfigPage.memoryEstimate.advisory.sharedExceeds")
+    : t("picker.unifiedTightFitHint");
+  const comparison = sharedWarning && estimateGb != null
+    ? t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, unifiedLoadBudgetGb))
+    : null;
   const [tooltipArmed, setTooltipArmed] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const armTooltip = useCallback(() => {
@@ -213,6 +226,7 @@ export function QuantBadge({
           CHIP_DEFAULT,
         )}
       >
+        {showFit && sharedWarning && <span className="sr-only">{comparison} {hint}</span>}
         {showFit && (
           <HugeiconsIcon
             icon={InformationCircleIcon}
@@ -225,6 +239,7 @@ export function QuantBadge({
     ) : (
       // Keep the quant label from collapsing; trailing status tags are clipped instead.
       <span className="inline-flex shrink-0 cursor-help items-center gap-1.5 whitespace-nowrap text-ui-12p5 font-medium tracking-tight tabular-nums text-foreground">
+        {showFit && sharedWarning && <span className="sr-only">{comparison} {hint}</span>}
         {showFit && (
           <HugeiconsIcon
             icon={InformationCircleIcon}
@@ -260,9 +275,8 @@ export function QuantBadge({
         {inner}
       </TooltipTrigger>
       <TooltipContent side="top" sideOffset={4}>
-        {fit === "marginal" && unifiedBudget
-          ? t("picker.unifiedTightFitHint")
-          : meta.tooltip}
+        {comparison && <span className="mb-1 block">{comparison}</span>}
+        {hint}
         {lookupTableBytes > 0 && (
           <span className="mt-1 block text-muted-foreground">
             Lookup tables: {formatFootprintBytes(lookupTableBytes)}
@@ -281,6 +295,7 @@ interface GgufVariantMenuItem {
   quant: string;
   label: string;
   fit: GgufFitClass;
+  estimateGb: number;
   lookupTableBytes: number;
   downloaded: boolean;
   partial: boolean;
@@ -396,6 +411,7 @@ function createGgufVariantMenuItems(
     quant: variant.quant,
     label: ggufVariantDisplayLabel(variant),
     fit: classifyGgufVariantFit(variant, resources),
+    estimateGb: ggufVariantLoadGb(variant),
     lookupTableBytes: ggufVariantLookupTableBytes(variant),
     downloaded: Boolean(variant.downloaded),
     partial: Boolean(variant.partial),
@@ -584,7 +600,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked,
   liveActive,
   showFitInfo,
-  unifiedBudget,
+  unifiedLoadBudgetGb,
   onSelect,
   onDelete,
 }: {
@@ -594,7 +610,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   mutationBlocked: boolean;
   liveActive: boolean;
   showFitInfo: boolean;
-  unifiedBudget: boolean;
+  unifiedLoadBudgetGb?: number | null;
   onSelect: (quant: string) => void;
   onDelete: (quant: string) => void;
 }) {
@@ -641,7 +657,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
           fit={item.fit}
           lookupTableBytes={item.lookupTableBytes}
           showFit={showFitInfo}
-          unifiedBudget={unifiedBudget}
+          unifiedLoadBudgetGb={unifiedLoadBudgetGb}
+          estimateGb={item.estimateGb}
           variant="menu"
           tooltipMode="lazy"
         />
@@ -1250,10 +1267,11 @@ export function GgufDownloadCard({
                 {selected ? (
                   <QuantBadge
                     quant={selectedLabel ?? selected.quant}
+                    estimateGb={ggufVariantLoadGb(selected)}
                     fit={selectedFit ?? "oom"}
                     lookupTableBytes={ggufVariantLookupTableBytes(selected)}
                     showFit={showFitInfo}
-                    unifiedBudget={unifiedLoadBudgetGb != null}
+                    unifiedLoadBudgetGb={unifiedLoadBudgetGb}
                   />
                 ) : (
                   <span className="text-ui-12p5 text-muted-foreground">
@@ -1340,7 +1358,7 @@ export function GgufDownloadCard({
                     }
                     liveActive={liveActive}
                     showFitInfo={showFitInfo}
-                    unifiedBudget={unifiedLoadBudgetGb != null}
+                    unifiedLoadBudgetGb={unifiedLoadBudgetGb}
                     onSelect={handleSelectVariant}
                     onDelete={handleDeleteVariant}
                   />

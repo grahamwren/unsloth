@@ -1189,6 +1189,7 @@ export const zhTW = {
   },
   picker: {
     unifiedTightFit: "勉強可容納",
+    sharedLoadEstimate: "預估用量 {estimate} · Studio 記憶體預算 {budget}",
     unifiedTightFitHint:
       "在這台電腦上可能會以較短的上下文載入，或執行速度較慢。",
     residentToRun: "執行所需",

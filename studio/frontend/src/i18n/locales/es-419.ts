@@ -1249,6 +1249,7 @@ export const es419 = {
   },
   picker: {
     unifiedTightFit: "Ajuste justo",
+    sharedLoadEstimate: "Carga estimada {estimate} · Presupuesto de Studio {budget}",
     unifiedTightFitHint:
       "Puede cargarse con un contexto más corto o funcionar más lento en esta computadora.",
     residentToRun: "para ejecutar",

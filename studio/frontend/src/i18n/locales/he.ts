@@ -1180,6 +1180,7 @@ export const he = {
   },
   picker: {
     unifiedTightFit: "התאמה צפופה",
+    sharedLoadEstimate: "שימוש משוער {estimate} · תקציב Studio ‏{budget}",
     unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר במחשב הזה.",
     residentToRun: "להרצה",
     residentToRunHint: "זיכרון GPU שבדיקת הטעינה דורשת בזמן הריצה",

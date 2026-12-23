@@ -117,7 +117,7 @@ import {
   ModelRowMenu,
   type ModelSelectorChangeMeta,
   type PickerFitStatus,
-  VRAM_VERDICT,
+  pickerFitVerdict,
   artifactForRepoId,
   audioPickIsRoutable,
   audioPipelineTagFor,
@@ -199,7 +199,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
-import { classifyVariantFitOnCard } from "@/lib/gguf-fit";
+import { classifyVariantFitOnCard, ggufVariantLoadGb, gpuForGgufLoad, sharedLoadEstimate } from "@/lib/gguf-fit";
 import { extractParamLabel } from "@/lib/model-size";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { RefreshGlyph } from "@/lib/refresh-icon";
@@ -1174,15 +1174,19 @@ function TabButton({
 
 function FitBadge({
   status,
+  estimateGb,
+  sharedBudgetGb,
   revealOnHover = false,
   compact = false,
 }: {
   status: PickerFitStatus | null | undefined;
+  sharedBudgetGb?: number | null;
+  estimateGb?: number;
   revealOnHover?: boolean;
   compact?: boolean;
 }) {
   const t = useT();
-  const verdict = status ? VRAM_VERDICT[status] : null;
+  const verdict = pickerFitVerdict(status, sharedBudgetGb);
   if (!verdict) {
     return null;
   }
@@ -1210,6 +1214,9 @@ function FitBadge({
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
+        {estimateGb != null && sharedBudgetGb != null && (
+          <span className="block">{t("picker.sharedLoadEstimate", sharedLoadEstimate(estimateGb, sharedBudgetGb))}</span>
+        )}
         {t(verdict.hintKey)}
       </TooltipContent>
     </Tooltip>
@@ -2286,6 +2293,7 @@ export function ComposerModelPicker({
     typeof checkpoint === "string" &&
     checkpoint !== "" &&
     !isExternalModelId(checkpoint);
+  const sharedBudgetGb = gpuForGgufLoad(inferenceGpu, loadFreesResident).unifiedLoadBudgetGb;
   const fitOf = useCallback(
     (sizeBytes: number | undefined) =>
       chatGgufFit(sizeBytes, inferenceGpu, {
@@ -2305,8 +2313,8 @@ export function ComposerModelPicker({
     }),
     [fitOf, inferenceGpu],
   );
-  const [listedFits, setListedFits] = useState<
-    ReadonlyMap<string, ReturnType<typeof fitOf>>
+  const [listedVariants, setListedVariants] = useState<
+    ReadonlyMap<string, GgufVariantDetail[]>
   >(new Map());
   const hubFit = useMemo(() => {
     const map = new Map<string, ReturnType<typeof fitOf>>();
@@ -2316,8 +2324,13 @@ export function ComposerModelPicker({
       }
       const id = r.id.toLowerCase();
       // Once its quants are listed, a repo with one that runs comfortably is not flagged.
-      if (listedFits.has(id)) {
-        map.set(id, listedFits.get(id) ?? null);
+      const listed = listedVariants.get(id);
+      if (listed?.length) {
+        // Cache the measurements, never the verdict. Free memory changes while the picker is open.
+        const fits = listed.map((v) => classifyVariantFitOnCard(quantBudget.fitOf, v, 0));
+        const best = (["fits", "ram", "streamed", "marginal", "partial", "oom"] as const)
+          .find((fit) => fits.includes(fit));
+        map.set(id, best === "fits" || best === "ram" ? null : best ?? null);
         continue;
       }
       // Judged by its smallest quant: a repo is flagged only when nothing in it could run. The
@@ -2334,24 +2347,7 @@ export function ComposerModelPicker({
       );
     }
     return map;
-  }, [hubResults, fitOf, listedFits]);
-  const noteListedFit = useCallback(
-    (repoId: string, list: GgufVariantDetail[]) => {
-      const id = repoId.toLowerCase();
-      // As its quant rows read: one with no warning (it fits, or runs from RAM) clears the repo.
-      const runs = list.some((v) => {
-        const fit = classifyVariantFitOnCard(quantBudget.fitOf, v, 0);
-        return fit === "fits" || fit === "ram";
-      });
-      setListedFits((now) =>
-        new Map(now).set(
-          id,
-          runs ? null : (now.get(id) ?? hubFit.get(id) ?? null),
-        ),
-      );
-    },
-    [quantBudget, hubFit],
-  );
+  }, [hubResults, fitOf, listedVariants, quantBudget]);
   // Non-GGUF rows have no quant to size: the header picker's checkpoint rule judges them.
   const hubCheckpointFits = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -3422,6 +3418,7 @@ export function ComposerModelPicker({
           return !hubCheckpointFit.has(row.id.toLowerCase());
         }
         const fit = hubFit.get(row.id.toLowerCase());
+        if (sharedBudgetGb != null && fit === "marginal") return false;
         return !isOverBudget(fit) || (fit === "ram" && noGpu);
       });
     }
@@ -3463,6 +3460,7 @@ export function ComposerModelPicker({
     hubFit,
     hubCheckpointFits,
     hubCheckpointFit,
+    sharedBudgetGb,
     noGpu,
     chosenId,
   ]);
@@ -3827,7 +3825,7 @@ export function ComposerModelPicker({
         return;
       }
       if (!mlx && list.length > 0) {
-        noteListedFit(row.id, list);
+        setListedVariants((now) => new Map(now).set(row.id.toLowerCase(), list));
       }
       // A folder listing leaves an MLX repo's root weights unchecked.
       if (recordOfferUpdates) {
@@ -5266,6 +5264,7 @@ export function ComposerModelPicker({
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
                   <FitBadge
+                    sharedBudgetGb={sharedBudgetGb}
                     status={fit}
                     revealOnHover={!isChosen}
                     compact={true}
@@ -5848,7 +5847,11 @@ export function ComposerModelPicker({
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
-            <FitBadge status={fit} />
+            <FitBadge
+              status={fit}
+              sharedBudgetGb={sharedBudgetGb}
+              estimateGb={sharedBudgetGb != null ? ggufVariantLoadGb(variant) : undefined}
+            />
             <span className="font-mono text-ui-10 tabular-nums text-muted-foreground">
               {formatBytes(quantBytes(variant))}
             </span>

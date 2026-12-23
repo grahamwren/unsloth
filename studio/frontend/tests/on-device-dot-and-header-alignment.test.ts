@@ -311,7 +311,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "both Hub fit gates",
   );
   assert.ok(
-    HUB_PAGE.includes("mediaRow || !result.isGguf ? gpu : inferenceGpu,"),
+    HUB_PAGE.includes("mediaRow || !result.isGguf ? gpu : ggufGpu,"),
   );
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(
@@ -422,7 +422,7 @@ test("each fit verdict is an info mark that explains itself", () => {
     enText("composerModelPicker.fit.wontFitHint"),
     "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
-  assert.ok(PICKERS_AND_VERDICTS.includes("aria-label={verdict.label}"));
+  assert.ok(PICKERS_AND_VERDICTS.includes("aria-label={t(verdict.labelKey)}"));
   assert.ok(
     PICKERS_AND_VERDICTS.includes(
       "`Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`",

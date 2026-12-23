@@ -1243,6 +1243,7 @@ export const cs = {
   },
   picker: {
     unifiedTightFit: "Těsně se vejde",
+    sharedLoadEstimate: "Odhad využití {estimate} · Rozpočet Studia {budget}",
     unifiedTightFitHint:
       "Na tomto počítači se model může načíst s kratším kontextem nebo běžet pomaleji.",
     residentToRun: "ke spuštění",

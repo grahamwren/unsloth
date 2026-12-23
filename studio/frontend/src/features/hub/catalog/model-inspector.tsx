@@ -86,6 +86,7 @@ import type { SelectedModelView } from "../types";
 import { DatasetDownloadSection } from "./dataset-download-section";
 import { DownloadSection } from "./download-section";
 import { LocalDatasetCard } from "./local-dataset-card";
+import type { ModelVramInfo } from "../hooks/use-hub-model-vram";
 import { LocalOnDeviceCard } from "./local-on-device-card";
 import { modelDownloadState } from "./model-download-state";
 import { ModelReadme } from "./model-readme";
@@ -315,7 +316,7 @@ const TASK_ICONS: Record<string, IconSvgElement> = {
   "sentence-similarity": Database02Icon,
 };
 
-type VramInfo = { est: number; status: "fits" | "tight" | "exceeds" } | null;
+type VramInfo = ModelVramInfo | null;
 
 function ModelStatusChips({
   isDataset,
@@ -356,7 +357,7 @@ function ModelStatusChips({
     : "success";
   const vramLabel = vramInfo
     ? vramInfo.status === "exceeds"
-      ? `Over VRAM budget · ~${vramInfo.est} GB`
+      ? `Over ${vramInfo.sharedBudgetGb != null ? "Studio" : "VRAM"} budget · ~${vramInfo.est} GB`
       : vramInfo.status === "tight"
         ? `Tight fit · ~${vramInfo.est} GB`
         : `Likely fits · ~${vramInfo.est} GB`
@@ -472,6 +473,7 @@ function ModelStatusChips({
             className="tooltip-compact max-w-xs"
           >
             Estimated 4-bit memory load is around {vramInfo.est} GB.
+            {vramInfo.sharedBudgetGb != null && ` Studio budget is ${vramInfo.sharedBudgetGb} GiB.`}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               {vramDetail}
             </span>
@@ -486,10 +488,7 @@ export type ModelInspectorRuntime = {
   isActive: boolean;
   activeGgufVariant: string | null;
   isLoadingThisModel: boolean;
-  vramInfo: {
-    est: number;
-    status: "fits" | "tight" | "exceeds";
-  } | null;
+  vramInfo: VramInfo;
   gpuGb?: number;
   gpuCount?: number;
   audioCppCardGb?: number;
@@ -859,6 +858,7 @@ export const ModelInspector = memo(function ModelInspector({
               gpuCount={gpuCount}
               audioCppCardGb={audioCppCardGb}
               systemRamGb={systemRamGb}
+              unifiedLoadBudgetGb={runsOnMediaRuntime ? null : unifiedLoadBudgetGb}
               preferredFile={preferredGgufFile}
               preferredFileIntent={preferredGgufFileIntent}
               unsupportedReason={

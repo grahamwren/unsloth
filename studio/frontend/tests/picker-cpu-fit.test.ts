@@ -46,3 +46,20 @@ test("with no GPU a GGUF that fits in RAM keeps its warning but is not dimmed", 
     /const dimmed = exceeds && !\(vramStatus === "ram" && !\(gpuGb && gpuGb > 0\)\);/,
   );
 });
+
+test("a shared checkpoint is judged against the live budget including zero", () => {
+  const apu = { ...CPU, available: true, backend: "rocm", memoryTotalGb: 112, unifiedLoadBudgetGb: 12 };
+  assert.equal(checkpointFit(13, apu, true), "exceeds");
+  assert.equal(checkpointFit(11, apu, true), "tight");
+  assert.equal(checkpointFit(1, { ...apu, unifiedLoadBudgetGb: 0 }, true), "exceeds");
+});
+
+test("shared picker warnings never promise that offloading will work", async () => {
+  const { pickerFitVerdict } = await import("../src/features/model-picker/components/model-selector/fit-verdict.ts");
+  for (const status of ["marginal", "partial", "oom"] as const) {
+    const verdict = pickerFitVerdict(status, 0);
+    assert.ok(verdict);
+    assert.doesNotMatch(verdict.hintKey, /offloadsHint|overBudgetHint/);
+  }
+  assert.equal(pickerFitVerdict("oom", null)?.hintKey, "composerModelPicker.fit.offloadsHint");
+});
