@@ -1801,3 +1801,23 @@ def test_a_slow_kind_lookup_answers_within_wait_s_and_asks_for_the_kind(monkeypa
         assert time.monotonic() - started < 5
     assert result["isError"] is True and "pass kind" in result["content"][0]["text"], result
     assert bodies(studio, "/api/inference/load") == []
+
+
+def test_cached_image_bytes_do_not_report_a_ready_model(monkeypatch, fast_polls):
+    studio = _media_studio(
+        "image",
+        progress = [
+            {"phase": "downloading", "bytes_downloaded": 1, "bytes_total": 2},
+            {"phase": "finalizing", "load_stage": "quantization", "bytes_downloaded": 2,
+             "bytes_total": 2, "fraction": 1},
+            READY,
+        ],
+        statuses = [{"loaded": True, "repo_id": "new/model"}],
+    )
+    progress, result = call_with_progress(
+        monkeypatch, studio, "load_model", {"model": "new/model", "kind": "image"}
+    )
+    assert result["structuredContent"]["loaded"] is True
+    assert progress[0]["progress"] == 0.5
+    assert progress[-1]["message"] == "quantization"
+    assert not progress[-1].get("total")

@@ -40,7 +40,7 @@ POLL_AFTER_S = 10
 # Forwarded reads have no HTTP timeout; a status or progress read taking longer counts as failed.
 READ_S = 15.0
 
-Progress = Optional[tuple[float, str]]
+Progress = Optional[tuple[Optional[float], str]]
 
 
 async def with_progress(
@@ -63,7 +63,7 @@ async def with_progress(
             if progress is not None and job is not None:
                 job.note(*progress)
             if progress is not None and ctx is not None:
-                await ctx.report_progress(progress[0], 1.0, progress[1])
+                await ctx.report_progress(progress[0] or 0.0, 1.0 if progress[0] is not None else None, progress[1])
     finally:
         if not task.done():
             task.cancel()
@@ -80,7 +80,7 @@ class LoadJob(job_store.Job):
     options: Any = None
     fraction: Optional[float] = None
     # Each distinct (fraction, phase) the load went through, for every caller following it.
-    marks: list[tuple[float, str]] = field(default_factory = list, repr = False)
+    marks: list[tuple[Optional[float], str]] = field(default_factory = list, repr = False)
     # STT download (unload_model can stop it); posted: request out, cancelling won't stop it.
     download: Optional[dict] = None
     posted: bool = False
@@ -92,10 +92,10 @@ class LoadJob(job_store.Job):
     scoped: Optional[str] = None
 
     def note(self, fraction: Optional[float], phase: str) -> None:
-        # A step without a fraction keeps the last one, so progress never drops back.
+        # Image transfer progress ends when construction starts, even for fully cached files.
         self.phase = phase
-        self.fraction = self.fraction if fraction is None else fraction
-        if fraction is not None and (not self.marks or self.marks[-1] != (fraction, phase)):
+        self.fraction = self.fraction if fraction is None and self.slot != "image" else fraction
+        if (fraction is not None or self.slot == "image") and (not self.marks or self.marks[-1] != (fraction, phase)):
             self.marks.append((fraction, phase))
 
     async def report_progress(
@@ -201,7 +201,7 @@ async def wait_load(ctx: Optional[Context], job: LoadJob, deadline: float) -> Lo
     while True:
         if ctx is not None:
             for fraction, phase in job.marks[seen:]:
-                await ctx.report_progress(min(fraction, 1.0), 1.0, phase)
+                await ctx.report_progress(min(fraction or 0.0, 1.0), 1.0 if fraction is not None else None, phase)
         seen = len(job.marks)
         left = deadline - time.monotonic()
         if job.finished or job.task is None or left <= 0:
@@ -770,7 +770,7 @@ async def load_media(
         )
         job.post.add_done_callback(lambda post: post.cancelled() or post.exception())
         answer = await with_progress(
-            None, asyncio.shield(job.post), _media_poll(caller, routes), job
+            None, asyncio.shield(job.post), _media_poll(caller, routes, kind), job
         )
         status = await _media_ready(caller, kind, model, routes, job, body)
         _media_token_ready(caller, kind, job.load_token)
@@ -791,14 +791,23 @@ async def load_media(
     )
 
 
-def _media_poll(caller: Caller, routes: dict[str, str]) -> Callable[[], Awaitable[Progress]]:
+def _media_progress(kind: str, progress: dict, phase: str) -> tuple[Optional[float], str]:
+    fraction = _media_fraction(progress)
+    if kind == "image" and (phase != "downloading" or fraction is None or fraction >= 1):
+        stage = opt_text(progress.get("load_stage"))
+        return None, phase if phase == "cancelling" else stage or phase
+    return fraction, "Downloading" if phase == "downloading" else phase
+
+
+def _media_poll(caller: Caller, routes: dict[str, str], kind: str) -> Callable[[], Awaitable[Progress]]:
     # While the load POST waits (the arbiter freeing the GPU, a chat context being saved), its phase still shows.
     async def poll() -> Progress:
         progress = as_dict(await route_json("GET", routes["progress"], caller = caller))
         phase = opt_text(progress.get("phase"))
         if phase in (None, "ready", "error"):
             return None
-        return _media_fraction(progress) or 0.0, "Downloading" if phase == "downloading" else phase
+        fraction, label = _media_progress(kind, progress, phase)
+        return (fraction if kind == "image" else fraction or 0.0), label
 
     return poll
 
@@ -831,9 +840,7 @@ async def _media_ready(
                 )
         else:
             idle = 0
-            job.note(
-                _media_fraction(progress), "Downloading" if phase == "downloading" else str(phase)
-            )
+            job.note(*_media_progress(kind, progress, str(phase)))
         await asyncio.sleep(POLL_INTERVAL_S)
     status = await route_json("GET", routes["status"], caller = caller)
     if not _resident_matches(status, model, body):
