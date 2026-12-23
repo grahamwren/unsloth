@@ -52,6 +52,8 @@ async def test_retry_failure_cancellation_and_account_visibility():
         assert api.get(HISTORY + "?limit=1").json()["jobs"] == rows[:1]
         assert user.get(HISTORY + "?failed_only=true").json()["jobs"] == []
         assert user.get(HISTORY + "?limit=0").status_code == 422
+        assert user.get(HISTORY + "?failed_only=true&limit=250").status_code == 200
+        assert user.get(HISTORY + "?limit=251").status_code == 422
         failures = owner.get(HISTORY).json()["jobs"]
         assert len(failures) == 1 and "memory" in failures[0]["reason"]
         assert "secret" not in repr(failures)

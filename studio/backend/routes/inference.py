@@ -21120,7 +21120,7 @@ async def gpu_queue(current_subject: str = Depends(get_current_subject)):
 async def inference_schedule_history(
     response: Response,
     failed_only: bool = False,
-    limit: int = Query(50, ge = 1, le = 100),
+    limit: int = Query(50, ge = 1, le = 250),
     current_subject: str = Depends(get_current_subject),
 ):
     """Terminal jobs are private to the authenticated account, including for owners."""

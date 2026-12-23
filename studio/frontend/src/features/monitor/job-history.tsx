@@ -53,7 +53,7 @@ export function JobHistory({
         ]);
         const results = await Promise.allSettled([
           history<PastJob>(
-            `/api/inference/schedule/history?failed_only=${failed}&limit=50`,
+            `/api/inference/schedule/history?failed_only=${failed}&limit=${failed ? 250 : 50}`,
             "jobs",
             signal,
           ),
