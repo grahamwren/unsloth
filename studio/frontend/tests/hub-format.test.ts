@@ -60,7 +60,9 @@ test("disk free space and download progress use decimal units", async () => {
     readSrcAsync("features/chat/api/chat-adapter.ts"),
   ]);
   assert.match(folders, /`\$\{formatBytes\(bytes\)\} free`/);
-  assert.match(resources, /free: formatBytes\(hfCache\.freeBytes\)/);
+  assert.match(resources, /value: formatCacheSize\(parts\.free\)/);
+  const storage = await readSrcAsync("features/settings/components/cache-storage-rows.tsx");
+  assert.match(storage, /function formatCacheSize\b[^}]*safe \/ 1e9/);
   assert.match(
     training,
     /import \{[^}]*\bformatBytes\b[^}]*\} from "@\/features\/hub"/,
