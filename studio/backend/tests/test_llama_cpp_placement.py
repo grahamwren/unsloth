@@ -3203,6 +3203,56 @@ def _apu_backend(tmp_path, *, gguf_gb, avail_mib, monkeypatch):
     return backend, gguf
 
 
+@pytest.mark.parametrize(
+    "free_mib, extra, pinned_gb, managed, warned",
+    [
+        (51_783, [], 1, False, False),
+        (51_783, ["-ngl", "49"], 1, False, False),
+        (51_783, ["-ngl", "0"], 1, False, True),
+        (51_783, ["-ngl", "12"], 1, False, True),
+        (51_783, [], 25, False, True),
+        (51_783, [], 1, True, True),
+        (20 * 1024, [], 1, False, True),
+        (512, [], 1, False, True),
+        (None, [], 1, False, True),
+    ],
+    ids = ["auto", "all", "cpu", "partial", "pinned", "managed", "busy", "gtt", "unknown"],
+)
+def test_linux_apu_notice_uses_free_vram_without_changing_paging(
+    tmp_path, monkeypatch, free_mib, extra, pinned_gb, managed, warned
+):
+    """A A 42 GiB GGUF fits in the free part of a 96 GiB 8060S reservation. Linux sees ~31 GiB."""
+    backend, gguf = _apu_backend(
+        tmp_path, gguf_gb = 42, avail_mib = 18_319_112 // 1024, monkeypatch = monkeypatch
+    )
+    _restore_host_guard(backend)
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    monkeypatch.setattr(llama_cpp_module, "_is_wsl", lambda: False)
+    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 32_626_808 // 1024))
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0}))
+    if managed:
+        monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
+    monkeypatch.setattr(
+        LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda: free_mib)
+    )
+    backend._get_gpu_memory = lambda *a, **kw: [(0, 51_783 - 1024, 0)]
+    backend._get_gpu_free_memory = lambda *a, **kw: [(0, 51_783 - 1024)]
+    backend._read_gguf_metadata = lambda _path: setattr(backend, "_n_layers", 48)
+    backend._gguf_tensor_scan = lambda _path: (
+        "llama", {"token_embd.weight": pinned_gb * 1024**3, "output.weight": 1024**3}, 0
+    )
+    cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", *extra])["cmd"]
+
+    assert not _unmapped_tokens(cmd), cmd
+    if warned:
+        assert "unified-memory APU" in (backend.last_load_warning or "")
+        assert "system RAM" in backend.last_load_warning
+        assert "the weights load into system RAM" not in backend.last_load_warning
+    else:
+        assert backend.last_load_warning is None
+        assert backend.prelaunch_load_notice is None
+
+
 def _windows_apu_backend(
     tmp_path,
     monkeypatch,

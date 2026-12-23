@@ -485,6 +485,20 @@ class TestTheLinuxCarveOutReader:
         self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 2 * self._GIB)
         assert self._read(monkeypatch, tmp_path) == 94 * 1024
 
+    @pytest.mark.parametrize(
+        "vram, used, gtt, expected",
+        [
+            (96 * 1024**3, 48_780_070_912, 16_704_925_696, 51_783),
+            (512 * 1024**2, 0, 100 * 1024**3, 0),
+        ],
+    )
+    def test_host_backed_gtt_is_never_extra_vram(self, tmp_path, monkeypatch, vram, used, gtt, expected):
+        self._card(tmp_path, "card1", "0x1002", vram, used)
+        device = tmp_path / "card1" / "device"
+        (device / "mem_info_gtt_total").write_text(str(gtt))
+        (device / "mem_info_gtt_used").write_text("36364288")
+        assert self._read(monkeypatch, tmp_path) == expected
+
     def test_other_vendors_and_connectors_are_ignored(self, monkeypatch, tmp_path):
         self._card(tmp_path, "card0", "0x8086")
         self._card(tmp_path, "card1", "0x1002", 512 * 1024**2, 0)

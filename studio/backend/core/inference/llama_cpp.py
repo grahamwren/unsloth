@@ -23904,6 +23904,41 @@ class LlamaCppBackend:
         except Exception:
             return False
 
+    def _linux_apu_advisory_credit(
+        self, model_size, model_path, rows, cmd, env, *, cpu_child = False
+    ) -> int:
+        """Weight bytes a native Linux APU can place outside MemAvailable. For notices only:
+        Auto may still spill layers, so keep the original host-only paging and lock guards."""
+        if (
+            not sys.platform.startswith("linux")
+            or cpu_child
+            or len(rows) != 1
+            or "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in env
+            or not self._amd_apu_wants_unified_memory([rows[0][0]])
+            or self._child_runs_on_cpu(cmd[0], cmd, env)
+        ):
+            return 0
+        free = self._linux_apu_carve_out_free_mib()
+        if not free:
+            return 0
+        # The HIP row may include GTT. Bound the credit by both readings, never add them.
+        device_free = rows[0][1]
+        if not self._launch_forces_full_offload(cmd, env):
+            if not self._fit_may_place_every_layer(cmd, env):
+                return 0
+            margin = fit_target_margin_in(cmd, env)
+            device_free = min(
+                _vram_usable_mib(device_free, 0, _active_vram_fraction()),
+                device_free - (margin if margin is not None else _LLAMA_FIT_TARGET_DEFAULT_MIB),
+            )
+        scan = self._gguf_tensor_scan(model_path)
+        if scan is None:
+            return 0
+        # The whole-file size includes lazy tables. Exclude them here too so the resident
+        # estimate cannot discount the same bytes once for streaming and again for VRAM.
+        on_device = model_size - _host_pinned_input_bytes(scan, cmd, env)
+        return max(0, min(on_device, int(min(free, device_free) * 1024**2)))
+
     def _windows_rocm_apu_carve_out_credit(
         self,
         model_size: int,
@@ -27488,6 +27523,16 @@ class LlamaCppBackend:
                     total = int(fh.read().strip())
                 with open(os.path.join(device, "mem_info_vram_used"), encoding = "utf-8") as fh:
                     used = int(fh.read().strip())
+                if total <= 0 or used < 0:
+                    return None
+                # On RDNA 3.5 amdgpu backs allocations with system RAM when GTT
+                # is larger. Its mapping limit is never extra memory beside RAM.
+                try:
+                    with open(os.path.join(device, "mem_info_gtt_total"), encoding = "utf-8") as fh:
+                        if int(fh.read().strip()) > total:
+                            total = 0
+                except FileNotFoundError:
+                    pass
                 cards.append(max(0, total - used))
         except (OSError, ValueError):
             return None
@@ -27876,9 +27921,9 @@ class LlamaCppBackend:
             " (raise the WSL memory limit in .wslconfig)" if part == "APU" and _is_wsl() else ""
         )
         return (
-            f"This model needs about {need_mib / 1024:.0f} GB but only about "
-            f"{avail_mib / 1024:.0f} GB of memory is available. On a unified-memory "
-            f"{part} the weights load into system RAM, so the OS may stop the load. "
+            f"Loading this model on your unified-memory {part} may need about "
+            f"{need_mib / 1024:.0f} GB of system RAM. About {avail_mib / 1024:.0f} GB "
+            "is available. The OS may stop the load if it runs out of memory. "
             "Loading anyway. If it does not complete, use a smaller or more "
             f"quantized GGUF, or free memory{free_hint}."
         )
@@ -51204,7 +51249,9 @@ class LlamaCppBackend:
                 # ...and which part they describe, for the same reason.
                 _apu_ram_part = "APU"
 
-                # Unified-memory APUs load weights into system RAM (WSL: VM cap), so refuse oversize loads the OS would kill mid-flight; base model only. CUDA/ROCm ids only
+                _linux_apu_notice = False
+                # Price host residency for the paging guard before refining the user notice
+                # against the Linux child's actual placement. CUDA/ROCm ids only.
                 if (
                     model_size is not None
                     and not is_vulkan_backend
@@ -51320,7 +51367,12 @@ class LlamaCppBackend:
                         )
                         _ram_msg = None
                     _apu_ram_msg = _ram_msg
-                    self._record_load_warning(_ram_msg)
+                    # Linux needs the final placement and managed-allocation environment.
+                    _linux_apu_notice = (
+                        bool(_ram_msg) and _apu_ram_part == "APU" and sys.platform.startswith("linux")
+                    )
+                    if not _linux_apu_notice:
+                        self._record_load_warning(_ram_msg)
 
                 # Probe LLAMA_ARG_MMPROJ too, since launch_mmproj_path misses it, but never a projector the unpinnable guard dropped
                 self._mmproj_has_audio = False
@@ -54442,6 +54494,25 @@ class LlamaCppBackend:
                     {int(row[0]): int(row[1]) for row in _detected_gpus},
                 )
                 _reachable_gpus = self._rows_the_child_can_reach(_detected_gpus, _launch_pinned_ids)
+
+                def _record_linux_apu_notice(rows, cpu_child = False):
+                    nonlocal _apu_ram_msg, _apu_resident_model_size
+                    try:
+                        credit = self._linux_apu_advisory_credit(
+                            model_size, model_path, rows, cmd, env, cpu_child = cpu_child
+                        )
+                    except Exception:
+                        logger.debug("Linux APU carve-out credit unavailable.", exc_info = True)
+                        credit = 0
+                    if credit:
+                        _apu_resident_model_size = max(1, _apu_resident_model_size - credit)
+                        _apu_ram_msg = self._apu_ram_shortfall_message(
+                            _apu_resident_model_size + _mmproj_pinned_bytes, _apu_avail_mib
+                        )
+                    self._record_load_warning(_apu_ram_msg)
+
+                if _linux_apu_notice:
+                    _record_linux_apu_notice(_reachable_gpus, _child_has_no_gpu)
                 # reads the argv the child gets, not the mid-fit state that produced it
                 _offload_msg = self._launch_host_shortfall_message(
                     cmd,
@@ -57099,7 +57170,10 @@ class LlamaCppBackend:
                             )
                             if not self._host_offload_warning_opted_out():
                                 _apu_ram_msg = _retry_apu_msg
-                                self._record_load_warning(_retry_apu_msg)
+                                if _retry_apu_msg and sys.platform.startswith("linux"):
+                                    _record_linux_apu_notice(_retry_rows)
+                                else:
+                                    self._record_load_warning(_apu_ram_msg)
                         _retry_host_msg = self._launch_host_shortfall_message(
                             cmd, _retry_rows, env, avail_mib = _retry_host_avail_mib
                         )
