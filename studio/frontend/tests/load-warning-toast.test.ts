@@ -127,3 +127,53 @@ test("a model loaded elsewhere reaches the toast on the model change", () => {
     FROM_STATUS_ON_MODEL_CHANGE,
   );
 });
+
+const apuEstimate =
+  "Loading this model on your unified-memory APU may need about 76 GB of system RAM. About 15 GB is available. The OS may stop the load if it runs out of memory. Loading anyway. If it does not complete, use a smaller or more quantized GGUF, or free memory.";
+const lockOverride =
+  "Keep model in memory is on, but locking a model this large into RAM would make the OS stop the load, so Unsloth loaded it memory-mapped without the lock.";
+const placement =
+  "Loaded 36.6 GiB of model weights. 38.1 GiB of lookup tables are read on demand. Cached rows, KV cache and compute buffers use additional memory.";
+const pressure =
+  "Host RAM looked tight before loading. Longer requests may increase memory pressure.";
+const paged =
+  "On your unified-memory APU, 38.1 GiB of lookup tables are read on demand. Cached rows, KV cache and compute buffers also use memory.";
+
+test("routine APU and paging details stay quiet on progress, success and reconnect", () => {
+  for (const message of [
+    apuEstimate,
+    apuEstimate + " Unsloth turned on memory mapping, which llama.cpp leaves off by default on this integrated GPU. " + lockOverride,
+    [apuEstimate, lockOverride].join(" "),
+    [apuEstimate, paged, lockOverride].join(" "),
+    [placement, pressure, lockOverride].join(" "),
+    ["Loaded 36.6 GiB of model weights.", pressure, paged, lockOverride].join(
+      " ",
+    ),
+    paged,
+  ]) {
+    calls.length = 0;
+    showLoadWarning(message, "Loading with a warning");
+    showLoadWarning(message);
+    assert.deepEqual(
+      calls,
+      Array(2).fill({ kind: "dismiss", id: LOAD_WARNING_TOAST_ID }),
+    );
+  }
+});
+
+test("retain independent warnings even alongside a routine APU notice", () => {
+  for (const message of [apuEstimate + " " + lockOverride, placement, paged]) {
+    calls.length = 0;
+    showLoadWarning(message + " " + NOTICE);
+    assert.equal(calls[0].options?.description, NOTICE);
+  }
+  for (const message of [
+    lockOverride,
+    apuEstimate.replace("APU", "SoC"),
+    "Loaded 1 GiB of model weights. GPU unavailable.",
+  ]) {
+    calls.length = 0;
+    showLoadWarning(message);
+    assert.equal(calls[0].options?.description, message);
+  }
+});
