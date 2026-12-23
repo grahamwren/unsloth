@@ -258,14 +258,25 @@ def init_job_owner(
         _services.add(service)
 
 
-def note_training_worker(service, kind, proc, *, replacing = None):
+def note_training_worker(service, kind, proc, *, config = None, replacing = None):
+    # prepare_gpu_selection already resolved the parent's physical ids. Never
+    # remap through child ordinals. The schedule filters against physical inventory.
+    config = config or {}
+    resolved_gpu_ids = config.get("resolved_gpu_ids")
+    resources = ()
+    if isinstance(resolved_gpu_ids, (list, tuple)) and all(
+        type(index) is int and index >= 0 for index in resolved_gpu_ids
+    ):
+        # The decision worker narrows the resolved mask to its first device.
+        ids = resolved_gpu_ids[:1] if config.get("is_decision") else resolved_gpu_ids
+        resources = tuple(f"gpu:{index}" for index in ids)
     previous = getattr(service, "_schedule_worker", None)
     if previous is not None and previous[-1] is replacing:
         # Retrying a stalled download is still the same account's job.
-        service._schedule_worker = (*previous[:-1], proc)
-        return
-    # Capture ownership at spawn. Later requests can change the service's result owner.
-    service._schedule_worker = (current_account().account_id, kind, time.monotonic(), proc)
+        owner, kind, start, _, _ = previous
+    else:
+        owner, start = current_account().account_id, time.monotonic()
+    service._schedule_worker = (owner, kind, start, resources, proc)
 
 
 def training_schedule(account):
@@ -278,12 +289,12 @@ def training_schedule(account):
         worker = getattr(service, "_schedule_worker", None)
         if worker is None:
             continue
-        owner, kind, start, proc = worker
+        owner, kind, start, resources, proc = worker
         if account is not None and account != owner:
             continue
         try:
             if proc is service._proc and proc.is_alive():
-                jobs.append(job(kind, start, kind, time.monotonic(), start, start))
+                jobs.append(job(kind, start, kind, time.monotonic(), start, start, resources))
         except (ValueError, OSError, AssertionError):
             # The worker may have closed between the identity and liveness checks.
             continue

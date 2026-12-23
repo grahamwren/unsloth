@@ -2239,7 +2239,7 @@ class TrainingBackend:
                 self._event_queue = event_queue
                 self._stop_queue = stop_queue
                 self._proc = proc
-                note_training_worker(self, "training", proc)
+                note_training_worker(self, "training", proc, config = config)
                 self._pump_thread = new_pump
                 # Start under the lock so a concurrent _ensure_pump_alive can't spawn yet another pump.
                 new_pump.start()
@@ -2918,7 +2918,9 @@ class TrainingBackend:
                         if member["stop_requested"] and not member["terminal"]:
                             stop_queue.put({"type": "stop_member", "run_id": run_id, "save": True})
                     self._proc = new_proc
-                    note_training_worker(self, "training", new_proc, replacing = old_proc)
+                    note_training_worker(
+                        self, "training", new_proc, config = config, replacing = old_proc
+                    )
                     self._spawn_in_progress = False
                     self._pump_thread = new_pump
                     # Start under the lock so _ensure_pump_alive can't see the new pump as dead and duplicate it.

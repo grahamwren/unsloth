@@ -565,6 +565,8 @@ class Rider:
     recorded: bool = False
     # Its own resolved first frame (PIL, on the batch's canvas) when the batch is image-to-video.
     first_frame: Any = None
+    created_at: Optional[float] = None
+    started_at: Optional[float] = None
 
 
 @dataclass

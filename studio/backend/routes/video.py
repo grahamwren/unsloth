@@ -1065,6 +1065,7 @@ async def _start_page_video(
     queued_account: Optional[AccountContext] = None,
     pinned_model: Optional[tuple] = None,
     batch: Optional[str] = None,
+    created_at: Optional[int] = None,
 ) -> None:
     """The Video page's start: switch if asked, authorize, reserve the engine. Raises the HTTP
     refusal; a busy engine is VIDEO_GENERATION_BUSY_MSG, which the queue waits out.
@@ -1137,6 +1138,7 @@ async def _start_page_video(
         draft_decode = request.draft_decode,
         video_id = video_id,
         record_outcome = False,
+        **({"created_at": created_at} if created_at is not None else {}),
         **_batch_kwargs(batch),
     )
     # Authorize the reservation-pinned token: a gap load must not render weights of another account.
@@ -2875,6 +2877,7 @@ async def _start_openai_video(
                 seed = seed,
                 # Headless (API, chat tool, MCP): nothing shows the preview, so skip the per-step previewer.
                 live_preview = False,
+                **({"created_at": created_at} if created_at is not None else {}),
                 **_batch_kwargs(batch),
             )
             controls = dict(
@@ -3117,11 +3120,11 @@ def video_schedule(account):
         )
         for entry in queued if account is None or entry.account.account_id == account
     }
-    for owner, key, start, encoding in clips:
+    for owner, key, submitted, start, encoding in clips:
         if account is None or owner == account:
             # A clip can still be leaving the queue as the engine reports it running.
             rows[owner, key] = job(
-                "video", key or start, "video", now, start, start, ["cpu"] if encoding else []
+                "video", key or start, "video", now, submitted, start, ["cpu"] if encoding else []
             )
     return list(rows.values())
 
@@ -3846,6 +3849,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                     entry.id,
                     queued_account = entry.account,
                     pinned_model = entry.pinned_model,
+                    created_at = entry.created_at,
                     **({"batch": batch} if batch else {}),
                 )
             else:

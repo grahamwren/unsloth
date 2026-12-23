@@ -8456,6 +8456,7 @@ class _EncodeTail:
     # False once its last cancel check passed: a later Stop can no longer discard it, so it is not answered true.
     stoppable: bool = True
     started_at: Optional[float] = None
+    created_at: Optional[float] = None
 
 
 def _log_failed_generation(request_shape: Optional[dict[str, Any]], exc: BaseException) -> None:
@@ -18162,6 +18163,7 @@ class VideoBackend:
         record_outcome: bool = True,
         batch_open: bool = False,
         join: bool = False,
+        created_at: Optional[float] = None,
     ) -> dict[str, int]:
         """Returns at once (proxy caps ~100 s). VIDEO_NOT_LOADED_MSG and VIDEO_GENERATION_BUSY_MSG map to 409.
         ``before_commit`` runs under the lock just before the reservation; raising aborts it.
@@ -18355,6 +18357,8 @@ class VideoBackend:
                         video_batch.Rider(
                             video_id = video_id,
                             account_id = rider_account.account_id,
+                            created_at = created_at,
+                            started_at = time.time(),
                             account = rider_account,
                             prompt = prompt,
                             negative_prompt = negative_prompt,
@@ -18412,6 +18416,7 @@ class VideoBackend:
                         lambda: [rider.cancel for rider in job_forming.riders],
                         hard = lambda: self._teardown_waiters > 0,
                     )
+                self._schedule_created_at = created_at
                 self._schedule_started_at = time.time()
                 self._generate_job_active = True
                 self._generate_job_token = job_token
@@ -18865,6 +18870,7 @@ class VideoBackend:
                 total = total,
                 epoch = self._slot_epoch,
                 started_at = getattr(self, "_schedule_started_at", None),
+                created_at = getattr(self, "_schedule_created_at", None),
             )
             self._generate_job_token = None
             self._generate_job_active = False
@@ -22430,17 +22436,23 @@ def scheduled_clips():
     if backend is None:
         return []
     clips = []
+
+    def add(owner, key, submitted, start, encoding = False):
+        clips.append((owner, key, start if submitted is None else submitted, start, encoding))
+
     with backend._lock:
         if backend._generate_job_active:
             start = backend._schedule_started_at
-            clips.append((backend._generate_job_account, backend._gen_video_id, start, False))
-            clips.extend(
-                (rider.account_id, rider.video_id, start, False)
-                for rider in backend._job_riders_locked() if rider.outcome is None
+            add(
+                backend._generate_job_account, backend._gen_video_id,
+                getattr(backend, "_schedule_created_at", None), start,
             )
+            for rider in backend._job_riders_locked():
+                if rider.outcome is None:
+                    add(rider.account_id, rider.video_id, rider.created_at, rider.started_at or start)
         tail = backend._encode_tail
         if tail is not None and tail.started_at is not None:
-            clips.append((tail.account, tail.video_id, tail.started_at, True))
+            add(tail.account, tail.video_id, getattr(tail, "created_at", None), tail.started_at, True)
     return clips
 
 
