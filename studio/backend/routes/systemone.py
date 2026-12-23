@@ -23,12 +23,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.load_policy import LoadPolicy, current_load_policy
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
-from core.systemone import catalog, laya_runtime
+from core.systemone import catalog, laya_runtime, selection
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
 from storage import providers_db
 from utils import systemone_settings
-from utils.account_context import OWNER, arun_as, is_owner_context, run_as
+from utils.account_context import OWNER, arun_as, run_as
 
 MAX_QUESTIONS = 64
 MAX_CHOICES = 255
@@ -148,36 +149,7 @@ async def system_one(
             "api_usage_error",
             f"Unsupported field(s): {', '.join(sorted(payload.model_extra))}",
         )
-    checkpoint = await asyncio.to_thread(catalog.resolve, payload.model)
-    from auth.authentication import request_admitted_without_credential
-
-    # Same rule as the OpenAI routes: a keyless caller never downloads or swaps in another model.
-    # Checked before the unknown-model answer, so it cannot tell which owner fine-tunes exist.
-    if checkpoint != await asyncio.to_thread(catalog.default_checkpoint):
-        if await asyncio.to_thread(request_admitted_without_credential, request):
-            raise _error(
-                403,
-                "permission_error",
-                "Keyless requests can only use the configured Decision API model; send an API key to pick another.",
-            )
-        from core.inference.load_policy import LoadPolicy, current_load_policy
-
-        if current_load_policy() is LoadPolicy.NEVER:
-            raise _error(
-                403,
-                "permission_error",
-                "Inference only API keys can only use the configured Decision API model.",
-            )
-        # Another checkpoint downloads into the shared cache and evicts the owner's resident model,
-        # which the owner-only settings, unload and resolve routes already keep from other accounts.
-        if not is_owner_context():
-            raise _error(
-                403,
-                "permission_error",
-                "Only the Studio owner can pick a Decision API model other than the configured one.",
-            )
-    if checkpoint is None:
-        raise _error(400, "api_usage_error", f"Unknown model: {payload.model}")
+    checkpoint = await asyncio.to_thread(_requested_model, payload.model, request)
     result = await _decide(
         checkpoint, payload.state, payload.questions, payload.images, payload.audio
     )
@@ -185,6 +157,35 @@ async def system_one(
     if isinstance(checkpoint, catalog.Checkpoint):
         headers["x-unsloth-decision-backend"] = result.pop("_backend", "pytorch")
     return JSONResponse(result, headers = headers)
+
+
+def _requested_model(model: str, request: Request) -> catalog.Checkpoint | catalog.Connection:
+    from auth.authentication import request_admitted_without_credential
+
+    name = model.strip()
+    default = catalog.default_checkpoint()
+    if name in catalog.DEFAULT_ALIASES or name == default.name:
+        return default
+    if request_admitted_without_credential(request):
+        raise _error(
+            403, "permission_error", "Keyless requests can only use the configured Decision API model."
+        )
+    if current_load_policy() is LoadPolicy.NEVER:
+        raise _error(
+            403,
+            "permission_error",
+            "Inference only API keys can only use the configured Decision API model.",
+        )
+    grants = selection.caller_grants()
+    if grants is None:
+        checkpoint = catalog.resolve(name)
+        if checkpoint is None:
+            raise _error(400, "api_usage_error", f"Unknown model: {model}")
+        return checkpoint
+    # BESIDE_ONLY may use isolated installed runtimes. Do not probe private names.
+    if name in grants and selection.selectable(name):
+        return catalog.CHECKPOINTS[name]
+    raise _error(403, "permission_error", "This Decision API model is not enabled for this request.")
 
 
 def _require_enabled() -> None:
@@ -374,6 +375,14 @@ async def _decide(
             {name: q.model_dump(exclude_unset = True) for name, q in questions.items()},
             images or None,
         )
+    if selection.isolated_runtime(checkpoint):
+        if not isinstance(state, str) and next(_state_media(state), None) is not None:
+            raise _error(400, "api_usage_error", "Send media in the images or audio field.")
+        if images or audio:
+            inputs = await asyncio.to_thread(laya_runtime.input_modalities, checkpoint)
+            for kind, data in (("image", images), ("audio", audio)):
+                if data and kind not in inputs:
+                    raise _error(400, "api_usage_error", f"This model does not accept {kind} input.")
     try:
         result = await run_in_threadpool(
             laya_runtime.decide,
@@ -498,28 +507,41 @@ async def refresh_listed_decision_models() -> None:
         catalog.LISTED_DECISION_MODELS[key] = (time.monotonic(), models)
 
 
-def decision_model_objects() -> list[dict[str, Any]]:
+def decision_model_objects(request: Request | None = None) -> list[dict[str, Any]]:
+    from auth.authentication import request_admitted_without_credential
+
     if not systemone_settings.get_enabled():
         return []
-    names = (
-        "default",
-        *(
-            (n for n in catalog.CHECKPOINTS if systemone_settings.llama_cpp_only(n))
-            if systemone_settings.runtime_unavailable_reason()
-            else catalog.CHECKPOINTS
-        ),
+    default = catalog.default_checkpoint()
+    models = {"default": default}
+    restricted = current_load_policy() is LoadPolicy.NEVER or (
+        request is not None and request_admitted_without_credential(request)
     )
+    if not restricted:
+        grants = selection.caller_grants()
+        if grants is None:
+            no_torch = systemone_settings.runtime_unavailable_reason()
+            models.update(
+                (name, entry) for name, entry in catalog.CHECKPOINTS.items()
+                if not no_torch or systemone_settings.llama_cpp_only(name)
+            )
+        elif grants:
+            if default.name in catalog.CHECKPOINTS:
+                models[default.name] = default
+            for name in grants:
+                if selection.selectable(name):
+                    models[name] = catalog.CHECKPOINTS[name]
     return [
         {
             "id": name,
             "object": "model",
             "owned_by": "unsloth",
             "architecture": {
-                "input_modalities": laya_runtime.input_modalities(catalog.resolve(name)),
+                "input_modalities": laya_runtime.input_modalities(checkpoint),
                 "output_modalities": ["decisions"],
             },
         }
-        for name in names
+        for name, checkpoint in models.items()
     ]
 
 

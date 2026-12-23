@@ -855,6 +855,8 @@ class SystemOneConnectionOption(BaseModel):
 
 
 class SystemOneSettingsResponse(BaseModel):
+    enabled_models: list[str] = []
+    selectable_models: list[str] = []
     enabled: bool
     enabled_locked: bool
     model: str
@@ -884,6 +886,8 @@ class SystemOneSettingsResponse(BaseModel):
 
 
 class SystemOneSettingsPayload(BaseModel):
+    enabled_models: Optional[list[str]] = None
+    expected_enabled_models: Optional[list[str]] = None
     enabled: Optional[bool] = None
     model: Optional[str] = None
     device: Optional[str] = None
@@ -1975,10 +1979,21 @@ def _systemone_response(request: Request) -> SystemOneSettingsResponse:
         return _systemone_answer(request)
 
 
+def _can_share_decision_models(request: Request) -> bool:
+    from auth.authentication import request_admitted_without_credential
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    return (
+        is_owner_context()
+        and current_load_policy() is LoadPolicy.ANY
+        and not request_admitted_without_credential(request)
+    )
+
+
 def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
     from pathlib import Path
 
-    from core.systemone import catalog, laya_runtime
+    from core.systemone import catalog, laya_runtime, selection
     from routes.systemone import MCP_PATH
 
     clef_reason = catalog.clef_unsupported_reason(wait = False)
@@ -2005,7 +2020,10 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
     mlx_available = laya_runtime.mlx_available()
     if runtime["loaded_model"] == model and runtime["fallback_reason"]:
         fallback = runtime["fallback_reason"]
+    can_share = _can_share_decision_models(request)
     return SystemOneSettingsResponse(
+        enabled_models = selection.enabled_models() if can_share else [],
+        selectable_models = selection.selectable_models() if can_share else [],
         enabled = enabled,
         enabled_locked = systemone_settings.enabled_locked(),
         model = model,
@@ -2060,7 +2078,7 @@ _SYSTEMONE_SETTINGS_LOCK = threading.Lock()
 
 def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
     try:
-        return systemone_settings.validate(
+        values = systemone_settings.validate(
             **payload.model_dump(
                 include = {
                     "enabled",
@@ -2073,6 +2091,10 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
                 exclude_none = True,
             )
         )
+        if payload.enabled_models is not None:
+            from core.systemone import selection
+            values[selection.ENABLED_MODELS_KEY] = selection.validate(payload.enabled_models)
+        return values
     except ValueError as exc:
         raise log_and_http_error(
             exc,
@@ -2084,8 +2106,11 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
 
 
 def _check_systemone_expectations(payload: SystemOneSettingsPayload) -> None:
-    from core.systemone import catalog
+    from core.systemone import catalog, selection
     changed = (
+        payload.expected_enabled_models is not None
+        and selection.enabled_models() != payload.expected_enabled_models
+    ) or (
         payload.expected_enabled is not None
         and systemone_settings.get_enabled() != payload.expected_enabled
     ) or (
@@ -2104,9 +2129,12 @@ def get_systemone_settings(
     return _systemone_response(request)
 
 
-async def _refresh_decision_models(payload: SystemOneSettingsPayload) -> None:
+async def _prepare_systemone_settings(payload: SystemOneSettingsPayload, request: Request) -> None:
     from core.systemone import catalog
     from routes.systemone import refresh_listed_decision_models
+    if payload.enabled_models is not None or payload.expected_enabled_models is not None:
+        if not await asyncio.to_thread(_can_share_decision_models, request):
+            raise HTTPException(status_code = 403, detail = "Only the owner can share Decision models.")
     if catalog.parse_connection(payload.model):
         await refresh_listed_decision_models()
 
@@ -2117,32 +2145,34 @@ async def update_systemone_settings(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ) -> SystemOneSettingsResponse:
-    await _refresh_decision_models(payload)
+    await _prepare_systemone_settings(payload, request)
     return await asyncio.to_thread(_save_systemone_settings, payload, request)
 
 
 def _save_systemone_settings(
     payload: SystemOneSettingsPayload, request: Request
 ) -> SystemOneSettingsResponse:
-    from core.systemone import laya_runtime
+    from core.systemone import laya_runtime, selection
     with _SYSTEMONE_SETTINGS_LOCK:
         _check_systemone_expectations(payload)
         values = _systemone_values(payload)
-        if values:
+        if values.keys() - {selection.ENABLED_MODELS_KEY}:
             # The resident model was built from the old settings; drop it so the next request uses the new ones.
             try:
                 laya_runtime.unload()
             except laya_runtime.Unavailable as exc:
                 raise HTTPException(status_code = 409, detail = exc.message) from None
-            systemone_settings.save(values)
+        systemone_settings.save(values)
     return _systemone_response(request)
 
 
 @_owner_settings_router.post("/systemone/validate", status_code = 204)
 async def validate_systemone_settings(
-    payload: SystemOneSettingsPayload, current_subject: str = Depends(get_current_subject)
+    payload: SystemOneSettingsPayload,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
 ) -> None:
-    await _refresh_decision_models(payload)
+    await _prepare_systemone_settings(payload, request)
     await asyncio.to_thread(_validate_systemone_settings, payload)
 
 

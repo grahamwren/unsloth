@@ -45703,7 +45703,9 @@ async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
 @router.get("/models")
 @in_scan_memo
 async def openai_list_models(
-    output_modalities: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    output_modalities: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
 ):
     """
     OpenAI-compatible model listing endpoint (``GET /v1/models``).
@@ -45717,7 +45719,7 @@ async def openai_list_models(
     from routes.systemone import decision_model_objects
 
     data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(quant_pins = True)
-    data += await asyncio.to_thread(decision_model_objects)
+    data += await asyncio.to_thread(decision_model_objects, request)
     return {"object": "list", "data": data}
 
 
