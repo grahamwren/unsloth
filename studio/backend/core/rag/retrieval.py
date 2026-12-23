@@ -12,6 +12,8 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 
+from core.inference.gpu_scheduler import EmbeddingBusy
+
 from . import config, embeddings, reembed, store
 
 logger = logging.getLogger(__name__)
@@ -178,7 +180,7 @@ def retrieve_hybrid(
         dense = retrieve_dense(
             conn, scope, query, dense_k or config.TOP_K_DENSE, model_name = model_name
         )
-    except embeddings.EmbeddingModelDownloadRequiredError as exc:
+    except (EmbeddingBusy, embeddings.EmbeddingModelDownloadRequiredError) as exc:
         logger.info("hybrid search is keyword-only until the embedder is ready: %s", exc)
         dense = []
     return _rrf([lexical, dense], config.RRF_K, k, min_score)

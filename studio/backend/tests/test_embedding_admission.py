@@ -148,3 +148,83 @@ async def test_embedding_respects_scheduler_capacity_even_beside_export():
         assert error.value.status_code == 429
 
     await queue.run("export", export)
+
+
+@pytest.mark.parametrize("method", ["warm", "encode"])
+def test_required_gpu_never_switches_embedding_space(monkeypatch, method):
+    monkeypatch.setattr(embeddings.config, "EMBED_DEVICE", "gpu")
+    monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "sentence-transformers")
+    monkeypatch.setattr(embeddings, "_forced_backends", {})
+    monkeypatch.setattr(embeddings, "_backend", None)
+    monkeypatch.setattr(embeddings, "_model", None)
+    monkeypatch.setattr(embeddings, "_device", lambda: "cpu")
+    monkeypatch.setattr(embeddings, "_try_make_llama_backend", lambda: pytest.fail("fallback"))
+    if method == "encode":
+        monkeypatch.setattr(embeddings, "_get_backend", lambda name: embeddings._SentenceTransformersBackend())
+    with pytest.raises(embeddings.TorchDeviceUnusableError):
+        if method == "warm":
+            embeddings.warm("org/model")
+        else:
+            embeddings.encode(["x"], model_name = "org/model")
+
+
+def test_hybrid_retains_keywords_only_for_typed_contention(monkeypatch, queue):
+    from core.rag import retrieval
+
+    monkeypatch.setattr(retrieval, "retrieve_lexical", lambda *a, **kw: [retrieval.Hit("id", 1)])
+    def dense(*args, **kwargs):
+        with queue.embedding():
+            pytest.fail("admitted")
+    monkeypatch.setattr(retrieval, "retrieve_dense", dense)
+    with queue.chat_swap():
+        assert retrieval.retrieve_hybrid(None, "scope", "term")[0].chunk_id == "id"
+        with pytest.raises(HTTPException) as error:
+            retrieval.retrieve_hybrid(None, "scope", "term", mode = "dense")
+        assert error.value.status_code == 503
+
+
+@pytest.mark.anyio
+async def test_pending_training_yields_between_bounded_drain_windows():
+    clock = [0.0]
+    queue = gpu_scheduler.Scheduler(clock = lambda: clock[0])
+    attempted = threading.Event()
+
+    def training():
+        attempted.set()
+        raise gpu_scheduler.Busy(chat = True)
+
+    task = asyncio.create_task(queue.run("training", training, background = True))
+    try:
+        assert await asyncio.to_thread(attempted.wait, 2)
+        while queue.snapshot(current_account_id())[0]["state"] == "running":
+            await asyncio.sleep(0)
+        for age in (0.1, 2.2):
+            clock[0] = age
+            with queue.embedding():
+                pass
+        for age in (3.6, 32.2):
+            clock[0] = age
+            with pytest.raises(gpu_scheduler.EmbeddingBusy), queue.embedding():
+                pytest.fail("writer starved")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions = True)
+
+
+def test_idle_projector_retries_after_contention_without_losing_watcher(monkeypatch, queue):
+    server = LlamaServerBackend()
+    server._media_wanted = server._on_gpu = True
+    server._media_watcher = object()
+    server._mmproj_path = "projector"
+    monkeypatch.setattr(server, "_process_alive", lambda: True)
+    monkeypatch.setattr(server, "_current", lambda name: True)
+    restarts = []
+    monkeypatch.setattr(server, "_restart", restarts.append)
+    with queue.chat_swap():
+        worker = threading.Thread(target = server._drop_idle_projector, daemon = True)
+        worker.start()
+        worker.join(0.1)
+        assert worker.is_alive() and server._media_wanted and server._media_watcher
+    worker.join(2)
+    assert not worker.is_alive() and restarts == [None]
+    assert not server._media_wanted and server._media_watcher is None

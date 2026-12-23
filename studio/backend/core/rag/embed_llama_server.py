@@ -1433,6 +1433,8 @@ class LlamaServerBackend:
         self._media_watcher.start()
 
     def _drop_idle_projector(self) -> None:
+        from core.inference.gpu_scheduler import EmbeddingBusy
+
         idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
         while True:
             wait = self._media_last_used + idle - time.monotonic()
@@ -1445,6 +1447,10 @@ class LlamaServerBackend:
                 with self._operation(), self._serve_lock:
                     if time.monotonic() - self._media_last_used < idle:
                         continue
+                    # Acquire before changing watcher state or killing the live server.
+                    if self._media_wanted and self._mmproj_path and self._process_alive():
+                        if self._on_gpu or self._use_gpu():
+                            claim_gpu()
                     self._media_watcher = None
                     if not self._media_wanted:
                         return
@@ -1457,6 +1463,10 @@ class LlamaServerBackend:
                             with self._lifecycle_lock:
                                 self._kill_process()
                     return
+            except EmbeddingBusy:
+                if self._closed:
+                    return
+                time.sleep(0.25)
             except Exception:  # noqa: BLE001
                 logger.debug("projector idle drop skipped", exc_info = True)
                 return

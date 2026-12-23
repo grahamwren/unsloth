@@ -867,6 +867,8 @@ class _SentenceTransformersBackend:
         except (HTTPException, UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
             raise
         except Exception as st_err:  # noqa: BLE001 - runtime ST/CUDA encode failure
+            if config.embed_device_requires_gpu():
+                raise
             # Directory names prove nothing; only the filesystem shows that a dir holding safetensors is ST.
             fallback = _switch_to_llama_fallback(st_err, model_name)
             if fallback is None:
@@ -1194,6 +1196,8 @@ def _build_st_backend_or_fallback(model_name: str | None = None):
     except (HTTPException, UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
         raise
     except Exception as st_err:  # noqa: BLE001 - any ST/torch import or load failure
+        if config.embed_device_requires_gpu():
+            raise
         fallback = _try_make_llama_backend()
         if fallback is None:
             raise

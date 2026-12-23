@@ -21,6 +21,17 @@ from utils.account_context import current_account_id
 _swap = ContextVar("gpu_chat_swap", default = None)
 
 
+class EmbeddingBusy(HTTPException):
+    """A synchronous embedder could not acquire a lease before GPU work started."""
+
+    def __init__(self, status = 503):
+        super().__init__(status, "Embedding GPU busy. Retry later.", headers = {"Retry-After": "1"})
+
+
+def _writer_window(age):
+    return age >= 30 or 0.5 <= age % 3 < 2
+
+
 class Busy(RuntimeError):
     """A transient conflict before work started. Only this signal permits a retry."""
 
@@ -77,10 +88,14 @@ class Scheduler:
         """
         job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
         with self._lock:
-            if self._swap or any(other.kind != "embedding" and job.overlaps(other) for other in self._jobs):
-                raise HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "1"})
+            writers = [j for j in self._jobs if j.kind != "embedding" and job.overlaps(j)]
+            if self._swap or any(j.running for j in writers):
+                raise EmbeddingBusy()
+            # A writer may itself be waiting for this chat's RAG query to finish.
+            if writers and _writer_window(self._clock() - writers[0].submitted):
+                raise EmbeddingBusy()
             if not self._has_capacity(job.account):
-                raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
+                raise EmbeddingBusy(429)
             self._jobs.append(job)
         try:
             yield
@@ -119,7 +134,7 @@ class Scheduler:
             age = now - oldest.submitted
             # Once promoted, the writer must see a full drain even when
             # every reply outlasts the initial batching windows.
-            return age >= 30 or 0.5 <= age % 3 < 2
+            return _writer_window(age)
 
     def snapshot(self, account):
         with self._lock:
