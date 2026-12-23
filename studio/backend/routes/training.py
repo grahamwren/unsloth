@@ -5014,6 +5014,14 @@ async def start_diffusion_training(
                 )
             except ResumeError as e:
                 raise HTTPException(status_code = 400, detail = str(e))
+        # A missing offline adapter must not evict models for a run that cannot start.
+        if normalized_cfg.zimage_training_adapter == "ostris-v2" and hf_env_offline():
+            from core.training.diffusion_zimage_adapter import download_adapter
+
+            try:
+                await asyncio.to_thread(download_adapter, normalized_cfg.hf_token)
+            except RuntimeError as e:
+                raise HTTPException(status_code = 400, detail = str(e)) from e
         # Transfer dataset reservation cleanup to the worker through spawn.
         reserved = False
         job_id = await _launch_diffusion_training(service, config)

@@ -593,6 +593,7 @@ def test_turbo_training_authorizes_only_the_requested_repos(
         "routes.training._refuse_unauthorized_cached_local_paths",
         lambda paths, token, label: checked.extend(paths),
     )
+    monkeypatch.setattr("core.training.diffusion_zimage_adapter.download_adapter", lambda token: None)
     body = {**_BODY, "base_model": repo}
     if differential:
         body["zimage_training_adapter"] = "ostris-v2"
@@ -602,6 +603,20 @@ def test_turbo_training_authorizes_only_the_requested_repos(
     assert client._fake.started_with["zimage_training_adapter"] == (
         "ostris-v2" if differential else "off"
     )
+
+
+def test_offline_adapter_failure_preserves_resident_models(client, monkeypatch, dit_train_host):
+    def missing(token):
+        raise RuntimeError("Adapter not cached")
+
+    monkeypatch.setattr("routes.training.hf_env_offline", lambda: True)
+    monkeypatch.setattr("core.training.diffusion_zimage_adapter.download_adapter", missing)
+    monkeypatch.setattr("routes.training._free_gpu_for_diffusion_training", lambda: pytest.fail("evicted"))
+    body = {**_BODY, "base_model": "unsloth/Z-Image-Turbo-unsloth-bnb-4bit",
+            "zimage_training_adapter": "ostris-v2"}
+    response = client.post("/api/train/diffusion/start", json = body)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Adapter not cached"
 
 
 def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
