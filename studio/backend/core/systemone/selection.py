@@ -66,6 +66,9 @@ def selectable_models() -> list[str]:
 def validate(names: list[str]) -> list[str]:
     if locked():
         raise ValueError("Decision API model sharing is locked by the environment.")
-    if len(set(names)) != len(names) or not all(selectable(name) for name in names):
+    # Removing a grant must still work when another shared package is missing.
+    requested = set(names)
+    only_removing = requested < set(enabled_models())
+    if len(requested) != len(names) or (not only_removing and not all(map(selectable, names))):
         raise ValueError("Choose distinct, installed Decision API models supported on this device.")
     return names

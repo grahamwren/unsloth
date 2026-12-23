@@ -148,6 +148,15 @@ def test_legacy_owner_catalog_and_managed_default_only(client, calls):
     assert calls == ["laya-english", TEXT]
 
 
+def test_revoking_one_grant_does_not_require_other_packages_to_be_installed(client, monkeypatch):
+    assert client.put(SETTINGS, json = {"enabled_models": [TEXT, OMNI]}).status_code == 200
+    monkeypatch.setattr(laya_runtime, "is_cached", lambda c: False)
+    result = client.put(SETTINGS, json = {"enabled_models": [OMNI]})
+    assert result.status_code == 200, result.text
+    assert result.json()["enabled_models"] == [OMNI]
+    assert client.put(SETTINGS, json = {"enabled_models": [TEXT, OMNI]}).status_code == 400
+
+
 def test_revocation_and_stale_install_fail_closed(client, monkeypatch, calls):
     patch = {"enabled_models": [OMNI]}
     assert client.put(SETTINGS, json = patch).is_success
