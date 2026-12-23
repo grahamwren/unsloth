@@ -19,7 +19,9 @@ import time
 import uuid
 from collections.abc import Callable
 
+from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
+from core.rag.embedding_admission import wait_for_embeddings
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
@@ -127,13 +129,7 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
     # Before the checks below, so they see what happened during a chat. Never inside a write transaction.
     if not conn.in_transaction:
         folder_sync.wait_while_chat_busy()
-    if account_is_retired():
-        raise job_leases.JobLeaseLost("Account is retired")
-    if folder_sync.is_cancel_requested(getattr(folder_sync._worker_state, "folder_id", None)):
-        # Terminal, so the folder cleanup can prune the row with the document it discards.
-        _set_job(conn, job_id, status = "cancelled", stage = "cancelled")
-        _emit(job_id, {"type": "error", "stage": "cancelled"})
-        raise _IngestionCancelled
+    _check_embedding_wait()
     if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
         raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
     _set_job(conn, job_id, status = "running", stage = stage, progress = progress)
@@ -256,7 +252,9 @@ class _EmbedQueue:
         try:
             vectors, identity = self._encode(pieces, model_name)
         except Exception as exc:  # noqa: BLE001 - delivered to the owning documents
-            if len({id(request) for request, _, _ in pieces}) == 1:
+            # Admission already used the batch's wait budget. Splitting it
+            # would multiply that delay by the number of documents.
+            if isinstance(exc, EmbeddingBusy) or len({id(request) for request, _, _ in pieces}) == 1:
                 with self._cond:
                     for request, _, _ in pieces:
                         self._fail(request, exc)
@@ -620,6 +618,16 @@ def _described(item, endpoint) -> str:
     return f"{item.text}: {sentence}" if sentence else item.text
 
 
+def _check_embedding_wait():
+    from . import folder_sync
+
+    if account_is_retired():
+        raise job_leases.JobLeaseLost("Account is retired")
+    if folder_sync.is_cancel_requested(getattr(folder_sync._worker_state, "folder_id", None)):
+        raise _IngestionCancelled
+
+
+@wait_for_embeddings(_check_embedding_wait)
 def _run(
     job_id: str,
     document_id: str,
@@ -797,6 +805,8 @@ def _run(
             model_name,
         )
     except _IngestionCancelled:
+        _set_job(conn, job_id, status = "cancelled", stage = "cancelled")
+        _emit(job_id, {"type": "error", "stage": "cancelled"})
         logger.info("ingestion job %s cancelled by unlink", job_id)
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)

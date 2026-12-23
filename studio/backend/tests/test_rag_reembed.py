@@ -639,3 +639,28 @@ def test_a_model_switch_mid_job_scans_again(models, tmp_path, monkeypatch):
     assert ((job := _run_job())["status"], job["done"]) == ("completed", 3)
     assert {_row(d)[0] for d in ids} == {embeddings.embedding_identity(NEWER)}
     assert calls["scan"] == 4  # start(), the job, the switch, the empty end
+
+
+def test_transient_gpu_handoff_preserves_ingestion_and_reembedding(models, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference.gpu_scheduler import scheduler
+
+    waiting = threading.Event()
+    monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: waiting.set() or True)
+    with ThreadPoolExecutor(1) as pool:
+        with scheduler.chat_swap():
+            ingest = pool.submit(_ingest, tmp_path, store.kb_scope("K1"), "a.txt", "alpha bravo")
+            assert waiting.wait(3)
+            assert not ingest.done()
+        doc = ingest.result(timeout = 5)
+        assert _row(doc)[0] == embeddings.embedding_identity(OLD)
+        models["model"] = NEW
+        waiting.clear()
+        with scheduler.chat_swap():
+            rewrite = pool.submit(_run_job)
+            assert waiting.wait(3)
+            assert not rewrite.done()
+        status = rewrite.result(timeout = 5)
+    assert (status["status"], status["done"], status["failed"]) == ("completed", 1, 0)
+    assert _row(doc)[0] == embeddings.embedding_identity(NEW)
+    assert [model for model, texts in models["encoded"]] == [OLD, NEW]

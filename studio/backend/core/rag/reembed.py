@@ -16,7 +16,9 @@ import threading
 import time
 import uuid
 
+from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
+from core.rag.embedding_admission import wait_for_embeddings
 
 from . import config, embeddings, ingestion, store
 
@@ -137,6 +139,11 @@ def _media_vectors(rows, stored, model: str, on_progress):
         return None, None
 
 
+def _check_running(job):
+    if job.stop.is_set() or account_is_retired():
+        raise _Stopped
+
+
 def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> bool:
     conn = rag_db.get_connection()
     try:
@@ -159,8 +166,7 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
     clipped = sum(cut for _, cut in clips)
 
     def on_progress(done: int, total: int) -> None:
-        if job.stop.is_set() or account_is_retired():
-            raise _Stopped
+        _check_running(job)
         job.current = done / total
 
     vectors, identity = _media_vectors(rows, stored, model, on_progress)
@@ -245,12 +251,14 @@ def _run(job: _Job) -> None:
                 return
             job.current = 0.0
             try:
-                if not _reembed_document(job, doc, model, vec_rowids):
+                with wait_for_embeddings(lambda: _check_running(job)):
+                    replaced = _reembed_document(job, doc, model, vec_rowids)
+                if not replaced:
                     refused.add((doc["id"], doc["embedding_model"], identity))
                 failures = 0
             except _Stopped:
                 raise
-            except embeddings.EmbeddingModelDownloadRequiredError as exc:
+            except (EmbeddingBusy, embeddings.EmbeddingModelDownloadRequiredError) as exc:
                 # The model, not the document: every other document would fail the same way.
                 job.error = str(exc)
                 job.status = "failed"

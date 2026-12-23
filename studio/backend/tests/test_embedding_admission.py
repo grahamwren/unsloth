@@ -160,7 +160,9 @@ def test_required_gpu_never_switches_embedding_space(monkeypatch, method):
     monkeypatch.setattr(embeddings, "_device", lambda: "cpu")
     monkeypatch.setattr(embeddings, "_try_make_llama_backend", lambda: pytest.fail("fallback"))
     if method == "encode":
-        monkeypatch.setattr(embeddings, "_get_backend", lambda name: embeddings._SentenceTransformersBackend())
+        backend = embeddings._SentenceTransformersBackend()
+        monkeypatch.setattr(embeddings, "_backend", backend)
+        monkeypatch.setattr(embeddings, "_get_backend", lambda name: backend)
     with pytest.raises(embeddings.TorchDeviceUnusableError):
         if method == "warm":
             embeddings.warm("org/model")
@@ -228,3 +230,80 @@ def test_idle_projector_retries_after_contention_without_losing_watcher(monkeypa
     worker.join(2)
     assert not worker.is_alive() and restarts == [None]
     assert not server._media_wanted and server._media_watcher is None
+
+
+def test_indexing_waits_outside_backend_locks_and_never_replays(monkeypatch, queue):
+    from core.rag.embedding_admission import wait_for_embeddings
+    from core.inference.gpu_scheduler import EmbeddingBusy
+
+    calls = []
+    waiting = threading.Event()
+    monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
+    def encode(*args, **kwargs):
+        calls.append(1)
+        raise EmbeddingBusy()
+
+    monkeypatch.setattr(embeddings, "_get_backend", lambda name: SimpleNamespace(encode = encode))
+    def run():
+        with wait_for_embeddings(waiting.set):
+            embeddings.encode_with_identity(["a"], model_name = "org/model")
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as pool:
+        with queue.chat_swap():
+            future = pool.submit(run)
+            assert waiting.wait(2)
+            assert not calls
+            assert not embeddings._backend_lock.locked() and not embeddings._compute_lock.locked()
+        with pytest.raises(EmbeddingBusy):
+            future.result(timeout = 2)
+    assert calls == [1]
+
+
+def test_reembed_cancellation_interrupts_admission(monkeypatch, queue):
+    from core.rag import reembed
+    from core.rag.embedding_admission import wait_for_embeddings
+
+    job = reembed._Job()
+    monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
+    monkeypatch.setattr(embeddings, "_get_backend", lambda name: pytest.fail("backend reached"))
+    def check():
+        job.stop.set()
+        reembed._check_running(job)
+    with queue.chat_swap(), wait_for_embeddings(check), pytest.raises(reembed._Stopped):
+        embeddings.token_counter("org/model")
+
+
+def test_bounded_indexing_wait_and_cpu_bypass(monkeypatch, queue):
+    from core.rag.embedding_admission import wait_for_embeddings
+    from core.inference.gpu_scheduler import EmbeddingBusy
+
+    monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: name == "gpu")
+    monkeypatch.setattr(embeddings, "_get_backend", lambda name: SimpleNamespace(max_tokens = lambda **kw: 4))
+    with queue.chat_swap(), wait_for_embeddings(lambda: None, timeout = 0.05):
+        with pytest.raises(EmbeddingBusy):
+            embeddings.max_tokens("gpu")
+        assert embeddings.max_tokens("cpu") == 4
+
+
+def test_concurrent_st_workers_share_admission_and_serialize_encode(monkeypatch, queue):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
+
+    lock = threading.Lock()
+    def encode(texts, **kwargs):
+        assert lock.acquire(blocking = False)
+        try:
+            return texts
+        finally:
+            lock.release()
+
+    model = SimpleNamespace(device = "cuda:0", encode = encode)
+    monkeypatch.setattr(embeddings, "_get", lambda name: model)
+    monkeypatch.setattr(embeddings, "_inference_ctx", nullcontext)
+    monkeypatch.setattr(embeddings, "fit_threads_to_affinity", lambda: None)
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(embeddings._st_encode, [[i] for i in range(1200)])) == [
+            [i] for i in range(1200)
+        ]
+    assert not queue.snapshot(current_account_id())

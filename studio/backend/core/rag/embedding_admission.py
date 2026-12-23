@@ -4,9 +4,12 @@
 """Lazy admission for synchronous embedding workers, including nested loads and batches."""
 
 import threading
+import time
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 
 _local = threading.local()
+_wait = ContextVar("rag_embedding_wait", default = None)
 
 
 @contextmanager
@@ -52,3 +55,47 @@ async def schedule_embedding(work, *, timeout, check, limit):
     return await scheduler.run(
         "embedding", admitted, timeout = timeout, check = check, embedding_limit = limit
     )
+
+
+@contextmanager
+def wait_for_embeddings(check, *, timeout = 30):
+    """Opt synchronous indexing workers into bounded waits at each batch boundary."""
+    token = _wait.set((check, timeout))
+    try:
+        yield
+    finally:
+        _wait.reset(token)
+
+
+@contextmanager
+def indexing_batch(model_name):
+    """Retry only the lease acquisition, outside backend locks and before yielding."""
+    policy = _wait.get()
+    if policy is None or getattr(_local, "stack", None) is not None:
+        yield
+        return
+    from core.inference.gpu_scheduler import EmbeddingBusy
+    from core.rag import config, embeddings
+
+    if not embeddings.uses_gpu_for_request(model_name or config.effective_embedding_model()):
+        yield
+        return
+    check, timeout = policy
+    deadline = time.monotonic() + timeout
+    delay = 0.05
+    with embedding_operation():
+        while True:
+            try:
+                claim_gpu()
+                break
+            except EmbeddingBusy:
+                check()
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise
+                time.sleep(min(delay, left))
+                check()
+                if time.monotonic() >= deadline:
+                    raise
+                delay = min(delay * 2, 0.25)
+        yield

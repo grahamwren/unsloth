@@ -22,6 +22,8 @@ from contextlib import contextmanager
 from typing import Callable, Optional
 
 from core.inference.message_content import with_attachments
+from core.inference.gpu_scheduler import EmbeddingBusy
+from core.rag.embedding_admission import wait_for_embeddings
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -916,8 +918,14 @@ def _archive_turns(
     ]
     if not groups:
         return 0
+
+    def check():
+        if cancel_check is not None and cancel_check():
+            raise EmbeddingBusy()
+
     try:
-        return _archive_groups(thread_id, groups, live, branch, cancel_check)
+        with wait_for_embeddings(check, timeout = 3):
+            return _archive_groups(thread_id, groups, live, branch, cancel_check)
     finally:
         if superseded:
             _retire_superseded(thread_id, superseded, branch or live)
@@ -1231,6 +1239,9 @@ def _archive_groups(
                 globals()["_INGEST_FAILED"] = False
         if embed_error is not None:
             raise embed_error
+    except EmbeddingBusy:
+        # Transient contention should not disable dense recall for future requests.
+        dense_failed = True
     except embeddings.EmbeddingModelDownloadRequiredError as exc:
         globals()["_INGEST_FAILED"] = True
         dense_failed = True

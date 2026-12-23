@@ -5730,3 +5730,16 @@ def test_a_paragraph_inserted_into_a_long_web_read_leaves_the_old_copy_off_branc
     assert on_branch(original)
     edited = paragraphs[:5] + ["A correction was issued."] + paragraphs[5:]
     assert not on_branch(read("\n\n".join(edited)))
+
+
+def test_transient_gpu_contention_does_not_disable_archive(conn, monkeypatch):
+    from core.inference.gpu_scheduler import EmbeddingBusy
+    from core.rag import embeddings
+
+    def busy(*args, **kwargs):
+        raise EmbeddingBusy()
+
+    monkeypatch.setattr(conversation_archive, "_INGEST_FAILED", False)
+    monkeypatch.setattr(embeddings, "encode_with_identity", busy)
+    assert _archive(_turn("what is a duck", "a waterfowl")) == 1
+    assert not conversation_archive.degraded()

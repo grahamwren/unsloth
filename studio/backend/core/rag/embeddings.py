@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from core.rag.embedding_admission import claim_gpu, embedding_operation
+from core.rag.embedding_admission import claim_gpu, embedding_operation, indexing_batch
 from core.training.account_jobs import account_hf_token, account_path, managed_account
 import logging
 import os
@@ -1543,7 +1543,8 @@ def encode_with_identity(
     """Takes identity from the encode that made the vectors; a concurrent ST swap could mislabel them."""
     _served_by.backend = None
     _served_by.llama_identity = None
-    vectors = encode(texts, model_name = model_name, normalize = normalize)
+    with indexing_batch(model_name):
+        vectors = encode(texts, model_name = model_name, normalize = normalize)
     served = getattr(_served_by, "backend", None)
     served_identity = getattr(_served_by, "llama_identity", None)
     name = model_name or config.effective_embedding_model()
@@ -1558,6 +1559,11 @@ def media_embedding_possible(model_name: str | None = None) -> bool:
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    with indexing_batch(model_name):
+        return _encode_media_with_identity(images, model_name = model_name)
+
+
+def _encode_media_with_identity(images, *, model_name):
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()
@@ -1617,7 +1623,8 @@ def dim(model_name: str | None = None) -> int:
 
 
 def max_tokens(model_name: str | None = None) -> int | None:
-    return _get_backend(model_name).max_tokens(model_name = model_name)
+    with indexing_batch(model_name):
+        return _get_backend(model_name).max_tokens(model_name = model_name)
 
 
 def clip_to_limit(text: str, count, limit: int | None) -> tuple[str, bool]:
@@ -1666,11 +1673,16 @@ def chunk_tokens(model_name: str | None = None) -> int:
 
 def token_counter(model_name: str | None = None) -> Callable[[str], int]:
     """Reacquires the backend only for an unload's lifecycle failure; other tokenizer errors propagate."""
-    backend = _get_backend(model_name)
-    state = (backend, backend.token_counter(model_name = model_name))
+    with indexing_batch(model_name):
+        backend = _get_backend(model_name)
+        state = (backend, backend.token_counter(model_name = model_name))
     counter_lock = threading.Lock()
 
     def _served(use):
+        with indexing_batch(model_name):
+            return _use_counter(use)
+
+    def _use_counter(use):
         nonlocal state
         served_backend, served_count = state
         try:
