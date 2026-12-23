@@ -1422,6 +1422,9 @@ def reachable() -> bool:
         embeddings.token_counter(model)("")
         embeddings.encode(["x"], model_name = model, normalize = True)
         return True
+    except EmbeddingBusy:
+        # The store passed its write probe. Keyword archiving remains available.
+        return True
     except Exception:  # noqa: BLE001 -- an unreachable archive is "no", never an error
         logger.debug("conversation_archive.unreachable", exc_info = True)
         return False

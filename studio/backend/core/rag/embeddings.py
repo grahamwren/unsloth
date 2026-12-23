@@ -16,7 +16,7 @@ import os
 import re
 import threading
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any, Callable
@@ -765,7 +765,9 @@ def _st_token_counter(model_name: str | None = None) -> Callable[[str], int]:
         out = [0] * len(texts)
         # The lock is released between batches so a query encode never waits out a whole document.
         for start in range(0, len(texts), _ST_COUNT_BATCH):
-            with _compute_lock:
+            # A resident ST tokenizer runs on CPU. Only a reload needs GPU admission.
+            reload = _model is None or _name != (model_name or config.effective_embedding_model())
+            with (indexing_batch(model_name) if reload else nullcontext()), _compute_lock:
                 tok = _get(model_name).tokenizer
                 owner = counted_by[0]
                 if owner is None or owner() is not tok:
@@ -1056,7 +1058,12 @@ def sentence_transformers_runtime_available() -> bool:
 def _llama_server_runtime_available() -> bool:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
-        return bool(LlamaCppBackend._find_llama_server_binary())
+        if not LlamaCppBackend._find_llama_server_binary():
+            return False
+        if config.embed_device_requires_gpu():
+            from .embed_llama_server import LlamaServerBackend
+            return LlamaServerBackend._gpu_available()
+        return True
     except Exception:  # noqa: BLE001 - an unavailable fallback cannot be planned
         return False
 
@@ -1189,6 +1196,15 @@ def _try_make_llama_backend():
 
 def _build_st_backend_or_fallback(model_name: str | None = None):
     """Warms the pinned model_name, not the live setting; a failed ST probe falls back to llama-server."""
+    # Match runtime preflight before publishing a vector space. Once ST
+    # has been selected, a strict GPU request cannot switch on encode failure.
+    if (
+        config.embed_device_requires_gpu()
+        and not sentence_transformers_runtime_available()
+        and _llama_server_runtime_available()
+    ):
+        from .embed_llama_server import LlamaServerBackend
+        return LlamaServerBackend()
     backend = _SentenceTransformersBackend()
     try:
         backend.warm(model_name = model_name)
@@ -1679,10 +1695,6 @@ def token_counter(model_name: str | None = None) -> Callable[[str], int]:
     counter_lock = threading.Lock()
 
     def _served(use):
-        with indexing_batch(model_name):
-            return _use_counter(use)
-
-    def _use_counter(use):
         nonlocal state
         served_backend, served_count = state
         try:

@@ -75,10 +75,14 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
-    def _has_capacity(self, account):
-        return len(self._jobs) < self._limit and sum(
+    def _has_capacity(self, account, *, api_embedding = False):
+        # Leave a quarter of both budgets for transitions and interactive RAG.
+        def budget(limit):
+            return max(1, limit * 3 // 4) if api_embedding and limit else limit
+
+        return len(self._jobs) < budget(self._limit) and sum(
             j.account == account for j in self._jobs
-        ) < self._per_account
+        ) < budget(self._per_account)
 
     @contextmanager
     def embedding(self):
@@ -92,8 +96,13 @@ class Scheduler:
             if self._swap or any(j.running for j in writers):
                 raise EmbeddingBusy()
             # A writer may itself be waiting for this chat's RAG query to finish.
-            if writers and _writer_window(self._clock() - writers[0].submitted):
-                raise EmbeddingBusy()
+            if writers:
+                age = self._clock() - writers[0].submitted
+                # Promotion stops new chat generations. Already running chats
+                # still need brief RAG gaps to finish and release their lease.
+                if _writer_window(age):
+                    if age % 3 < 2.5 or any(j.kind == "embedding" and j.running for j in self._jobs):
+                        raise EmbeddingBusy()
             if not self._has_capacity(job.account):
                 raise EmbeddingBusy(429)
             self._jobs.append(job)
@@ -152,7 +161,12 @@ class Scheduler:
             contenders = [
                 other for other in self._jobs
                 if job.overlaps(other)
-                and (other.running or other.retry_at <= now)
+                and (
+                    other.running or other.retry_at <= now
+                    # Keep promoted writers ahead of fresh API traffic between
+                    # probes. A live chat's synchronous RAG uses embedding().
+                    or (job.kind == "embedding" and now - other.submitted >= 30)
+                )
                 and (not self._swap or other.swap is self._swap or other.kind == "export")
             ]
             if job not in contenders:
@@ -232,7 +246,7 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = self._has_capacity(account)
+                admitted = self._has_capacity(account, api_embedding = kind == "embedding")
                 if admitted:
                     self._jobs.append(job)
             if not admitted:

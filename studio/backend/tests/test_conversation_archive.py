@@ -5743,3 +5743,14 @@ def test_transient_gpu_contention_does_not_disable_archive(conn, monkeypatch):
     monkeypatch.setattr(embeddings, "encode_with_identity", busy)
     assert _archive(_turn("what is a duck", "a waterfowl")) == 1
     assert not conversation_archive.degraded()
+
+
+def test_busy_embedding_does_not_make_writable_archive_unreachable(conn, monkeypatch):
+    from core.inference.gpu_scheduler import EmbeddingBusy
+    from core.rag import embeddings
+
+    def busy(*args, **kwargs):
+        raise EmbeddingBusy()
+
+    monkeypatch.setattr(embeddings, "encode", busy)
+    assert conversation_archive.reachable()

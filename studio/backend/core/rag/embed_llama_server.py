@@ -7,7 +7,7 @@ forces; each request respawns it if dead; only llama_cpp static helpers, no Llam
 
 from __future__ import annotations
 
-from core.rag.embedding_admission import claim_gpu, embedding_operation
+from core.rag.embedding_admission import claim_gpu, embedding_operation, indexing_batch
 from core.training.account_jobs import account_path, managed_account
 from utils.account_context import account_thread
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -1569,12 +1569,13 @@ class LlamaServerBackend:
                     memo.move_to_end(text)
                 return n
 
+        def tokenize(payload):
+            # The memo and serve locks are both free while admission waits.
+            with indexing_batch(model_name):
+                return self._post("/tokenize", payload, model_name = model_name)
+
         def _count_one(text: str) -> int:
-            data = self._post(
-                "/tokenize",
-                {"content": text, "add_special": False},
-                model_name = model_name,
-            )
+            data = tokenize({"content": text, "add_special": False})
             return len(data.get("tokens", []))
 
         def _count(text: str) -> int:
@@ -1586,10 +1587,8 @@ class LlamaServerBackend:
 
         def _count_batch(keys: list[str]) -> list[int] | None:
             try:
-                data = self._post(
-                    "/tokenize",
+                data = tokenize(
                     {"content": [x for key in keys for x in (-1, key)][1:], "add_special": False},
-                    model_name = model_name,
                 )
             except RuntimeError as e:
                 # A build that refuses the array answers with a status; anything else still raises.
