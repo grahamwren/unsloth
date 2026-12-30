@@ -305,6 +305,8 @@ class Tagger:
         if self._build.locked():
             raise XdnaError("preparing")
         with _acquire(self._lock, cancellation):
+            if self._build.locked():
+                raise XdnaError("preparing")
             worker = self._open(config, model, cancellation)
             try:
                 worker.request(np.ascontiguousarray(pixels).tobytes())

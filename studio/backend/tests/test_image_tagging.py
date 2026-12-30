@@ -297,3 +297,37 @@ def test_large_tagging_upload_through_studio_middleware(owner_auth, provision):
     assert client.post(POST, content = body, headers = headers).status_code == 401
     headers["Authorization"] = f"Bearer {key}"
     assert client.post(POST, content = body, headers = headers).status_code == 200
+
+
+def test_owner_selected_xdna_runs_in_separate_lane(client, provision, monkeypatch):
+    from core.inference import xdna_tagging
+    from core.inference.gpu_scheduler import scheduler
+
+    monkeypatch.setenv("UNSLOTH_WD_VIT_TAGGER_V3_DEVICE", "npu")
+    monkeypatch.setattr(xdna_tagging, "runtime", lambda: object())
+    monkeypatch.setattr(tagging, "find_spec", lambda _: None)
+    monkeypatch.setattr(tagging, "cpu_session", lambda *_: pytest.fail("silent CPU fallback"))
+
+    def predict(directory, pixels, cancellation):
+        [row] = scheduler.schedule(None)
+        assert row["resource_ids"] == ["npu"] and row["state"] == "running"
+        assert pixels.shape == (1, 448, 448, 3)
+        return provision.scores
+
+    monkeypatch.setattr(xdna_tagging, "predict", predict)
+    [entry] = client.get(LIST).json()["data"]
+    assert entry["available"] and entry["capabilities"]["device"] == "npu"
+    payload = {"model": MODEL, "image": image_url()}
+    result = client.post(POST, json = payload)
+    assert result.status_code == 200
+    assert [t["label"] for t in result.json()["tags"]] == ["black_hair", "second"]
+    provision.scores = provision.scores[:, :-1]
+    assert client.post(POST, json = payload).status_code == 503
+
+    def unprepared(*args):
+        raise xdna_tagging.XdnaError("not-prepared")
+
+    monkeypatch.setattr(xdna_tagging, "predict", unprepared)
+    response = client.post(POST, json = payload)
+    assert response.status_code == 503 and "not-prepared" in response.text
+    assert not scheduler.schedule(None)

@@ -1,7 +1,8 @@
 # Local image tagging
 
 Studio can classify a single image with an owner-provisioned tagger. Each adapter
-runs an ONNX graph with ONNX Runtime on the CPU.
+runs an ONNX graph on the CPU by default. WD also supports an experimental
+[NPU-assisted worker on AMD XDNA 2](XDNA_TAGGING.md).
 
 | Model ID | Use | Categories | Ratings | Directory variable |
 |---|---|---|---|---|

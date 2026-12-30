@@ -179,13 +179,27 @@ def run_session(session, inputs, cancellation):
     return scores
 
 
+def uses_xdna(model):
+    return model == WD_V3 and os.getenv("UNSLOTH_WD_VIT_TAGGER_V3_DEVICE", "cpu").lower() == "npu"
+
+
 def wd_predict(directory, image, request, cancellation):
     import numpy as np
 
     cancellation.check()
-    session, name, labels, version = load_wd(directory)
-    cancellation.check()
-    scores = run_session(session, {name: wd_input(image)}, cancellation)
+    if uses_xdna(request.model):
+        from core.inference import xdna_tagging
+
+        labels, version = wd_vocabulary(directory / "selected_tags.csv")
+        try:
+            scores = xdna_tagging.predict(directory, wd_input(image), cancellation)
+        except xdna_tagging.XdnaError as exc:
+            logging.getLogger(__name__).warning("XDNA tagging unavailable (%s)", exc.code)
+            raise HTTPException(503, f"NPU-assisted tagging unavailable ({exc.code}).") from None
+    else:
+        session, name, labels, version = load_wd(directory)
+        cancellation.check()
+        scores = run_session(session, {name: wd_input(image)}, cancellation)
     if scores.shape != (1, len(labels)) or not np.all(np.isfinite(scores) & (scores >= 0) & (scores <= 1)):
         raise ValueError("Invalid WD probabilities")
     tags, ratings = [], []
@@ -227,6 +241,11 @@ class Tagger:
     recommended: bool = False
 
     def available(self, directory):
+        if self.predict is wd_predict and uses_xdna(WD_V3):
+            from core.inference import xdna_tagging
+
+            return (directory.is_absolute() and all((directory / name).is_file() for name in self.files)
+                    and xdna_tagging.runtime() is not None)
         return (
             directory.is_absolute()
             and all((directory / name).is_file() for name in self.files)
@@ -265,7 +284,7 @@ def catalog():
         {
             "model": model, "available": adapter.available(directory),
             "categories": adapter.categories, "recommended": adapter.recommended,
-            "capabilities": {"device": "cpu", "multi_label": True, "ratings": "rating" in adapter.categories},
+            "capabilities": {"device": "npu" if uses_xdna(model) else "cpu", "multi_label": True, "ratings": "rating" in adapter.categories},
         }
         for model, adapter, directory in enabled()
     ]}

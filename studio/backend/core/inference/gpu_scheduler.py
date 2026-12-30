@@ -62,13 +62,16 @@ class _Job:
 
     # Placement is chosen by the backend, independently of the workload.
     cpu: bool = False
+    npu: bool = False
     model: str | None = None
 
     @property
     def independent_of_chat(self):
-        return self.cpu or self.kind == "export"
+        return self.cpu or self.npu or self.kind == "export"
 
     def overlaps(self, other):
+        if self.npu or other.npu:
+            return self.npu and other.npu
         if self.cpu or other.cpu:
             return self.cpu and other.cpu
         # Export uses an independent worker. Only training tears it down,
@@ -91,10 +94,10 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
-    def _has_capacity(self, account, *, api_embedding = False, cpu = False):
+    def _has_capacity(self, account, *, api_embedding = False, cpu = False, npu = False):
         # CPU submissions cannot exhaust the GPU queue, or vice versa.
-        jobs = [j for j in self._jobs if j.cpu == cpu]
-        if cpu:
+        jobs = [j for j in self._jobs if j.cpu == cpu and j.npu == npu]
+        if cpu or npu:
             return len(jobs) < min(8, self._limit) and sum(
                 j.account == account for j in jobs
             ) < min(2, self._per_account)
@@ -190,7 +193,7 @@ class Scheduler:
         with self._lock:
             return [
                 {"kind": job.kind, "state": "running" if job.running else "waiting"}
-                for job in self._jobs if job.account == account and not job.cpu
+                for job in self._jobs if job.account == account and not job.cpu and not job.npu
             ]
 
     def schedule(self, account):
@@ -205,8 +208,8 @@ class Scheduler:
             }
             for item, row in rows.items():
                 # None overlaps every card, but does not identify an execution device.
-                if item.cpu:
-                    row["resource_ids"] = ["cpu"]
+                if item.cpu or item.npu:
+                    row["resource_ids"] = ["npu" if item.npu else "cpu"]
                     if item.model and account is None:
                         row["model_label"] = item.model
                 elif item.devices is None and item.kind != "export":
@@ -214,6 +217,7 @@ class Scheduler:
                 if account is None:
                     if item.running:
                         row["reason"] = (
+                            "NPU-assisted tagging." if item.npu else
                             "Running on the CPU independently of GPU work."
                             if item.cpu else "Resource lease granted."
                         )
@@ -256,6 +260,8 @@ class Scheduler:
             contenders = [j for j in contenders if j not in active]
         running = [other for other in contenders if other.running]
         if running:
+            if job.npu:
+                return "The NPU tagging worker is busy.", running
             if job.cpu:
                 return "The CPU worker is busy.", running
             return "Another job holds a conflicting resource lease.", running
@@ -283,6 +289,7 @@ class Scheduler:
         *,
         devices = None,
         cpu = False,
+        npu = False,
         model = None,
         account = None,
         background = False,
@@ -294,15 +301,17 @@ class Scheduler:
         """Run synchronous work off-loop. A cancelled caller cannot release a live worker's claim."""
         account = account or current_account_id()
         devices = None if devices is None else frozenset(devices)
+        if npu and (cpu or devices is not None):
+            raise ValueError("NPU placement is exclusive.")
         if cpu and devices is not None:
             raise ValueError("A CPU job cannot reserve GPU devices.")
-        job = _Job(kind, account, devices, background, self._clock(), cpu = cpu, model = model)
+        job = _Job(kind, account, devices, background, self._clock(), cpu = cpu, npu = npu, model = model)
 
         job.embedding_limit = embedding_limit
-        job.swap = None if cpu or kind == "embedding" else _swap.get()
+        job.swap = None if cpu or npu or kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
-        gate = None if job.cpu else current_load_gate()
-        resource = "CPU" if job.cpu else "GPU"
+        gate = None if job.cpu or job.npu else current_load_gate()
+        resource = "NPU" if npu else "CPU" if job.cpu else "GPU"
 
         def expired():
             return HTTPException(503, f"{resource} busy. Retry later.", headers = {"Retry-After": "5"})
@@ -341,7 +350,7 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu)
+                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu, npu = job.npu)
                 if admitted:
                     self._jobs.append(job)
             if not admitted:

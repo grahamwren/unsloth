@@ -4,8 +4,10 @@ An opt-in worker that runs WD ViT v3 on the NPU of a Ryzen AI 300 or Max system.
 **NPU-assisted**, not NPU-only: in the verified build 466 operators ran on the NPU in one
 partition and one ran on the CPU. Pre- and postprocessing also stay on the CPU.
 
-The backend is not connected to Studio's scheduler, tagger catalog or routes yet. Without the
-two variables below it does nothing.
+The owner can select this worker for the existing WD tagger. It has a separate queue
+with one active tagging job, up to eight admitted and at most two per account. It can
+run alongside CPU segmentation and GPU chat. Contention with other NPU applications,
+including FastFlowLM, has not been measured. RAM++ retains its own placement.
 
 ## Requirements
 
@@ -58,6 +60,20 @@ change any other process. The cap is a ceiling. The driver reported 271 MiB for 
 
    Compilation took 219 seconds and peaked at 4.74 GiB. `--verbose` shows the runtime's own
    output, which can contain local paths. Otherwise that output is discarded.
+
+4. After the hardware smoke test below, set these variables in the Studio environment
+   alongside the launcher and cache settings from step 2. Restart Studio.
+
+   ```bash
+   export UNSLOTH_WD_VIT_TAGGER_V3_DIR=/srv/models/wd-vit-tagger-v3
+   export UNSLOTH_WD_VIT_TAGGER_V3_DEVICE=npu
+   ```
+
+   Keep the matching `selected_tags.csv` beside `model.onnx`. Use the existing
+   [tagging API](IMAGE_TAGGING.md). The catalog reports `device: npu` for WD.
+   Availability checks configuration and file presence only. An unprepared cache
+   returns HTTP 503. Requests never trigger compilation or switch to CPU. Unset
+   the device variable and restart to restore CPU inference.
 
 ## Interface
 

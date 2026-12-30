@@ -25,7 +25,7 @@ _readers = threading.BoundedSemaphore(4)
 
 @router.get("/taggers")
 def taggers():
-    """List owner-enabled classifiers visible to this account and their CPU availability."""
+    """List owner-enabled classifiers visible to this account and their configured devices."""
     return image_tagging.catalog()
 
 
@@ -54,7 +54,7 @@ async def read_body(request: Request, schema):
 
 
 async def run_vision(request: Request, kind: str, model, work):
-    """Schedule local image analysis and retain the CPU slot until the worker exits."""
+    """Schedule local image analysis and retain the device slot until the worker exits."""
     cancellation = image_tagging.Cancellation()
 
     async def watch_disconnect():
@@ -72,8 +72,9 @@ async def run_vision(request: Request, kind: str, model, work):
 
     watcher = asyncio.create_task(watch_disconnect())
     try:
+        npu = kind == "image-tagging" and image_tagging.uses_xdna(model)
         return await scheduler.run(
-            kind, execute, model = model, cpu = True, timeout = 30, check = cancellation.check,
+            kind, execute, model = model, cpu = not npu, npu = npu, timeout = 30, check = cancellation.check,
         )
     except asyncio.CancelledError:
         cancellation.cancel()

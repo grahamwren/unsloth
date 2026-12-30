@@ -589,9 +589,13 @@ def snapshot(account, image_queue):
             ("image-tagging", loader, model, "Image tagger")
             for model, loader in image_tagging.cached_sessions()
         )
+        xdna = sys.modules.get("core.inference.xdna_tagging")
+        if xdna and xdna.status():
+            cached_models.append(("image-tagging", xdna, image_tagging.WD_V3, "NPU-assisted WD tagger"))
         for args in cached_models:
             resident = _resident(*args)
-            _publish(by_id, resident, {"cpu": None})
+            device = "npu" if args[1] is xdna else "cpu"
+            _publish(by_id, resident, {device: None})
             for row in jobs:
                 if row.get("model_label") == resident["name"] and row["state"] == "running":
                     row["model_id"] = resident["id"]

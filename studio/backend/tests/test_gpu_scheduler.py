@@ -1159,3 +1159,28 @@ async def test_vision_jobs_share_cpu_and_explain_contention():
         release.set()
         await asyncio.gather(*tasks)
     assert not queue.schedule(None)
+
+
+@pytest.mark.anyio
+async def test_npu_tagging_serializes_independently_of_cpu_and_gpu():
+    queue = Scheduler()
+    started, release = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        release.wait(8)
+
+    first = asyncio.create_task(queue.run("image-tagging", hold, npu = True, account = "one"))
+    try:
+        await until(started.is_set)
+        assert queue.snapshot("one") == []
+        assert await queue.run("image-tagging", lambda: True, cpu = True, timeout = 1)
+        with queue.chat_swap():
+            assert await queue.run("chat", lambda: True, timeout = 1)
+        with pytest.raises(HTTPException) as error:
+            await queue.run("image-tagging", lambda: True, npu = True, account = "two", timeout = 0.05)
+        assert error.value.status_code == 503 and "NPU" in error.value.detail
+    finally:
+        release.set()
+        await first
+    assert not queue.schedule(None)
