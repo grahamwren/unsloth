@@ -5,7 +5,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-import mcp_server
 from auth.authentication import get_current_subject
 from core.inference import gpu_scheduler, job_history
 from hub.utils.host_paths import response_leaks_host_path
@@ -65,13 +64,6 @@ PAYLOADS = {
     },
     SEGMENTERS: {"data": []},
 }
-
-
-@pytest.fixture(autouse = True)
-def registered(monkeypatch):
-    if schedule not in mcp_server.TOOL_MODULES:
-        modules = (*mcp_server.TOOL_MODULES, schedule)
-        monkeypatch.setattr(mcp_server, "TOOL_MODULES", modules)
 
 
 def _call(monkeypatch, name, args = None, overrides = None):

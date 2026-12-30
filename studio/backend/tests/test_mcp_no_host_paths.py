@@ -47,6 +47,7 @@ from .test_mcp_tools_loading import PAYLOADS as LOADING_PAYLOADS
 from .test_mcp_tools_plan_load import _world as plan_world
 from .test_mcp_tools_models import PAYLOADS as MODELS_PAYLOADS
 from .test_mcp_tools_recipe import PAYLOADS as RECIPE_PAYLOADS
+from .test_mcp_tools_schedule import PAYLOADS as SCHEDULE_PAYLOADS
 from .test_mcp_tools_status import PAYLOADS as STATUS_PAYLOADS
 from .test_mcp_tools_text import PAYLOADS as TEXT_PAYLOADS
 from .test_mcp_tools_training import PAYLOADS as TRAINING_PAYLOADS
@@ -89,6 +90,8 @@ APP_PAYLOADS = {
 # tool name -> (fake Studio routes, tool arguments), or a list of them
 CASES: dict[str, Any] = {
     "studio_status": (STATUS_PAYLOADS, {}),
+    "list_jobs": (SCHEDULE_PAYLOADS, {"history": "failed"}),
+    "list_compute_resources": (SCHEDULE_PAYLOADS, {}),
     "find_app_tools": (APP_PAYLOADS, {"query": "send"}),
     "use_app_tool": (APP_PAYLOADS, {"app_id": "a1", "tool": "send"}),
     "list_models": [

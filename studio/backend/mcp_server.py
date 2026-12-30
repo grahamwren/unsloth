@@ -22,6 +22,7 @@ from studio_mcp.tools import (
     jobs,
     library,
     models,
+    schedule,
     status,
     text,
     training,
@@ -32,6 +33,7 @@ INSTRUCTIONS = " ".join(
     (
         "Unsloth Studio runs local AI models for chat, embed, images, audio, transcribe, video, datasets, fine-tune and export.",
         "Call studio_status first to see what is loaded and running, and list_models to find models.",
+        "Use list_jobs for queue delays and failures and list_compute_resources for device activity.",
         "Load a model with load_model before chat, generate_image, generate_audio or generate_video; embed and transcribe fall back to Unsloth Studio's own embedding and speech-to-text models.",
         "Unsloth Studio may unload one model to fit another on the GPU, so load a model, generate, then unload_model before you switch kinds; speech-to-text models stay loaded beside them.",
         "load_model lists what it unloaded in evicted, so check studio_status before reusing a model you loaded earlier.",
@@ -54,6 +56,7 @@ TOOL_MODULES = (
     images,
     audio,
     video,
+    schedule,
     jobs,
     data,
     training,

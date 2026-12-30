@@ -23,6 +23,8 @@ READ_ONLY = {
     "plan_load",
     "studio_status",
     "system_one",
+    "list_jobs",
+    "list_compute_resources",
 }
 DESTRUCTIVE = {
     "cancel",
@@ -169,7 +171,7 @@ def test_the_catalog_is_the_registered_tools_in_order(fresh_access):
     ]
     assert [entry["name"] for entry in tool_catalog()] == registered
     assert list(tool_names()) == registered
-    assert len(registered) == 25
+    assert len(registered) == 27
     areas = {module.__name__.rsplit(".", 1)[-1] for module in TOOL_MODULES}
     assert {entry["area"] for entry in tool_catalog()} == areas
     assert tool_catalog()[0] == {"name": "studio_status", "area": "status"}
@@ -181,6 +183,17 @@ def test_by_default_the_middleware_lists_every_tool(fresh_access):
     wrapped = asyncio.run(mcp.list_tools())
     bare = asyncio.run(mcp.list_tools(run_middleware = False))
     assert [tool.name for tool in wrapped] == [tool.name for tool in bare]
+
+
+def test_scheduler_tools_can_be_disabled_independently(fresh_access):
+    names = {"list_jobs", "list_compute_resources"}
+    mcp = create_studio_mcp()
+    for name in names:
+        set_mcp_settings(disabled_tools = [name])
+        listed = {tool.name for tool in asyncio.run(mcp.list_tools())}
+        assert listed & names == names - {name}
+        with pytest.raises(ToolError, match = rf"^\[tool_disabled\] {name} "):
+            asyncio.run(mcp.call_tool(name, {}))
 
 
 def test_a_turned_off_tool_is_hidden_and_refused_in_process(fresh_access):
