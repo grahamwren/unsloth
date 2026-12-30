@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from core.inference import model_identity
 from studio_mcp.outputs import (
+    GpuDevice,
     PlanCoexistence,
     PlanContention,
     PlanEviction,
@@ -194,11 +195,17 @@ def _memory(evidence: Evidence) -> _Memory:
 
     estimate = evidence.estimate
     need = integer(estimate.get("gpu_bytes")) if estimate.get("available") is True else None
+    gpus = [r for r in _rows(evidence.schedule, "resources") or [] if r.get("kind") == "gpu"]
+    if as_dict(evidence.hardware).get("backend") not in CARD_BACKENDS or not gpus:
+        return _Memory("unknown", "gpu_memory_unknown", need, None)
+    # GPU usage alone cannot tell us how much system RAM is available.
+    if any((opt_text(row.get("detail")) or "").endswith(" shared") for row in gpus):
+        return _Memory("unknown", "shared_memory", need, None)
     free = []
     for row in _devices(evidence.hardware):
-        total, used = number(row.get("vram_total_gb")), number(row.get("vram_used_gb"))
-        if total is not None and used is not None:
-            free.append(int(max(total - used, 0.0) * GIB))
+        available = GpuDevice.from_route(row).free_gib()
+        if available is not None:
+            free.append(int(max(available, 0.0) * GIB))
     largest = max(free, default = None)
 
     def answer(likelihood: str, reason: str) -> _Memory:
@@ -206,12 +213,6 @@ def _memory(evidence: Evidence) -> _Memory:
 
     if not need:
         return answer("unknown", "no_memory_estimate")
-    gpus = [r for r in _rows(evidence.schedule, "resources") or [] if r.get("kind") == "gpu"]
-    if as_dict(evidence.hardware).get("backend") not in CARD_BACKENDS or not gpus:
-        return answer("unknown", "gpu_memory_unknown")
-    # Unsloth Studio never trusts a free figure for memory shared with the system.
-    if any((opt_text(row.get("detail")) or "").endswith(" shared") for row in gpus):
-        return answer("unknown", "shared_memory")
     if not free or len(free) != len(_devices(evidence.hardware)):
         return answer("unknown", "gpu_memory_unknown")
     margin = FIT_MARGIN_MIB * MIB

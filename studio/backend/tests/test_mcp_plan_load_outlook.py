@@ -143,6 +143,18 @@ def test_the_memory_figures_are_reported(monkeypatch):
     assert plan["coexistence"]["free_bytes"] == 20 * GIB
 
 
+def test_shared_pool_does_not_imply_free_gpu_memory(monkeypatch):
+    world = _seen(_world("fit", [KEPT]), detail = "112 GiB shared")
+    assert _plan(monkeypatch, world, BESIDE)["coexistence"].get("free_bytes") is None
+
+
+def test_use_driver_free_memory_before_subtracting(monkeypatch):
+    world = _seen(_world("fit", [KEPT]), gpus = [{**_gpu(), "vram_free_gb": 3}])
+    fit = _plan(monkeypatch, world, BESIDE)["coexistence"]
+    assert fit["free_bytes"] == 3 * GIB
+    assert _says(fit) == ("unlikely", "short_of_memory")
+
+
 def test_a_short_load_with_several_candidates_names_none(monkeypatch):
     world = _seen(_world("fit", [KEPT], image = FLUX_GGUF), need = 23 * GIB)
     plan = _plan(monkeypatch, world, BESIDE)
