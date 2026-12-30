@@ -6,6 +6,7 @@ import io
 import json
 import os
 import socket
+from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,6 +22,8 @@ from core.inference.image_tagging import Cancellation
 from routes import image_tagging as vision
 from routes.grounded_sam import router
 from utils import keyless_api_access
+from utils.account_context import OWNER
+from .test_inference_schedule import ALICE, PATH, client_for, drain_schedule_history  # noqa: F401
 from .mcp_harness import isolated_auth, owner_auth  # noqa: F401
 
 LIST = "/v1/images/segmenters"
@@ -153,27 +156,13 @@ def models(provision, monkeypatch):
 
     state.detector = Detector()
     loaded = (DetectorProcessor(), state.detector, SegmenterProcessor(), Segmenter())
-    monkeypatch.setattr(sam, "load_models", lambda *directories: loaded)
+    monkeypatch.setattr(sam, "load_models", lru_cache(maxsize = 1)(lambda *directories: loaded))
     return state
 
 
 @pytest.fixture
-def client(owner_auth, monkeypatch):
-    # The shared helpers land with the parent change. Use them as soon as they exist.
-    if not hasattr(vision, "run_vision"):
-
-        async def read_body(request, schema):
-            try:
-                return schema.model_validate_json(await request.body())
-            except ValidationError:
-                raise HTTPException(422, "Invalid request.") from None
-
-        async def run_vision(request, kind, model, work):
-            return work(Cancellation())
-
-        monkeypatch.setattr(vision, "read_body", read_body)
-        monkeypatch.setattr(vision, "run_vision", run_vision, raising = False)
-    key, _ = storage.create_api_key(username = "unsloth", name = "segment")
+def client(owner_auth):
+    key, _ = storage.create_api_key(username = "unsloth", name = "segment", access = "inference")
     app = FastAPI()
     app.include_router(router, prefix = "/v1")
     with TestClient(app, headers = {"Authorization": f"Bearer {key}"}) as client:
@@ -405,7 +394,7 @@ def test_weights_load_offline_from_safetensors_and_must_be_complete(tmp_path):
         sam._load_weights(Model, tmp_path)
 
 
-def test_provisioned_models_through_the_route(client, monkeypatch):
+def test_provisioned_models_through_the_route(owner_auth, monkeypatch):
     """Opt-in real CPU inference with the network blocked. Never fetches weights."""
     directories = [
         os.getenv("STUDIO_TEST_" + name.removeprefix("UNSLOTH_"))
@@ -418,6 +407,10 @@ def test_provisioned_models_through_the_route(client, monkeypatch):
         pytest.skip(
             "Set both STUDIO_TEST_*_DIR variables to run the offline Grounded SAM smoke test"
         )
+    import main
+
+    key, _ = storage.create_api_key(username = "unsloth", name = "segment", access = "inference")
+    client = TestClient(main.app, headers = {"Authorization": f"Bearer {key}"})
     monkeypatch.setenv(sam.DETECTOR_ENV, directories[0])
     monkeypatch.setenv(sam.SEGMENTER_ENV, directories[1])
 
@@ -435,7 +428,10 @@ def test_provisioned_models_through_the_route(client, monkeypatch):
     payload = body(image = url, labels = ["red square"])
     try:
         assert client.get(LIST).json()["data"][0]["available"]
-        response = client.post(POST, json = payload)
+        response = client.post(
+            POST, content = b" " * (1024 * 1024) + json.dumps(payload).encode(),
+            headers = {"Content-Type": "application/json"},
+        )
         assert response.status_code == 200, response.text
         result = response.json()
         best = result["segments"][0]
@@ -451,3 +447,28 @@ def test_provisioned_models_through_the_route(client, monkeypatch):
         assert [entry[2] for entry in sam.cached_models()] == [sam.MODEL]
     finally:
         sam.load_models.cache_clear()
+
+
+def test_segmentation_is_a_private_cpu_job(models):
+    with client_for(ALICE) as alice, client_for(OWNER) as owner:
+        alice.app.include_router(router, prefix = "/v1")
+        snapshots = []
+
+        def inspect_running():
+            if not snapshots:
+                snapshots.append(owner.get(PATH).json())
+
+        models.on_module = inspect_running
+        payload = body()
+        response = alice.post(POST, json = payload)
+        assert response.status_code == 200
+        [snapshot] = snapshots
+        [job] = [j for j in snapshot["jobs"] if j["kind"] == sam.KIND]
+        assert job["resource_ids"] == ["cpu"] and job["state"] == "running"
+        cpu = next(r for r in snapshot["resources"] if r["kind"] == "cpu")
+        assert any(r["name"] == sam.MODEL and r["id"] == job["model_id"] for r in cpu["residents"])
+        [row] = alice.get(PATH + "/history").json()["jobs"]
+        assert (row["kind"], row["state"]) == (sam.KIND, "completed")
+        assert owner.get(PATH + "/history").json()["jobs"] == []
+        for value in (payload["image"], "remote control", response.json()["segments"][0]["mask"]):
+            assert value not in repr((snapshot, row))

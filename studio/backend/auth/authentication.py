@@ -77,6 +77,7 @@ def _inference_key_may_call(credentials: HTTPAuthorizationCredentials) -> bool:
     # Owner-provisioned taggers accept inference keys even with keyless access off.
     return (method, normalize_request_path(path, root)) in {
         ("GET", "/v1/images/taggers"), ("POST", "/v1/images/tags"),
+        ("GET", "/v1/images/segmenters"), ("POST", "/v1/images/segments"),
     } or scope_covers(KEYLESS_SCOPE_INFERENCE, *route)
 
 

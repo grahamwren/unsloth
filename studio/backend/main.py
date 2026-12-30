@@ -536,6 +536,7 @@ from pathlib import Path
 from datetime import datetime
 
 from routes.image_tagging import router as image_tagging_router
+from routes.grounded_sam import router as grounded_sam_router
 from routes import (
     auth_router,
     chat_export_router,
@@ -2432,6 +2433,7 @@ app.include_router(audio_tools_router, prefix = "/api/inference", tags = ["infer
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(image_tagging_router, prefix = "/v1", tags = ["inference"])
+app.include_router(grounded_sam_router, prefix = "/v1", tags = ["inference"])
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(openai_fine_tuning_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])
