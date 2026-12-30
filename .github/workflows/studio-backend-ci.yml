@@ -118,7 +118,7 @@ on:
       - '.github/actions/**'
       - '.github/workflows/studio-backend-ci.yml'
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       # Main runs all backend workflows; test_push_filters_match_pull_request_filters.py checks filters match.
       - 'studio/**'

@@ -26,7 +26,7 @@ on:
       - 'MANIFEST.in'
       - '.github/scripts/retry-with-apt-lock.sh'
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - 'studio/**'
       - 'unsloth/**'

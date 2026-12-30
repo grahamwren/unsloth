@@ -15,7 +15,7 @@ on:
       - 'studio/backend/tests/fixtures/launch_plan/**'
       - '.github/workflows/studio-launch-plan-guard.yml'
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - 'studio/backend/core/inference/**'
       - 'studio/backend/routes/inference.py'

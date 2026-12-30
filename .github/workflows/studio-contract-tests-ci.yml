@@ -50,7 +50,7 @@ on:
       - 'studio/backend/utils/release_notes.py'
       - 'studio/backend/utils/update_status.py'
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - 'studio/**'
       - 'unsloth/**'

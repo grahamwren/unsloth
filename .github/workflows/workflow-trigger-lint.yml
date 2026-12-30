@@ -5,7 +5,7 @@ name: Workflow trigger lint
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 concurrency:
