@@ -23,6 +23,8 @@ READ_ONLY = {
     "plan_load",
     "studio_status",
     "system_one",
+    "tag_image",
+    "segment_image",
     "list_jobs",
     "list_compute_resources",
 }
@@ -173,7 +175,7 @@ def test_the_catalog_is_the_registered_tools_in_order(fresh_access):
     ]
     assert [entry["name"] for entry in tool_catalog()] == registered
     assert list(tool_names()) == registered
-    assert len(registered) == 27
+    assert len(registered) == 29
     areas = {module.__name__.rsplit(".", 1)[-1] for module in TOOL_MODULES}
     assert {entry["area"] for entry in tool_catalog()} == areas
     assert tool_catalog()[0] == {"name": "studio_status", "area": "status"}
@@ -187,8 +189,8 @@ def test_by_default_the_middleware_lists_every_tool(fresh_access):
     assert [tool.name for tool in wrapped] == [tool.name for tool in bare]
 
 
-def test_scheduler_tools_can_be_disabled_independently(fresh_access):
-    names = {"list_jobs", "list_compute_resources"}
+def test_vision_and_scheduler_tools_can_be_disabled_independently(fresh_access):
+    names = {"tag_image", "segment_image", "list_jobs", "list_compute_resources"}
     mcp = create_studio_mcp()
     for name in names:
         set_mcp_settings(disabled_tools = [name])

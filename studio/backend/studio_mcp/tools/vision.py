@@ -153,7 +153,7 @@ def _score(row: dict, key: str = "score") -> float:
 async def tag_image(
     image: ImageInput,
     model: Annotated[
-        Literal["ram_plus", "wd"],
+        Literal["ram_plus", "wd", RAM_PLUS, WD_V3],
         Field(
             description = '"ram_plus" (RAM++) for photos and general images; "wd" (WD ViT v3) for anime and '
             "illustration, with character tags and content ratings."
@@ -179,13 +179,13 @@ async def tag_image(
     max_queue_ms: MaxQueueMs = None,
     ctx: Optional[Context] = None,
 ) -> TagImageResult:
-    """Label what is in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) with a local tagger. Each score is an independent probability. No loaded model is needed and none is unloaded; nothing is saved."""
+    """Label what is in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) with a local tagger. Each score is an independent probability. Loads on demand."""
     payload, common = await _analyze(
         current_caller(),
         "/v1/images/tags",
         image,
         {
-            "model": TAGGERS[model],
+            "model": TAGGERS.get(model, model),
             # One extra shows whether the cap cut anything off.
             "top_k": top_k + 1,
             **present(
@@ -303,7 +303,7 @@ async def segment_image(
 ) -> ToolResult:
     """Find the objects that text ``labels`` name in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) with local Grounded SAM: a scored pixel box and a mask for each.
     Masks follow the JSON as black and white PNG images of width x height, white on the object; ``mask_index`` says which image belongs to a segment. A mask works as the mask_image of generate_image.
-    Coordinates are of the upright image, after any EXIF rotation. No loaded model is needed and none is unloaded; nothing is saved."""
+    Coordinates are of the upright image, after any EXIF rotation. Loads on demand."""
     _check_labels(labels)
     payload, common = await _analyze(
         current_caller(),

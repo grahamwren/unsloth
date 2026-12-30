@@ -747,15 +747,19 @@ token in chat.
 
 | Tool | What it does |
 |---|---|
-| `studio_status` | What is loaded, loading and running: chat, image, video, speech-to-text and embedding models, training, export and GPUs. |
-| `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
+| `studio_status` | What is loaded, loading and running: chat, image, video, speech-to-text and embedding models, training, export and GPUs. Includes a queue summary and NPU information when available. |
+| `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. Discover enabled Decision, tagging and segmentation models and their capabilities. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
 | `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (50 s by default) and lists what it unloaded. |
 | `unload_model` | Unload a model, or every chat, speech, image, video and speech-to-text model with `kind="all"`. The embedding model stays. |
-| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. `kind` is inferred as for `load_model`. |
+| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. Review available evidence for weight reuse, contention and coexistence before switching. `kind` is inferred as for `load_model`. |
 | `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. `kind` is inferred as for `load_model`. |
 | `chat` | Ask the loaded model, with optional images, thinking controls and a `response_format`. Reports progress and returns a `cancel_id`. |
 | `embed` | Embed up to 2048 texts, or rank them against a `query` and return the `top_k` best matches. |
-| `system_one` | Ask the Decision API typed questions. The Decision API must be on. |
+| `system_one` | Ask typed questions about text, images or audio with an enabled Decision model that supports those inputs. |
+| `tag_image` | Return scored tags for one image using an enabled RAM++ or WD model. |
+| `segment_image` | Find objects by label with Grounded SAM and return bounding boxes and optional masks. |
+| `list_jobs` | Inspect running and waiting work, reasons for delays and retained outcomes including failures. |
+| `list_compute_resources` | Inspect devices and the work assigned to them, including resident models when visible. |
 | `generate_image` | Text to image, image to image, inpaint, edit, reference, outpaint and upscale, one image or a batch of seeds or prompts. Left out, steps and guidance follow the loaded model. |
 | `generate_audio` | Clone, speak, edit, convert, music and separate, on the loaded model or a named `model`. |
 | `transcribe` | Speech to text, or translation to English; `speakers` labels who speaks, and `expected_text` adds a match score. |
@@ -772,6 +776,50 @@ token in chat.
 | `find_app_tools` | What the apps shared with agents can do. Listed only while an app is shared. |
 | `use_app_tool` | Run one tool of a shared app. |
 | `cancel` | Stop running work of a given kind; the kinds are listed in the tool's schema. |
+
+Use `list_models(kind="decision")` to check `input_modalities` before passing
+`audio` to `system_one`. A model such as D1 Omni accepts up to eight audio clips
+(40 MiB total). For example, use `"audio": [{"clip_id": "…"}]` to reference a
+gallery clip you can access. Use `kind="tagging"` or `kind="segmentation"` for
+image analysis. These three kinds require an explicit filter. Their catalogs
+report availability and capabilities, and leave `loaded` unknown.
+
+For a photo, use `list_models(kind="tagging")` to find an available [tagger](IMAGE_TAGGING.md).
+Pass the returned model ID to `tag_image`, or use `"ram_plus"` (default) or `"wd"`.
+Omit `general_threshold` to keep the calibrated RAM++ thresholds.
+Send a few relevant labels and the same image to
+[`segment_image`](GROUNDED_SAM.md). The owner provisions these models in advance.
+Neither tool installs weights. For a free-form description, use `chat` with a vision model.
+
+For example, with a PNG from the gallery, send these arguments to `segment_image`:
+
+```json
+{"image": {"gallery_id": "…"}, "labels": ["cat", "sofa"], "max_masks": 2}
+```
+
+Each detection includes a bounding box and mask area. The tool returns up to four
+PNG masks by default within a 1.5 MiB total limit. `mask_index` points into the
+returned images. Set `max_masks` to zero for metadata only.
+
+`embed`, `tag_image` and `segment_image` accept [service tiers](SERVICE_TIERS.md).
+For example, add `"service_tier": "flex"` for background indexing or
+`"service_tier": "priority", "max_queue_ms": 1500` for an interactive request.
+The server can lower the requested tier. The deadline limits time waiting to start,
+and running inference can take longer.
+
+Use `list_jobs` to diagnose a delay and `list_compute_resources` to see where work
+is running. Pass `history="failed"` to include past failures. Use the original job
+ID from the tool that started a job for `get_job` or `cancel`. IDs from `list_jobs`
+only identify entries in the schedule.
+
+API keys see their account’s queue and retained history. Other accounts can use
+the same hardware without appearing in those results. When `npu_visible` or
+`residents_complete` is false, the key lacks a full view of those resources.
+
+`plan_load` returns `contention`, `coexistence`, `weight_reuse` and an `evictions`
+entry for each candidate in `would_evict`. Each includes a likelihood and reason.
+GPU utilization of at least 20% is a hint of activity. Shared memory or incomplete
+measurements can leave fit unknown. A load plan reserves no capacity.
 
 Long work keeps running in Unsloth Studio when a tool call times out.
 Follow every long job with `get_job(kind=…, id=…, wait_s=…)`: it checks every 2 s and returns once the job finishes, its status changes (for an export or a training run, also its phase), or `wait_s` runs out.

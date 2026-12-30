@@ -27,12 +27,14 @@ from studio_mcp.tools import (
     text,
     training,
     video,
+    vision,
 )
 
 INSTRUCTIONS = " ".join(
     (
         "Unsloth Studio runs local AI models for chat, embed, images, audio, transcribe, video, datasets, fine-tune and export.",
         "Call studio_status first to see what is loaded and running, and list_models to find models.",
+        "Use tag_image for labels and segment_image for masks with configured vision models.",
         "Use list_jobs for queue delays and failures and list_compute_resources for device activity.",
         "Load a model with load_model before chat, generate_image, generate_audio or generate_video; embed and transcribe fall back to Unsloth Studio's own embedding and speech-to-text models.",
         "Unsloth Studio may unload one model to fit another on the GPU, so load a model, generate, then unload_model before you switch kinds; speech-to-text models stay loaded beside them.",
@@ -56,6 +58,7 @@ TOOL_MODULES = (
     images,
     audio,
     video,
+    vision,
     schedule,
     jobs,
     data,

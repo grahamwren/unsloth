@@ -49,12 +49,6 @@ SEGMENTS = "/v1/images/segments"
 SIZE = (40, 20)
 
 
-@pytest.fixture(autouse = True)
-def registered(monkeypatch):
-    if vision not in mcp_server.TOOL_MODULES:
-        monkeypatch.setattr(mcp_server, "TOOL_MODULES", (*mcp_server.TOOL_MODULES, vision))
-
-
 def _png(columns = 10, size = SIZE, mode = "1"):
     """A mask whose left ``columns`` are white."""
     image = Image.new(mode, size, 0)
@@ -114,6 +108,13 @@ def _segment_call(monkeypatch, answer, args = None, **client):
 def _error(result):
     assert result["isError"] is True, result
     return result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("model", [RAM_PLUS, vision.WD_V3])
+def test_tag_image_accepts_discovered_model_ids(monkeypatch, model):
+    result, studio = _tag_call(monkeypatch, _tagged(model = model), {"model": model})
+    assert not result["isError"]
+    assert bodies(studio, TAGS)[0]["model"] == model
 
 
 def test_tags_default_to_ram_plus_with_its_own_cutoffs(monkeypatch):
