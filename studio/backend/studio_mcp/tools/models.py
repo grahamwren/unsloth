@@ -944,7 +944,8 @@ async def plan_load(
     """Preview a load_model call (same arguments), or list a GGUF repo's quantizations, without loading or downloading.
     ``variants``: the quantizations, their size and whether each is downloaded. ``download_bytes``: still to download. ``est_gpu_bytes``: GPU memory of a downloaded GGUF chat model.
     ``would_evict``: the loaded models it would unload; an upper bound when ``would_evict_exact`` is false.
-    ``would_refuse``: the load may be refused because Unsloth Studio is set to unload nothing; unload_model(kind="all"), alongside=true or device="cpu" avoid that."""
+    ``would_refuse``: the load may be refused because Unsloth Studio is set to unload nothing; unload_model(kind="all"), alongside=true or device="cpu" avoid that.
+    Four more answers are each ``likely``, ``unlikely`` or ``unknown``, with a ``reason``; none is a promise, and ``unknown`` means Unsloth Studio does not report enough to say. ``contention``: work running now would compete with it (``work`` lists only your own). ``coexistence``: every other loaded model stays loaded. ``weight_reuse``: the model is already in memory, so the load is answered at once. ``evictions``: how likely each ``would_evict`` model is to go, and the memory it holds."""
     caller = current_caller()
     catalog = _catalog_lookup(caller, model)
 

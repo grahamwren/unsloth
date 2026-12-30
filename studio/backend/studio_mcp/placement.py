@@ -13,6 +13,7 @@ from typing import Any, Optional
 from fastmcp.exceptions import ToolError
 
 from core.inference import model_identity
+from studio_mcp import load_outlook
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route, tool_error
 from studio_mcp.forward import forward
@@ -41,7 +42,11 @@ MEDIA_PROGRESS = {
 _H3_ROW = r"minimax_h3_{task}(?:_pruned)?-(.+)$"
 STT_STATUS = "/api/inference/audio/stt/status"
 IN_FLIGHT = ("running", "cancelling")
+SCHEDULE = "/api/inference/schedule"
+HARDWARE = "/api/train/hardware"
 READ_S = 15.0
+# The first hardware read can wait on GPU detection, and the plan is complete without it.
+EXTRA_READ_S = 5.0
 PARTIAL_MESSAGE = "this variant is still downloading or incomplete; wait for it or redownload it"
 
 
@@ -415,9 +420,11 @@ def predict(
     return upper + [s for s in off_set if s not in upper], False, False
 
 
-async def _bounded(caller: Caller, path: str) -> Any:
+async def _bounded(caller: Caller, path: str, seconds: Optional[float] = None) -> Any:
     try:
-        return await asyncio.wait_for(try_json(caller, path), READ_S)
+        return await asyncio.wait_for(
+            try_json(caller, path), READ_S if seconds is None else seconds
+        )
     except asyncio.TimeoutError:
         return None
 
@@ -452,12 +459,16 @@ async def plan_load(
         "gpu_layers": gpu_layers,
     }
     check_placement(kind, **where)
+    own_settings = (
+        device not in (None, "auto") or gpu_layers is not None or kv_cache_type is not None
+    )
     h3_task = (knobs or {}).get("h3_task")
     listings: dict[str, Any] = {}
     await require_cpu_gguf(caller, kind, model, variant, device, gpu_layers, listings)
     await refuse_partial_variant(caller, model, kind, variant, listings, h3_task)
-    status, image, video, stt = await asyncio.gather(
-        *(_bounded(caller, path) for path in (STATUS, *MEDIA_STATUS.values(), STT_STATUS))
+    status, image, video, stt, schedule, hardware = await asyncio.gather(
+        *(_bounded(caller, path) for path in (STATUS, *MEDIA_STATUS.values(), STT_STATUS)),
+        *(_bounded(caller, path, EXTRA_READ_S) for path in (SCHEDULE, HARDWARE)),
     )
     repo, variant = _split(model, variant)
     rows: list[dict] = []
@@ -472,6 +483,7 @@ async def plan_load(
         if rows or repo.lower().endswith(".gguf"):
             device = "cpu" if gpu_layers == 0 else "gpu"
     download = est = None
+    estimate: dict = {}
     if row is not None:
         download = (
             0
@@ -520,6 +532,7 @@ async def plan_load(
         est = integer(estimate.get("gpu_bytes")) if estimate.get("available") is True else None
     slots = residents(status, image, video, stt)
     mode = multi_model_mode(status)
+    has_vision = listing is None or as_dict(listing).get("has_vision") is True
     would_evict, exact, refuse = predict(
         kind = kind,
         model = repo,
@@ -528,7 +541,7 @@ async def plan_load(
         mode = mode,
         status = status,
         slots = slots,
-        has_vision = listing is None or as_dict(listing).get("has_vision") is True,
+        has_vision = has_vision,
     )
     slot_kind = "llm" if kind in CHAT_KINDS else kind
     unpinned = any(s.kind != slot_kind for s in would_evict)
@@ -537,6 +550,41 @@ async def plan_load(
     loading = bool(strings(as_dict(status).get("loading")))
     if unlisted or unpinned or loading or not all(isinstance(read, dict) for read in reads):
         exact = False
+    if kind == "stt":
+        on_gpu = None
+    elif kind in CHAT_KINDS and device == "cpu":
+        # Without a listing the model may have a projector, which uses the GPU.
+        on_gpu = None if listing is None else has_vision
+    else:
+        # A native audio load may still fall back to the CPU.
+        on_gpu = None if kind in ("tts", "audio") else True
+    joins_on_cpu = alongside is None and mode == "always" and device == "cpu"
+    evidence = load_outlook.Evidence(
+        slot_kind = slot_kind,
+        model = repo,
+        status = status,
+        image = image,
+        video = video,
+        stt = stt,
+        schedule = schedule,
+        hardware = hardware,
+        estimate = estimate,
+        slots = slots,
+        would_evict = would_evict,
+        exact = exact,
+        refuse = refuse,
+        mode = mode,
+        on_gpu = on_gpu,
+        alongside = alongside is True or joins_on_cpu,
+        listed = isinstance(listing, dict) or repo.lower().endswith(".gguf"),
+        quant = opt_text(as_dict(row).get("quant")),
+        quant_asked = variant is not None,
+        filename = opt_text(as_dict(row).get("filename")) if variant else None,
+        h3_task = h3_task,
+        manual_layers = gpu_layers is not None,
+        own_settings = own_settings,
+    )
+    reuse = load_outlook.weight_reuse(evidence)
     return PlanLoadResult(
         model = repo,
         kind = kind,
@@ -550,4 +598,8 @@ async def plan_load(
         would_evict = would_evict,
         would_evict_exact = exact,
         would_refuse = refuse,
+        contention = load_outlook.contention(evidence),
+        coexistence = load_outlook.coexistence(evidence, reuse),
+        weight_reuse = reuse,
+        evictions = load_outlook.evictions(evidence, reuse),
     )

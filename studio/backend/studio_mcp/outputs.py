@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Optional, TypeVar, Union, get_args, get_origin
 
 from pydantic import AfterValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
 
@@ -377,6 +377,46 @@ class PlanVariant(ToolOutput):
     partial: bool = False
 
 
+# unknown whenever the caller cannot see enough to say.
+Likelihood = Literal["likely", "unlikely", "unknown"]
+
+
+class PlanWork(ToolOutput):
+    kind: RouteText
+    state: RouteText
+    count: int
+
+
+class PlanContention(ToolOutput):
+    likelihood: Likelihood = "unknown"
+    reason: RouteText = "status_unavailable"
+    # The caller's own work only; another account's shows up in gpu_utilization_pct alone.
+    work: list[PlanWork] = []
+    # The busiest GPU, one sample.
+    gpu_utilization_pct: Optional[float] = None
+
+
+class PlanCoexistence(ToolOutput):
+    likelihood: Likelihood = "unknown"
+    reason: RouteText = "status_unavailable"
+    need_bytes: Optional[int] = None
+    # On the GPU with the most free memory.
+    free_bytes: Optional[int] = None
+
+
+class PlanWeightReuse(ToolOutput):
+    likelihood: Likelihood = "unknown"
+    reason: RouteText = "status_unavailable"
+    resident: Optional[SlotModel] = None
+
+
+class PlanEviction(SlotModel):
+    likelihood: Likelihood = "unknown"
+    reason: RouteText = "status_unavailable"
+    # GPU memory or RAM, as Unsloth Studio measured or estimated it.
+    held_bytes: Optional[int] = None
+
+
 class PlanLoadResult(ToolOutput):
     model: RouteText
     kind: RouteText
@@ -389,6 +429,11 @@ class PlanLoadResult(ToolOutput):
     # False when would_evict is an upper bound.
     would_evict_exact: bool = True
     would_refuse: bool = False
+    contention: PlanContention = PlanContention()
+    coexistence: PlanCoexistence = PlanCoexistence()
+    weight_reuse: PlanWeightReuse = PlanWeightReuse()
+    # One row per would_evict entry, in the same order.
+    evictions: list[PlanEviction] = []
 
 
 class Usage(ToolOutput):
