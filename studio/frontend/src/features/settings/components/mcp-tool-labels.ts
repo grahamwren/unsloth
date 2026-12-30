@@ -18,6 +18,10 @@ export const MCP_TOOL_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
   transcribe: "settings.mcp.toolLabels.transcribe",
   analyze_audio: "settings.mcp.toolLabels.analyzeAudio",
   generate_video: "settings.mcp.toolLabels.generateVideo",
+  tag_image: "settings.mcp.toolLabels.tagImage",
+  segment_image: "settings.mcp.toolLabels.segmentImage",
+  list_jobs: "settings.mcp.toolLabels.listJobs",
+  list_compute_resources: "settings.mcp.toolLabels.listComputeResources",
   run_recipe: "settings.mcp.toolLabels.runRecipe",
   get_job: "settings.mcp.toolLabels.getJob",
   datasets: "settings.mcp.toolLabels.datasets",
@@ -46,6 +50,10 @@ export const MCP_TOOL_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKey>>
   transcribe: "settings.mcp.toolDescriptions.transcribe",
   analyze_audio: "settings.mcp.toolDescriptions.analyzeAudio",
   generate_video: "settings.mcp.toolDescriptions.generateVideo",
+  tag_image: "settings.mcp.toolDescriptions.tagImage",
+  segment_image: "settings.mcp.toolDescriptions.segmentImage",
+  list_jobs: "settings.mcp.toolDescriptions.listJobs",
+  list_compute_resources: "settings.mcp.toolDescriptions.listComputeResources",
   run_recipe: "settings.mcp.toolDescriptions.runRecipe",
   get_job: "settings.mcp.toolDescriptions.getJob",
   datasets: "settings.mcp.toolDescriptions.datasets",
@@ -94,7 +102,7 @@ const MCP_TOOL_GROUPS: readonly {
   {
     id: "generate",
     labelKey: "settings.mcp.tools.groups.generate",
-    areas: ["text", "images", "audio", "video"],
+    areas: ["text", "images", "audio", "video", "vision"],
   },
   {
     id: "training",
@@ -114,7 +122,7 @@ const MCP_TOOL_GROUPS: readonly {
   {
     id: "jobs",
     labelKey: "settings.mcp.tools.groups.jobs",
-    areas: ["jobs", "cancel"],
+    areas: ["jobs", "schedule", "cancel"],
   },
 ];
 
