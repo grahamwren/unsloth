@@ -758,6 +758,7 @@ token in chat.
 | `system_one` | Ask typed questions about text, images or audio with an enabled Decision model that supports those inputs. |
 | `tag_image` | Return scored tags for one image using an enabled RAM++ or WD model. |
 | `segment_image` | Find objects by label with Grounded SAM or SAM 3.1 and return bounding boxes and optional masks. |
+| `segment_and_upload` | `segment_image` that also uploads each mask to your own storage. |
 | `list_jobs` | Inspect running and waiting work, reasons for delays and retained outcomes including failures. |
 | `list_compute_resources` | Inspect devices and the work assigned to them, including resident models when visible. |
 | `generate_image` | Text to image, image to image, inpaint, edit, reference, outpaint and upscale, one image or a batch of seeds or prompts. Left out, steps and guidance follow the loaded model. |
@@ -768,6 +769,7 @@ token in chat.
 | `get_job` | The state of a video, recipe, export, training or load job. With `wait_s` it waits for the job to finish or move on. |
 | `list_media` | Earlier images, audio clips, videos, transcripts and saved voices, a page at a time. |
 | `voices` | List, save, rename and delete saved voices. |
+| `upload_media` | Upload saved images, audio clips and finished videos to [your own storage](#uploads-to-your-own-storage). |
 | `run_recipe` | Validate, preview or run a Data Recipe. |
 | `datasets` | List, check, upload, download and follow training datasets, and upload image datasets for image LoRA training. |
 | `start_training` | Start LLM, text-to-speech or image LoRA training. A config with no dataset or an unknown setting is refused. Follow it with `get_job`. |
@@ -947,6 +949,95 @@ Tool results never contain paths on the Unsloth Studio computer. Checkpoints are
 `<run folder>` or `<run folder>/checkpoint-N`. Exports are named relative to
 Unsloth Studio's exports folder, and `export_model` takes only a relative
 `save_directory`.
+
+### Uploads to your own storage
+
+An agent can have Unsloth Studio send results straight to an object store such as S3,
+Cloudflare R2 or Google Cloud Storage. The agent makes a signed `PUT` URL for each file
+and passes the URLs to a tool. Nothing is uploaded unless a call brings upload URLs.
+
+**Turn it on.** Uploads are off until the server owner lists the allowed storage
+origins and restarts Unsloth Studio:
+
+```sh
+UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://my-bucket.s3.us-east-1.amazonaws.com,https://storage.googleapis.com" unsloth studio
+```
+
+Each entry is an exact `https://host` or `https://host:port`, with no path, trailing
+slash or wildcard. One bad entry turns all uploads off, and the error says so. The list
+is separate from every other setting and applies to all accounts. On a shared host such as
+`storage.googleapis.com` it allows every bucket there, so prefer an origin that names
+your bucket. Turning `upload_media` off in **Choose tools** stops all uploads,
+including the ones below.
+
+**Storage on your tailnet.** An origin that resolves to a private address is refused. For
+an S3-compatible server such as Garage on a Tailscale address, also fix its address:
+
+```sh
+UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://storage.example.com"
+UNSLOTH_STUDIO_MCP_MEDIA_PINS="https://storage.example.com=100.64.0.10"
+```
+
+Entries are separated by commas. Each names one exact host on port 443 and one IPv4
+address in Tailscale's `100.64.0.0/10` range. DNS is skipped for that host only, and its
+TLS certificate must still be valid for the hostname. A pin never allows an origin by
+itself, and one bad entry turns uploads off. Path-style URLs such as
+`https://storage.example.com/my-bucket/fox.png?X-Amz-…` work, and are sent exactly as given.
+
+**Which tool to use**
+
+| Files | Call |
+|---|---|
+| Saved images, audio clips and finished videos | `upload_media`, up to 16 items by ID |
+| Images as they are generated | `generate_image` with `upload_urls` |
+| Audio as it is generated | `generate_audio` with `upload_urls` |
+| Segmentation masks | `segment_and_upload` with `mask_upload_urls` |
+
+```json
+{"items": [
+  {"kind": "image", "id": "…", "upload_url": "https://my-bucket.s3.us-east-1.amazonaws.com/fox.png?X-Amz-…"},
+  {"kind": "video", "id": "…", "upload_url": "https://my-bucket.s3.us-east-1.amazonaws.com/fox.mp4?X-Amz-…"}
+]}
+```
+
+`upload_media` takes only IDs from your account's galleries, never a file path or a
+source URL. `generate_video` takes no upload URLs, because a queued job would have to
+keep them: wait for the video with `get_job`, then call `upload_media`. `segment_image`
+stays read-only. Masks are not saved in Unsloth Studio, so `segment_and_upload` is the
+way to keep them. It returns no inline masks unless you set `max_masks`.
+
+**Sign the URL** for `PUT` and, if the signature covers it, for the `Content-Type` that
+is sent: `image/png` for images and masks, `audio/wav` for audio, `video/mp4` for video.
+The original bytes are sent with a `Content-Length` and no custom headers. A URL
+that needs one, such as Azure's `x-ms-blob-type` or a signed `x-amz-meta-…`, is refused by
+the storage. Generation can take minutes, so give those URLs enough time, or generate
+first and call `upload_media` after.
+
+**Read the result.** `uploads` has one entry per file, and `index` is its position in the
+images, clips, segments or items:
+
+| `status` | Meaning |
+|---|---|
+| `uploaded` | The storage confirmed it. `mime_type` and `bytes` say what was sent. |
+| `failed` | `error` and `message` say why, with the storage's `http_status` when it answered. |
+| `unconfirmed` | The whole file was sent but no answer came. Check the storage before trying again. |
+| `no_url` | There were more results than URLs. |
+| `unused` | There were more URLs than results. That URL was not touched. |
+
+A failed upload never fails the call or loses a saved result, so make a new URL and pass
+the ID to `upload_media`. An unsaved clip (`saved: false`) or a mask has no ID and must be made again.
+Uploads are never retried. A `PUT` replaces whatever is already at its URL, and
+two URLs for the same path in one call are refused before any work starts.
+
+**Limits.** 256 MiB per file, 120 s per upload and 200 s for all uploads in a call, with
+four at a time across the server. A call takes up to 32 URLs for images or clips and 50
+for masks. A long batch can need a longer client timeout.
+
+**Security.** Connections use verified TLS to public addresses or a pinned Tailscale
+address, so other storage on your LAN or behind a proxy does not work. Redirects are not followed, and no credentials are sent.
+Signed URLs are never logged, saved or repeated in results and errors, but your agent's
+own transcript may keep them, so give them short lifetimes. Unsloth Studio's own chat
+has no upload tools or options.
 
 ### Prompts
 

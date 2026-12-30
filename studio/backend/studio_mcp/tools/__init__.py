@@ -19,6 +19,8 @@ READ_ONLY = ToolAnnotations(readOnlyHint = True, openWorldHint = False)
 DESTRUCTIVE = ToolAnnotations(readOnlyHint = False, destructiveHint = True, openWorldHint = False)
 WRITES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = False)
 PUBLISHES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = True)
+# A signed PUT replaces whatever is at its URL, which Unsloth Studio cannot see.
+UPLOADS = ToolAnnotations(readOnlyHint = False, destructiveHint = True, openWorldHint = True)
 EXPORT_STATUS = "/api/export/status"
 
 

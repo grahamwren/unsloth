@@ -30,6 +30,8 @@ def test_chat_withholds_each_tool_by_its_facts_and_never_names_one():
         "cancel",
         "find_app_tools",
         "use_app_tool",
+        "segment_and_upload",
+        "upload_media",
     }
     tools = _texts(CHAT)
     assert not absent & set(tools)

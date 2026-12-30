@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Any, Optional
 
 from fastmcp.exceptions import PromptError
 from fastmcp.server.middleware import Middleware
@@ -22,6 +22,26 @@ TAG = "tool_disabled"
 
 def disabled_message(name: str) -> str:
     return f"{name} is turned off in Unsloth Studio. The owner can turn it on in Settings > Agents."
+
+
+class _Url(str):
+    """Reads as itself but prints as ``<url>``: an invalid-argument error quotes its input's repr,
+    and a URL can be signed."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "'<url>'"
+
+
+def _unquotable(value: Any) -> Any:
+    if isinstance(value, str):
+        return _Url(value) if "://" in value else value
+    if isinstance(value, dict):
+        return {key: _unquotable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unquotable(item) for item in value]
+    return value
 
 
 async def _disabled() -> Optional[frozenset[str]]:
@@ -52,6 +72,11 @@ class StudioToolAccess(Middleware):
         # fastmcp reports unknown names.
         if name in tool_names() and _off(name, await _disabled()):
             raise tool_error(disabled_message(name), tag = TAG)
+        if context.message.arguments:
+            message = context.message.model_copy(
+                update = {"arguments": _unquotable(context.message.arguments)}
+            )
+            context = context.copy(message = message)
         return text_without_nulls(await call_next(context))
 
     async def on_list_prompts(self, context, call_next):

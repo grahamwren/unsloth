@@ -30,9 +30,20 @@ READ_ONLY = {
 }
 DESTRUCTIVE = {
     "cancel",
+    "segment_and_upload",
     "unload_model",
+    "upload_media",
     "use_app_tool",
     "voices",
+}
+# These can reach outside Unsloth Studio; the generators only with upload_urls.
+OPEN_WORLD = {
+    "export_model",
+    "generate_audio",
+    "generate_image",
+    "segment_and_upload",
+    "upload_media",
+    "use_app_tool",
 }
 OTHERS = {
     "analyze_audio",
@@ -61,7 +72,7 @@ def test_studio_mcp_registers_control_plane_tools():
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
-        assert hints.openWorldHint is (name in ("export_model", "use_app_tool")), name
+        assert hints.openWorldHint is (name in OPEN_WORLD), name
         assert hints.readOnlyHint is (name in READ_ONLY), name
         # MCP reads an unset hint as destructive, so tools that only add work say so.
         if name not in READ_ONLY:
@@ -77,7 +88,11 @@ SCHEMA_FACTS = [
     ("system_one", "parameters/properties/model/default", "default"),
     ("system_one", "parameters/properties/images/maxItems", 4),
     ("system_one", "parameters/properties/audio/maxItems", 8),
-    ("embed", "parameters/properties", lambda props: {"service_tier", "max_queue_ms"} <= props.keys()),
+    (
+        "embed",
+        "parameters/properties",
+        lambda props: {"service_tier", "max_queue_ms"} <= props.keys(),
+    ),
     ("generate_image", "output_schema/properties/images/type", "array"),
     ("generate_image", "output_schema/additionalProperties", False),
     ("generate_audio", "output_schema/additionalProperties", False),
@@ -175,7 +190,7 @@ def test_the_catalog_is_the_registered_tools_in_order(fresh_access):
     ]
     assert [entry["name"] for entry in tool_catalog()] == registered
     assert list(tool_names()) == registered
-    assert len(registered) == 29
+    assert len(registered) == 31
     areas = {module.__name__.rsplit(".", 1)[-1] for module in TOOL_MODULES}
     assert {entry["area"] for entry in tool_catalog()} == areas
     assert tool_catalog()[0] == {"name": "studio_status", "area": "status"}

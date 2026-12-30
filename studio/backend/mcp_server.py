@@ -26,6 +26,7 @@ from studio_mcp.tools import (
     status,
     text,
     training,
+    upload,
     video,
     vision,
 )
@@ -65,6 +66,7 @@ TOOL_MODULES = (
     training,
     export,
     library,
+    upload,
     apps,
     cancel,
 )

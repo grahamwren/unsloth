@@ -501,6 +501,31 @@ class ImageResult(ToolOutput):
     images: list[ImageItem]
 
 
+class UploadStatus(ToolOutput):
+    # Position of the file and of its upload URL, from 0. The URL itself is never repeated.
+    index: int
+    id: Optional[RouteText] = None
+    # unconfirmed: the whole file was sent and no answer came. no_url: a result without a URL.
+    # unused: a URL without a result, which was not touched.
+    status: Literal["uploaded", "failed", "unconfirmed", "no_url", "unused"]
+    # Sign the URL for this Content-Type when the signature covers it.
+    mime_type: Optional[str] = None
+    bytes: Optional[int] = None
+    http_status: Optional[int] = None
+    error: Optional[str] = None
+    message: Optional[str] = None
+
+
+class UploadMediaResult(ToolOutput):
+    uploads: list[UploadStatus]
+
+
+class UploadedImageResult(ImageResult):
+    """Only for a call with upload_urls; without them the result stays an ImageResult."""
+
+    uploads: list[UploadStatus] = []
+
+
 class ImageRow(ToolOutput):
     id: RouteText
     url: str
@@ -550,6 +575,12 @@ class AudioResult(ToolOutput):
             },
         )
         return super().from_route(payload, **overrides)
+
+
+class UploadedAudioResult(AudioResult):
+    """Only for a call with upload_urls; without them the result stays an AudioResult."""
+
+    uploads: list[UploadStatus] = []
 
 
 class AudioRow(ToolOutput):

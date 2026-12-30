@@ -17,7 +17,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from pydantic import Field
 
-from studio_mcp import loading
+from studio_mcp import loading, uploads
 from studio_mcp.audio_runs import _CANCELLED, _RUNS, _Run, _forget_old_cancels
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_audio, raise_for_route
@@ -46,9 +46,11 @@ from studio_mcp.outputs import (
     AudioResult,
     TranscriptResult,
     TranscriptSegment,
+    UploadedAudioResult,
 )
+from studio_mcp.profile import CallerProfile
 from studio_mcp.progress import with_heartbeat
-from studio_mcp.tools import WRITES, opt_text, present, route_json, strings, try_json
+from studio_mcp.tools import PUBLISHES, WRITES, opt_text, present, route_json, strings, try_json
 
 _WAV_BYTES_PER_SAMPLE = 2
 
@@ -293,6 +295,10 @@ async def generate_audio(
         Optional[int], Field(ge = 32, le = 1024, description = "Unused for audio, which has no preview.")
     ] = None,
     options: Optional[dict[str, Any]] = None,
+    upload_urls: Annotated[
+        Optional[list[str]],
+        Field(max_length = 32, description = uploads.URLS_DESCRIPTION.format(what = "clip")),
+    ] = None,
     ctx: Optional[Context] = None,
 ) -> ToolResult:
     """Run an Audio page workflow with the loaded audio model or with ``model`` (an id from list_models(workflow=...)), which is loaded first when "Switch model by request" is on in Settings > API. Clips go to Audio history and return as links, or inline up to 1.5 MiB with return_media="inline".
@@ -302,6 +308,7 @@ async def generate_audio(
     if workflow == "clone" and reference is None:
         raise ToolError("clone needs reference: the voice to speak in, as a clip or a voice_id.")
     caller = current_caller()
+    destinations = await uploads.plan(caller, upload_urls) if upload_urls else ()
     inputs: dict[str, Any] = {}
     for key, audio in (
         ("reference", reference),
@@ -342,6 +349,7 @@ async def generate_audio(
     if not isinstance(payload, dict):
         raise ToolError("Unsloth Studio returned no audio")
     clips, contents = [], []
+    unsaved: list[uploads.Source] = []
     for row in payload.get("clips") or []:
         if not isinstance(row, dict) or not opt_text(row.get("id")):
             continue
@@ -360,21 +368,27 @@ async def generate_audio(
             data = base64.b64decode(fallback["data"], validate = True)
         except (binascii.Error, ValueError):
             raise ToolError("Unsloth Studio returned unreadable audio") from None
+        mime = f"audio/{opt_text(fallback.get('format')) or 'wav'}"
+        # Not in the gallery, so this call is the only chance to upload it.
+        unsaved.append(uploads.Bytes(data, mime))
         too_large = (
             f"Unsloth Studio could not save the clip to Audio history, and at "
             f"{len(data) / (1024 * 1024):.1f} MiB it is too large to return inline."
         )
         if len(data) <= INLINE_CAP:
-            contents.append(
-                audio_content(data, f"audio/{opt_text(fallback.get('format')) or 'wav'}")
-            )
-        elif clips:
+            contents.append(audio_content(data, mime))
+        elif clips or destinations:
             payload["warnings"] = [*(payload.get("warnings") or []), too_large]
         else:
             raise ToolError(too_large)
     if not clips and saved:
         raise ToolError("Unsloth Studio returned no audio")
-    return media_result(contents, AudioResult.from_route(payload, clips = clips, saved = saved))
+    if not destinations:
+        return media_result(contents, AudioResult.from_route(payload, clips = clips, saved = saved))
+    sources = [*(uploads.GalleryItem("audio", clip.id) for clip in clips), *unsaved]
+    sent = await uploads.send(caller, sources, destinations)
+    result = UploadedAudioResult.from_route(payload, clips = clips, saved = saved, uploads = sent)
+    return media_result(contents, result)
 
 
 MULTIPART_LIMIT = 25 * 1024 * 1024
@@ -674,8 +688,13 @@ async def analyze_audio(
     return AnalysisResult.from_route(payload)
 
 
+def narrow(name: str, parameters: dict[str, Any], profile: CallerProfile) -> dict[str, Any]:
+    return uploads.narrow(parameters, profile)
+
+
+# PUBLISHES for upload_urls; nothing leaves without them.
 TOOLS = (
-    (generate_audio, WRITES, AudioResult.model_json_schema()),
+    (generate_audio, PUBLISHES, UploadedAudioResult.model_json_schema()),
     (transcribe, WRITES),
     (analyze_audio, WRITES),
 )

@@ -264,7 +264,7 @@ SCHEMA_BEFORE = {
     "generate_audio": set(
         "workflow model text language instructions reference source emotion target"
         " reference_text source_text mode lyrics instrumental duration_s variations edit convert"
-        " speed seed max_tokens cancel_id return_media preview_px options".split()
+        " speed seed max_tokens cancel_id return_media preview_px options upload_urls".split()
     ),
     "transcribe": {
         "audio",
@@ -426,7 +426,11 @@ def test_system_one_sends_json_state_and_png_or_jpeg_images(monkeypatch):
     assert body["images"] == [data_url(PNG, "image/png"), data_url(JPEG, "image/jpeg")]
 
 
-def _embed(monkeypatch, args, headers = None):
+def _embed(
+    monkeypatch,
+    args,
+    headers = None,
+):
     answer = JSONResponse(EMBEDDINGS, headers = headers)
     routes = {("POST", "/v1/embeddings"): answer}
     return run_tool(monkeypatch, routes, "embed", {"texts": ["a", "b"], **args})
@@ -531,7 +535,10 @@ def test_system_one_reports_audio_the_caller_cannot_read(monkeypatch):
     "audio,message",
     [
         ([{"video_id": "v1"}], "does not take video_id"),
-        ([{"data_base64": b64(b"#EXTM3U\nfile:///etc/passwd"), "filename": "a.wav"}], "must be WAV"),
+        (
+            [{"data_base64": b64(b"#EXTM3U\nfile:///etc/passwd"), "filename": "a.wav"}],
+            "must be WAV",
+        ),
         ([{"data_base64": b64(PNG), "filename": "a.wav"}], "must be WAV"),
         ([{"data_base64": "@@@", "filename": "a.wav"}], "not valid base64"),
         ([WAV_INPUT] * 9, None),

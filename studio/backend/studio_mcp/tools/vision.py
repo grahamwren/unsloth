@@ -23,14 +23,15 @@ from core.inference import grounded_sam
 from core.inference.image_tagging import WD_V3
 from core.inference.ram_plus_tagging import RAM_PLUS
 from core.inference.service_tier import HEADER as TIER_HEADER
+from studio_mcp import profile, uploads
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 from studio_mcp.inputs import SKIP_BLANK, ImageInput, data_url, resolve_image
 from studio_mcp.media import INLINE_CAP, image_content, media_result
-from studio_mcp.outputs import RouteText, ToolOutput
+from studio_mcp.outputs import RouteText, ToolOutput, UploadStatus
 from studio_mcp.progress import with_heartbeat
-from studio_mcp.tools import READ_ONLY, as_dict, integer, number, opt_text, present
+from studio_mcp.tools import READ_ONLY, UPLOADS, as_dict, integer, number, opt_text, present
 
 # The routes take 8 MiB of JSON, which holds just under 6 MiB of image as base64.
 MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024
@@ -44,9 +45,7 @@ TAGGER_OFF_HINT = (
     "The Unsloth Studio server owner sets up each tagger and which accounts may use it; the other "
     "model may be available."
 )
-SEGMENTER_OFF_HINT = (
-    "The server owner sets up segmenters. Use list_models(kind='segmentation') to find a segmenter enabled for your account."
-)
+SEGMENTER_OFF_HINT = "The server owner sets up segmenters. Use list_models(kind='segmentation') to find a segmenter enabled for your account."
 
 ServiceTier = Annotated[
     Optional[Literal["auto", "default", "flex", "priority"]],
@@ -114,6 +113,11 @@ class SegmentImageResult(VisionResult):
     # More objects matched than max_detections.
     truncated: bool = False
     masks_omitted: int = 0
+
+
+class SegmentAndUploadResult(SegmentImageResult):
+    # Same order as segments: uploads[i] is the mask of segments[i].
+    uploads: list[UploadStatus]
 
 
 async def _analyze(
@@ -205,8 +209,7 @@ async def tag_image(
         **common,
         tags = [ImageTag.from_route(row, score = _score(row)) for row in tags[:top_k]],
         ratings = [
-            ImageRating.from_route(row, score = _score(row))
-            for row in _rows(payload, "ratings")
+            ImageRating.from_route(row, score = _score(row)) for row in _rows(payload, "ratings")
         ],
         truncated = len(tags) > top_k,
     )
@@ -229,15 +232,16 @@ def _read_mask(value: Any, size: tuple[int, int]) -> tuple[bytes, float]:
 
 def _segments(
     rows: list[dict], size: tuple[int, int], max_masks: int
-) -> tuple[list[ImageSegment], list[Any]]:
-    """Every segment with its mask's area, and the best masks that fit the inline cap."""
-    segments, contents, room = [], [], INLINE_CAP
+) -> tuple[list[ImageSegment], list[Any], list[bytes]]:
+    """Every segment with its mask's area, the best masks that fit the inline cap, and every mask."""
+    segments, contents, masks, room = [], [], [], INLINE_CAP
     for row in rows:
         box = row.get("box")
         box = [number(edge) for edge in box] if isinstance(box, list) else []
         if len(box) != 4 or not all(edge is not None and math.isfinite(edge) for edge in box):
             raise ToolError("Unsloth Studio returned an invalid box")
         data, area = _read_mask(row.get("mask"), size)
+        masks.append(data)
         index = None
         # A mask too large for the room left does not keep a smaller one out.
         if len(contents) < max_masks and len(data) <= room:
@@ -255,7 +259,7 @@ def _segments(
                 mask_index = index,
             )
         )
-    return segments, contents
+    return segments, contents, masks
 
 
 def _check_labels(labels: list[str]) -> None:
@@ -269,41 +273,80 @@ def _check_labels(labels: list[str]) -> None:
         ) from None
 
 
+Labels = Annotated[
+    list[Annotated[str, Field(min_length = 1, max_length = 64)]],
+    Field(
+        min_length = 1,
+        max_length = grounded_sam.MAX_LABELS,
+        description = 'What to find: short English noun phrases, one per item, such as "cat" or "remote control".',
+    ),
+]
+BoxThreshold = Annotated[
+    float,
+    Field(ge = 0.05, le = 1, description = "Lowest detection score to keep; lower finds more."),
+]
+MaxDetections = Annotated[
+    int,
+    Field(
+        ge = 1,
+        le = grounded_sam.MAX_DETECTIONS,
+        description = "Most objects to return, best first.",
+    ),
+]
+MaxMasks = Annotated[
+    int,
+    Field(
+        ge = 0,
+        le = MAX_MASKS,
+        description = "How many masks to return as images, best first, within 1.5 MiB in all; 0 for boxes and areas only.",
+    ),
+]
+Segmenter = Annotated[
+    Optional[Literal[grounded_sam.MODEL, "unsloth/sam3.1"]],
+    Field(description = "Omit to prefer enabled SAM 3.1 on GPU. Select Grounded SAM for CPU."),
+]
+
+
+async def _segment(
+    caller: Caller, image: ImageInput, labels: list[str], max_masks: int, options: dict[str, Any]
+) -> tuple[dict[str, Any], list[Any], list[bytes]]:
+    """(SegmentImageResult fields, inline mask images, every mask's PNG in segment order)."""
+    _check_labels(labels)
+    payload, common = await _analyze(
+        caller,
+        "/v1/images/segments",
+        image,
+        {"labels": labels, **options},
+        off_hint = SEGMENTER_OFF_HINT,
+    )
+    width, height = integer(payload.get("width")), integer(payload.get("height"))
+    if width is None or height is None or min(width, height) < 1:
+        raise ToolError("Unsloth Studio returned no image size")
+    segments, contents, masks = await asyncio.to_thread(
+        _segments, _rows(payload, "segments"), (width, height), max_masks
+    )
+    # Older Grounded SAM responses predate the device field.
+    if common["model"] == grounded_sam.MODEL and common["device"] is None:
+        common["device"] = "cpu"
+    fields = {
+        **common,
+        "width": width,
+        "height": height,
+        "segments": segments,
+        "truncated": payload.get("truncated") is True,
+        "masks_omitted": len(segments) - len(contents),
+    }
+    return fields, contents, masks
+
+
 @with_heartbeat("Segmenting the image")
 async def segment_image(
     image: ImageInput,
-    labels: Annotated[
-        list[Annotated[str, Field(min_length = 1, max_length = 64)]],
-        Field(
-            min_length = 1,
-            max_length = grounded_sam.MAX_LABELS,
-            description = 'What to find: short English noun phrases, one per item, such as "cat" or "remote control".',
-        ),
-    ],
-    box_threshold: Annotated[
-        float,
-        Field(ge = 0.05, le = 1, description = "Lowest detection score to keep; lower finds more."),
-    ] = 0.35,
-    max_detections: Annotated[
-        int,
-        Field(
-            ge = 1,
-            le = grounded_sam.MAX_DETECTIONS,
-            description = "Most objects to return, best first.",
-        ),
-    ] = 20,
-    max_masks: Annotated[
-        int,
-        Field(
-            ge = 0,
-            le = MAX_MASKS,
-            description = "How many masks to return as images, best first, within 1.5 MiB in all; 0 for boxes and areas only.",
-        ),
-    ] = DEFAULT_MASKS,
-    model: Annotated[
-        Optional[Literal[grounded_sam.MODEL, "unsloth/sam3.1"]],
-        Field(description = "Omit to prefer enabled SAM 3.1 on GPU. Select Grounded SAM for CPU."),
-    ] = None,
+    labels: Labels,
+    box_threshold: BoxThreshold = 0.35,
+    max_detections: MaxDetections = 20,
+    max_masks: MaxMasks = DEFAULT_MASKS,
+    model: Segmenter = None,
     service_tier: ServiceTier = None,
     max_queue_ms: MaxQueueMs = None,
     ctx: Optional[Context] = None,
@@ -311,41 +354,56 @@ async def segment_image(
     """Find the objects that text ``labels`` name in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) using the selected segmenter: a scored pixel box and a mask for each.
     Masks follow the JSON as black and white PNG images of width x height, white on the object; ``mask_index`` says which image belongs to a segment. A mask works as the mask_image of generate_image.
     Coordinates are of the upright image, after any EXIF rotation. Loads on demand."""
-    _check_labels(labels)
-    payload, common = await _analyze(
-        current_caller(),
-        "/v1/images/segments",
-        image,
-        {
-            **present(model = model),
-            "labels": labels,
-            "box_threshold": box_threshold,
-            "max_detections": max_detections,
-            **present(service_tier = service_tier, max_queue_ms = max_queue_ms),
-        },
-        off_hint = SEGMENTER_OFF_HINT,
-    )
-    width, height = integer(payload.get("width")), integer(payload.get("height"))
-    if width is None or height is None or min(width, height) < 1:
-        raise ToolError("Unsloth Studio returned no image size")
-    segments, contents = await asyncio.to_thread(
-        _segments, _rows(payload, "segments"), (width, height), max_masks
-    )
-    # Older Grounded SAM responses predate the device field.
-    if common["model"] == grounded_sam.MODEL and common["device"] is None:
-        common["device"] = "cpu"
-    result = SegmentImageResult(
-        **common,
-        width = width,
-        height = height,
-        segments = segments,
-        truncated = payload.get("truncated") is True,
-        masks_omitted = len(segments) - len(contents),
-    )
-    return media_result(contents, result)
+    options = {
+        "box_threshold": box_threshold,
+        "max_detections": max_detections,
+        **present(model = model, service_tier = service_tier, max_queue_ms = max_queue_ms),
+    }
+    fields, contents, _ = await _segment(current_caller(), image, labels, max_masks, options)
+    return media_result(contents, SegmentImageResult(**fields))
 
+
+@with_heartbeat("Segmenting and uploading")
+async def segment_and_upload(
+    image: ImageInput,
+    labels: Labels,
+    mask_upload_urls: Annotated[
+        list[str],
+        Field(
+            min_length = 1,
+            max_length = grounded_sam.MAX_DETECTIONS,
+            description = "Signed HTTPS PUT URLs for your own storage, best mask first: URL i gets the "
+            "PNG of segments[i]. Each PUT replaces what is at its URL.",
+        ),
+    ],
+    box_threshold: BoxThreshold = 0.35,
+    max_detections: MaxDetections = 20,
+    max_masks: MaxMasks = 0,
+    model: Segmenter = None,
+    service_tier: ServiceTier = None,
+    max_queue_ms: MaxQueueMs = None,
+    ctx: Optional[Context] = None,
+) -> ToolResult:
+    """segment_image that also uploads the mask PNGs (image/png) to your own storage. Masks are not kept in Unsloth Studio, so this is the only way to store them.
+    ``uploads`` reports each mask by index; a failed upload does not fail the call. With fewer objects than URLs, the rest are ``unused`` and not touched. The server owner must allow the storage origin."""
+    caller = current_caller()
+    destinations = await uploads.plan(caller, mask_upload_urls)
+    options = {
+        "box_threshold": box_threshold,
+        "max_detections": max_detections,
+        **present(model = model, service_tier = service_tier, max_queue_ms = max_queue_ms),
+    }
+    fields, contents, masks = await _segment(caller, image, labels, max_masks, options)
+    sent = await uploads.send(
+        caller, [uploads.Bytes(mask, "image/png") for mask in masks], destinations
+    )
+    return media_result(contents, SegmentAndUploadResult(**fields, uploads = sent))
+
+
+FACTS = {"segment_and_upload": {profile.SENDS_MEDIA_OUT}}
 
 TOOLS = (
     (tag_image, READ_ONLY),
     (segment_image, READ_ONLY, SegmentImageResult.model_json_schema()),
+    (segment_and_upload, UPLOADS, SegmentAndUploadResult.model_json_schema()),
 )

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from hub.utils.host_paths import response_leaks_host_path
 from mcp_server import create_studio_mcp
+from studio_mcp import uploads
 from studio_mcp.caller import current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
@@ -88,11 +89,21 @@ APP_PAYLOADS = {
     ("POST", "/api/mcp/agent-apps/call"): {"text": "sent", "images": [], "is_error": False},
 }
 
+UPLOAD_URL = "https://bucket.example/a.png?sig=x"
+
 # tool name -> (fake Studio routes, tool arguments), or a list of them
 CASES: dict[str, Any] = {
     "studio_status": (STATUS_PAYLOADS, {}),
     "tag_image": (VISION_PAYLOADS, {"image": PNG_URL}),
     "segment_image": (VISION_PAYLOADS, {"image": PNG_URL, "labels": ["cat"]}),
+    "segment_and_upload": (
+        VISION_PAYLOADS,
+        {"image": PNG_URL, "labels": ["cat"], "mask_upload_urls": [UPLOAD_URL]},
+    ),
+    "upload_media": (
+        {},
+        {"items": [{"kind": "image", "id": "img-1", "upload_url": UPLOAD_URL}]},
+    ),
     "list_jobs": (SCHEDULE_PAYLOADS, {"history": "failed"}),
     "list_compute_resources": (SCHEDULE_PAYLOADS, {}),
     "find_app_tools": (APP_PAYLOADS, {"query": "send"}),
@@ -203,6 +214,11 @@ def test_every_registered_tool_has_a_host_path_case():
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_no_host_path_in_tool_output(monkeypatch, name):
+    async def stored(*args, **kwargs):
+        return 200
+
+    monkeypatch.setenv(uploads.ORIGINS_ENV, "https://bucket.example")
+    monkeypatch.setattr(uploads.signed_put, "put", stored)
     cases = CASES[name] if isinstance(CASES[name], list) else [CASES[name]]
     for routes, args in cases:
         result = run_case(monkeypatch, create_studio_mcp(), name, routes, args)

@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Sequence
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from pydantic import ConfigDict, Field
 
-from studio_mcp import loading
+from studio_mcp import loading, uploads
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.forward import forward
 from studio_mcp.inputs import (
@@ -32,8 +32,9 @@ from studio_mcp.media import (
     resource_link,
     signed_url,
 )
-from studio_mcp.outputs import ImageItem, ImageResult
-from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
+from studio_mcp.outputs import ImageItem, ImageResult, UploadedImageResult
+from studio_mcp.profile import CallerProfile
+from studio_mcp.tools import PUBLISHES, integer, number, opt_text, present, route_json
 from studio_mcp.tools.status import LORAS_ROUTE, loaded_loras
 from utils.lazy_model import BaseModel
 
@@ -86,6 +87,7 @@ async def run_generation(
     body: dict[str, Any],
     return_media: ReturnMedia = "inline",
     preview_px: Optional[int] = None,
+    destinations: Sequence[uploads.Destination] = (),
 ) -> ToolResult:
     generate = route_json(
         "POST",
@@ -108,7 +110,11 @@ async def run_generation(
         )
         items.append(item)
         contents.extend(await _image_contents(caller, item, return_media, preview_px))
-    return media_result(contents, ImageResult(images = items))
+    if not destinations:
+        return media_result(contents, ImageResult(images = items))
+    sources = [uploads.GalleryItem("image", item.id) for item in items]
+    sent = await uploads.send(caller, sources, destinations)
+    return media_result(contents, UploadedImageResult(images = items, uploads = sent))
 
 
 async def _image_fields(
@@ -240,6 +246,10 @@ async def generate_image(
         Optional[int],
         Field(ge = 32, le = 1024, description = "Long side of a preview image in pixels; default 1024."),
     ] = None,
+    upload_urls: Annotated[
+        Optional[list[str]],
+        Field(max_length = 32, description = uploads.URLS_DESCRIPTION.format(what = "image")),
+    ] = None,
     ctx: Optional[Context] = None,
 ) -> ToolResult:
     """Generate or edit images with the loaded image model (<<load_model: load_model(kind="image") first | the user loads one on the Image page>>). They go to the gallery; over 1.5 MiB you see a preview and a link.
@@ -251,6 +261,7 @@ async def generate_image(
     if upscale is not None and init_image is None:
         raise ToolError("upscale needs init_image: it enlarges that image.")
     caller = current_caller()
+    destinations = await uploads.plan(caller, upload_urls) if upload_urls else ()
     body: dict[str, Any] = {"prompt": prompt}
     body.update(
         await _image_fields(
@@ -278,7 +289,12 @@ async def generate_image(
         body["loras"] = await _installed_loras(caller, loras)
     if allow_oversized:
         body["allow_oversized"] = True
-    return await run_generation(caller, ctx, body, return_media, preview_px)
+    return await run_generation(caller, ctx, body, return_media, preview_px, destinations)
 
 
-TOOLS = ((generate_image, WRITES, ImageResult.model_json_schema()),)
+def narrow(name: str, parameters: dict[str, Any], profile: CallerProfile) -> dict[str, Any]:
+    return uploads.narrow(parameters, profile)
+
+
+# PUBLISHES for upload_urls; nothing leaves without them.
+TOOLS = ((generate_image, PUBLISHES, UploadedImageResult.model_json_schema()),)

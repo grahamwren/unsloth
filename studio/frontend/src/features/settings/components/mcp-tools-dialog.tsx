@@ -35,6 +35,7 @@ import {
   AiMagicIcon,
   ChartLineData01Icon,
   ChefHatIcon,
+  CloudUploadIcon,
   Database02Icon,
   Download01Icon,
   FlimSlateIcon,
@@ -51,6 +52,7 @@ import {
   StopCircleIcon,
   Task01Icon,
   TaskDone01Icon,
+  Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
@@ -83,6 +85,7 @@ const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
   generate_video: FlimSlateIcon,
   tag_image: Tag01Icon,
   segment_image: ImageCropIcon,
+  segment_and_upload: CloudUploadIcon,
   list_jobs: Task01Icon,
   list_compute_resources: CpuIcon,
   run_recipe: ChefHatIcon,
@@ -93,6 +96,7 @@ const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
   export_model: FolderExportIcon,
   list_media: LibrariesIcon,
   voices: MicIcon,
+  upload_media: Upload01Icon,
   find_app_tools: Search01Icon,
   use_app_tool: McpServerIcon,
   cancel: StopCircleIcon,
