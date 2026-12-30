@@ -757,7 +757,7 @@ token in chat.
 | `embed` | Embed up to 2048 texts, or rank them against a `query` and return the `top_k` best matches. |
 | `system_one` | Ask typed questions about text, images or audio with an enabled Decision model that supports those inputs. |
 | `tag_image` | Return scored tags for one image using an enabled RAM++ or WD model. |
-| `segment_image` | Find objects by label with Grounded SAM and return bounding boxes and optional masks. |
+| `segment_image` | Find objects by label with Grounded SAM or SAM 3.1 and return bounding boxes and optional masks. |
 | `list_jobs` | Inspect running and waiting work, reasons for delays and retained outcomes including failures. |
 | `list_compute_resources` | Inspect devices and the work assigned to them, including resident models when visible. |
 | `generate_image` | Text to image, image to image, inpaint, edit, reference, outpaint and upscale, one image or a batch of seeds or prompts. Left out, steps and guidance follow the loaded model. |
@@ -791,10 +791,15 @@ Send a few relevant labels and the same image to
 [`segment_image`](GROUNDED_SAM.md). The owner provisions these models in advance.
 Neither tool installs weights. For a free-form description, use `chat` with a vision model.
 
-For example, with a PNG from the gallery, send these arguments to `segment_image`:
+Omit `model` to prefer the owner-enabled SAM 3.1 GPU service when your account
+can use it. Otherwise Studio selects Grounded SAM on CPU. To pin a model, pass
+its ID from `list_models(kind="segmentation")`. A GPU error is reported to the
+caller. SAM 3.1 provides detection scores but no separate `mask_score`.
+
+For example, to segment a gallery image on the GPU, call `segment_image` with
 
 ```json
-{"image": {"gallery_id": "…"}, "labels": ["cat", "sofa"], "max_masks": 2}
+{"model": "unsloth/sam3.1", "image": {"gallery_id": "…"}, "labels": ["cat", "sofa"], "max_masks": 2}
 ```
 
 Each detection includes a bounding box and mask area. The tool returns up to four

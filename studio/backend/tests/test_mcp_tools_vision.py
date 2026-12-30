@@ -163,13 +163,41 @@ def test_wd_options_tier_device_and_fallback(monkeypatch):
     assert found["fallback_reason"] == "memory"
 
 
+def test_segment_image_forwards_discovered_gpu_model(monkeypatch):
+    model = "unsloth/sam3.1"
+    row = _segment()
+    del row["mask_score"]
+    result, studio = _segment_call(
+        monkeypatch,
+        _segmented(row, model = model, device = "gpu"),
+        {"model": model, "service_tier": "flex"},
+    )
+    body, = bodies(studio, SEGMENTS)
+    assert body["model"] == model and body["service_tier"] == "flex"
+    segment = result["structuredContent"]
+    assert segment["device"] == "gpu" and segment["model"] == model
+    assert segment["segments"][0]["mask_index"] == 0
+    assert segment["segments"][0]["mask_score"] is None
+
+
+def test_segment_image_lets_the_server_select_the_enabled_model(monkeypatch):
+    result, studio = _segment_call(monkeypatch, _segmented(model = "unsloth/sam3.1", device = "gpu"))
+    assert "model" not in bodies(studio, SEGMENTS)[0]
+    assert result["structuredContent"]["device"] == "gpu"
+
+
+def test_segment_image_rejects_arbitrary_model_paths(monkeypatch):
+    result, studio = _segment_call(monkeypatch, _segmented(), {"model": "/tmp/untrusted"})
+    assert result["isError"] and not studio.state.calls
+
+
 def test_segments_return_geometry_in_json_and_masks_as_images(monkeypatch):
     answer = JSONResponse(
         _segmented(_segment(), _segment("dog", _png(40)), truncated = True),
         headers = {HEADER: "flex"},
     )
     result, studio = _segment_call(
-        monkeypatch, answer, {"labels": ["cat", "dog"], "service_tier": "flex", "max_queue_ms": 900}
+        monkeypatch, answer, {"model": grounded_sam.MODEL, "labels": ["cat", "dog"], "service_tier": "flex", "max_queue_ms": 900}
     )
     assert bodies(studio, SEGMENTS) == [
         {
@@ -441,7 +469,9 @@ def test_the_real_routes_accept_every_field_and_report_the_applied_tier(real_stu
     # Priority is off on this server, so the work ran as default.
     assert (found["service_tier"], found["device"]) == ("default", "cpu")
 
-    segmented = call("segment_image", labels = ["Red  Fox", "dog"], box_threshold = 1, **tier)
+    segmented = call(
+        "segment_image", model = grounded_sam.MODEL, labels = ["Red  Fox", "dog"], box_threshold = 1, **tier
+    )
     found = segmented["structuredContent"]
     assert [row["label"] for row in found["segments"]] == ["red fox", "dog"]
     assert found["service_tier"] == "default" and len(segmented["content"]) == 3
@@ -490,7 +520,7 @@ def test_cancelling_the_call_cancels_the_inference(real_studio, monkeypatch):
 
     async def scenario():
         call = asyncio.create_task(
-            vision.segment_image(image = ImageInput(**PNG_URL), labels = ["cat"])
+            vision.segment_image(image = ImageInput(**PNG_URL), labels = ["cat"], model = grounded_sam.MODEL)
         )
         for _ in range(500):
             if state.get("started") or call.done():

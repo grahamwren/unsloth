@@ -45,7 +45,7 @@ TAGGER_OFF_HINT = (
     "model may be available."
 )
 SEGMENTER_OFF_HINT = (
-    "The Unsloth Studio server owner sets up Grounded SAM and which accounts may use it."
+    "The server owner sets up segmenters. Use list_models(kind='segmentation') to find a segmenter enabled for your account."
 )
 
 ServiceTier = Annotated[
@@ -100,7 +100,7 @@ class ImageSegment(ToolOutput):
     # x0, y0, x1, y1 in pixels from the top left.
     box: list[float]
     # The segmenter's own estimate of how well the mask fits the object.
-    mask_score: float
+    mask_score: Optional[float] = None
     # Share of the image the mask covers, 0 to 1.
     mask_area: float
     # Position of its mask among the returned images, from 0; null when the mask was left out.
@@ -127,8 +127,11 @@ async def _analyze(
         caller, "POST", path, json_body = {**body, "image": data_url(data, mime)}
     )
     payload = as_dict(raise_for_route(response, hints = {404: off_hint}))
+    model = opt_text(payload.get("model")) or body.get("model")
+    if not model:
+        raise ToolError("Unsloth Studio returned no model")
     return payload, {
-        "model": opt_text(payload.get("model")) or body["model"],
+        "model": model,
         "device": opt_text(payload.get("device")),
         "fallback_reason": opt_text(payload.get("fallback_reason")),
         "service_tier": opt_text(response.headers.get(TIER_HEADER)),
@@ -246,7 +249,7 @@ def _segments(
                 row,
                 score = _score(row),
                 box = [round(edge, 1) for edge in box],
-                mask_score = _score(row, "mask_score"),
+                mask_score = _score(row, "mask_score") if row.get("mask_score") is not None else None,
                 # Keeps a tiny mask apart from an empty one.
                 mask_area = round(area, 6),
                 mask_index = index,
@@ -297,11 +300,15 @@ async def segment_image(
             description = "How many masks to return as images, best first, within 1.5 MiB in all; 0 for boxes and areas only.",
         ),
     ] = DEFAULT_MASKS,
+    model: Annotated[
+        Optional[Literal[grounded_sam.MODEL, "unsloth/sam3.1"]],
+        Field(description = "Omit to prefer enabled SAM 3.1 on GPU. Select Grounded SAM for CPU."),
+    ] = None,
     service_tier: ServiceTier = None,
     max_queue_ms: MaxQueueMs = None,
     ctx: Optional[Context] = None,
 ) -> ToolResult:
-    """Find the objects that text ``labels`` name in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) with local Grounded SAM: a scored pixel box and a mask for each.
+    """Find the objects that text ``labels`` name in one PNG or JPEG image (under 6 MiB, 12 megapixels and 4096 px per side) using the selected segmenter: a scored pixel box and a mask for each.
     Masks follow the JSON as black and white PNG images of width x height, white on the object; ``mask_index`` says which image belongs to a segment. A mask works as the mask_image of generate_image.
     Coordinates are of the upright image, after any EXIF rotation. Loads on demand."""
     _check_labels(labels)
@@ -310,7 +317,7 @@ async def segment_image(
         "/v1/images/segments",
         image,
         {
-            "model": grounded_sam.MODEL,
+            **present(model = model),
             "labels": labels,
             "box_threshold": box_threshold,
             "max_detections": max_detections,
@@ -324,8 +331,9 @@ async def segment_image(
     segments, contents = await asyncio.to_thread(
         _segments, _rows(payload, "segments"), (width, height), max_masks
     )
-    # The route names no device because it has only a CPU runtime.
-    common["device"] = common["device"] or "cpu"
+    # Older Grounded SAM responses predate the device field.
+    if common["model"] == grounded_sam.MODEL and common["device"] is None:
+        common["device"] = "cpu"
     result = SegmentImageResult(
         **common,
         width = width,

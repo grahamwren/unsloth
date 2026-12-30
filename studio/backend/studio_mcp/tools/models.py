@@ -644,7 +644,7 @@ async def _vision_models(kind: str, path: str) -> list[ModelEntry]:
                 capabilities = ModelCapabilities.from_route(
                     reported,
                     categories = strings(row.get("categories")) or None,
-                    **_flags(reported, "multi_label", "ratings", "text_labels"),
+                    **_flags(reported, "multi_label", "ratings", "text_labels", "mask_score"),
                 ),
             )
         )

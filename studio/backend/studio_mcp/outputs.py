@@ -301,6 +301,7 @@ class ModelCapabilities(ToolOutput):
     text_labels: Optional[bool] = None
     boxes: Optional[RouteText] = None
     masks: Optional[RouteText] = None
+    mask_score: Optional[bool] = None
     max_labels: Optional[int] = None
     max_detections: Optional[int] = None
 
