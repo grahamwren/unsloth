@@ -580,6 +580,16 @@ def snapshot(account, image_queue):
     resources = [{k: v for k, v in r.items() if k != "_ordinal"} for r in cached]
     by_id = {r["id"]: r for r in resources}
     jobs = scheduler.schedule(account)
+    if owner:
+        from core.inference import image_tagging
+
+        # One process-lifetime session. Inspecting it must never load weights.
+        if image_tagging.load_wd.cache_info().currsize:
+            tagger = _resident("image-tagging", image_tagging.load_wd, image_tagging.WD_V3, "Image tagger")
+            _publish(by_id, tagger, {"cpu": None})
+            for row in jobs:
+                if row.get("model_label") == tagger["name"] and row["state"] == "running":
+                    row["model_id"] = tagger["id"]
     for row in jobs:
         if row.get("gpu_scope") == "any":
             row["resource_ids"] = [r["id"] for r in resources if r.get("kind") == "gpu"]

@@ -60,9 +60,9 @@ class _Job:
     claimed_at: float | None = None
     embedding_limit: int | None = None
 
-    @property
-    def cpu(self):
-        return self.kind == "image-tagging"
+    # Placement is chosen by the backend, independently of the workload.
+    cpu: bool = False
+    model: str | None = None
 
     @property
     def independent_of_chat(self):
@@ -190,7 +190,7 @@ class Scheduler:
         with self._lock:
             return [
                 {"kind": job.kind, "state": "running" if job.running else "waiting"}
-                for job in self._jobs if job.account == account
+                for job in self._jobs if job.account == account and not job.cpu
             ]
 
     def schedule(self, account):
@@ -207,11 +207,16 @@ class Scheduler:
                 # None overlaps every card, but does not identify an execution device.
                 if item.cpu:
                     row["resource_ids"] = ["cpu"]
+                    if item.model and account is None:
+                        row["model_label"] = item.model
                 elif item.devices is None and item.kind != "export":
                     row["gpu_scope"] = "any"
                 if account is None:
                     if item.running:
-                        row["reason"] = "Resource lease granted."
+                        row["reason"] = (
+                            "Running on the CPU independently of GPU work."
+                            if item.cpu else "Resource lease granted."
+                        )
                         continue
                     reason, blockers = self._conflict(item, item.embedding_limit, now)
                     if reason:
@@ -251,6 +256,8 @@ class Scheduler:
             contenders = [j for j in contenders if j not in active]
         running = [other for other in contenders if other.running]
         if running:
+            if job.cpu:
+                return "The CPU worker is busy.", running
             return "Another job holds a conflicting resource lease.", running
         first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
         if first is not job:
@@ -275,6 +282,8 @@ class Scheduler:
         work,
         *,
         devices = None,
+        cpu = False,
+        model = None,
         account = None,
         background = False,
         timeout = 1800,
@@ -285,10 +294,12 @@ class Scheduler:
         """Run synchronous work off-loop. A cancelled caller cannot release a live worker's claim."""
         account = account or current_account_id()
         devices = None if devices is None else frozenset(devices)
-        job = _Job(kind, account, devices, background, self._clock())
+        if cpu and devices is not None:
+            raise ValueError("A CPU job cannot reserve GPU devices.")
+        job = _Job(kind, account, devices, background, self._clock(), cpu = cpu, model = model)
 
         job.embedding_limit = embedding_limit
-        job.swap = None if kind == "embedding" else _swap.get()
+        job.swap = None if cpu or kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
         gate = None if job.cpu else current_load_gate()
         resource = "CPU" if job.cpu else "GPU"

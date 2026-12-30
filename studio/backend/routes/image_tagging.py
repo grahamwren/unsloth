@@ -56,10 +56,25 @@ async def tags(request: Request):
     finally:
         _readers.release()
 
-    async def check():
-        if await request.is_disconnected():
-            raise HTTPException(499, "Client disconnected.")
+    cancellation = image_tagging.Cancellation()
 
-    return await scheduler.run(
-        "image-tagging", lambda: image_tagging.predict(body), timeout = 30, check = check,
-    )
+    async def watch_disconnect():
+        # The upload is fully consumed. The next ASGI event is a disconnect.
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                cancellation.cancel()
+                return
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        return await scheduler.run(
+            "image-tagging", lambda: image_tagging.predict(body, cancellation),
+            cpu = True, timeout = 30, check = cancellation.check,
+            model = body.model if body.model in image_tagging.TAGGERS else None,
+        )
+    except asyncio.CancelledError:
+        cancellation.cancel()
+        raise
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions = True)

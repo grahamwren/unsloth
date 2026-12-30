@@ -67,6 +67,7 @@ the combined list. All four ratings are returned separately in CSV order.
 
 Use a static PNG or JPEG data URL. The JSON body is limited to 8 MiB and the
 decoded image to 12 million pixels with neither side exceeding 4096 pixels.
+Studio applies EXIF orientation and scales 16-bit grayscale PNGs to 8 bits.
 WD preprocessing composites transparency over white, centers on a white square,
 resizes to 448 × 448 with bicubic sampling and supplies NHWC float32 BGR values
 in the range 0–255.
@@ -75,6 +76,15 @@ Each process accepts four simultaneous uploads and admits up to eight tagging
 jobs, including at most two per account. One CPU job runs at a time independently
 of GPU jobs. Upload and queue waits each have a 30-second limit. A full queue
 returns HTTP 429. After 60 seconds of inference Studio requests cooperative
-termination from ONNX Runtime. A running worker keeps its slot through cancellation until
-it exits. Monitor shows **Image tagging** on the CPU and records terminal
+termination from ONNX Runtime and reports HTTP 504 on timeout. Disconnects
+also request termination. A worker keeps its slot until it exits. Initial session
+creation cannot be interrupted and is outside the inference timeout. Monitor shows **Image tagging** on the CPU and records terminal
 outcomes without storing images or predictions.
+
+## Offline verification
+
+With the optional runtime installed, set `STUDIO_TEST_WD_V3_DIR` to the absolute
+directory containing the paired artifacts and run
+`python -m pytest tests/test_image_tagging.py` from `studio/backend`. The opt-in
+test uses a generated PNG, an inference-only key and a temporary account database.
+It checks the catalog, two predictions and model reuse without downloading weights.

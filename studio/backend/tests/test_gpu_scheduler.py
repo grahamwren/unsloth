@@ -1082,9 +1082,11 @@ async def test_tagging_serializes_on_cpu_across_accounts_independent_of_gpu():
         started.set()
         release.wait(5)
 
-    first = asyncio.create_task(queue.run("image-tagging", hold, account = "a"))
+    first = asyncio.create_task(queue.run("image-tagging", hold, cpu = True, account = "a"))
     try:
         await until(started.is_set)
+        assert queue.snapshot("a") == []
+        assert await queue.run("image-tagging", lambda: True, timeout = 1)
         with queue.embedding():
             assert queue.schedule("a")[0]["resource_ids"] == ["cpu"]
         with queue.chat_swap():
@@ -1094,13 +1096,13 @@ async def test_tagging_serializes_on_cpu_across_accounts_independent_of_gpu():
         with pytest.raises(asyncio.CancelledError):
             await first
         with pytest.raises(HTTPException) as busy:
-            await queue.run("image-tagging", lambda: None, account = "b", timeout = 0.05)
+            await queue.run("image-tagging", lambda: None, cpu = True, account = "b", timeout = 0.05)
         assert busy.value.status_code == 503
     finally:
         release.set()
     await until(lambda: not queue.schedule(None))
     with queue.chat_swap():
-        assert await queue.run("image-tagging", lambda: True, timeout = 1)
+        assert await queue.run("image-tagging", lambda: True, cpu = True, timeout = 1)
 
 
 @pytest.mark.anyio
@@ -1108,7 +1110,7 @@ async def test_cpu_queue_limits_leave_gpu_capacity():
     queue = Scheduler(limit = 8)
     release = threading.Event()
     jobs = [
-        asyncio.create_task(queue.run("image-tagging", lambda: release.wait(3), account = str(i // 2)))
+        asyncio.create_task(queue.run("image-tagging", lambda: release.wait(3), cpu = True, account = str(i // 2)))
         for i in range(8)
     ]
     try:
@@ -1116,7 +1118,7 @@ async def test_cpu_queue_limits_leave_gpu_capacity():
         assert len(queue.schedule("0")) == 2
         assert sum(row["state"] == "running" for row in queue.schedule(None)) == 1
         with pytest.raises(HTTPException) as full:
-            await queue.run("image-tagging", lambda: None, account = "another")
+            await queue.run("image-tagging", lambda: None, cpu = True, account = "another")
         assert full.value.status_code == 429
         assert await queue.run("diffusion", lambda: True, timeout = 1)
     finally:

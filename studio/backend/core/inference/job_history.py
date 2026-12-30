@@ -290,7 +290,7 @@ def load(kind):
 def scheduled(run):
     @wraps(run)
     async def wrapper(self, kind, work, **kwargs):
-        with track(kind, account = kwargs.get("account")) as attempt:
+        with track(kind, kwargs.get("model"), account = kwargs.get("account")) as attempt:
             result = await run(self, kind, work, **kwargs)
             if result is False and kind == "training" and attempt is not None:
                 # A rejected launch returns False instead of raising.

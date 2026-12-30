@@ -7,6 +7,7 @@ import base64
 import csv
 import hashlib
 import io
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,7 +32,7 @@ class TagRequest(BaseModel):
     image: str
     general_threshold: float = Field(default = 0.35, ge = 0, le = 1)
     character_threshold: float = Field(default = 0.5, ge = 0, le = 1)
-    top_k: int | None = Field(default = None, ge = 1, le = 1000)
+    top_k: Optional[int] = Field(default = None, ge = 1, le = 1000)
 
 
 class ScoredLabel(BaseModel):
@@ -50,7 +52,7 @@ class TagResult(BaseModel):
 
 
 def decode_image(data_url):
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     header, _, payload = data_url.partition(",")
     fmt = {"data:image/png;base64": "PNG", "data:image/jpeg;base64": "JPEG"}.get(header)
@@ -63,6 +65,9 @@ def decode_image(data_url):
                 raise HTTPException(413, "Image dimensions exceed the tagging limit.")
             if getattr(image, "is_animated", False):
                 raise ValueError
+            image = ImageOps.exif_transpose(image)
+            if fmt == "PNG" and (image.mode == "I" or image.mode.startswith("I;16")):
+                image = image.convert("I").point(lambda value: value * (1 / 257)).convert("L")
             return image.convert("RGBA")
     except Image.DecompressionBombError:
         raise HTTPException(413, "Image dimensions exceed the tagging limit.") from None
@@ -117,14 +122,34 @@ def load_wd(directory):
     return session, source.name, labels, version
 
 
-def wd_predict(directory, image, request):
+class Cancellation:
+    """One request, shared by the ASGI task and the worker thread."""
+
+    def __init__(self):
+        self.cancelled = False
+        self.options = None
+
+    def cancel(self):
+        self.cancelled = True
+        if self.options is not None:
+            self.options.terminate = True
+
+    def check(self):
+        if self.cancelled:
+            raise HTTPException(499, "Client disconnected.")
+
+
+def wd_predict(directory, image, request, cancellation):
     import numpy as np
     import onnxruntime as ort
 
+    cancellation.check()
     session, name, labels, version = load_wd(directory)
+    cancellation.check()
 
     inputs = {name: wd_input(image)}
-    options = ort.RunOptions()
+    options = cancellation.options = ort.RunOptions()
+    cancellation.check()
     # Ask ORT to stop between operators. Keep the scheduler lease until it returns.
     deadline = threading.Timer(60, setattr, args = (options, "terminate", True))
     deadline.start()
@@ -132,6 +157,9 @@ def wd_predict(directory, image, request):
         (scores,) = session.run(None, inputs, options)
     finally:
         deadline.cancel()
+        cancellation.check()
+        if getattr(options, "terminate", False):
+            raise HTTPException(504, "Image tagging timed out.") from None
     if scores.shape != (1, len(labels)) or not np.all(np.isfinite(scores) & (scores >= 0) & (scores <= 1)):
         raise ValueError("Invalid WD probabilities")
     tags, ratings = [], []
@@ -150,7 +178,7 @@ class Tagger:
     directory_env: str
     files: tuple[str, ...]
     categories: tuple[str, ...]
-    predict: Callable[[Path, object, TagRequest], dict]
+    predict: Callable[[Path, object, TagRequest, Cancellation], dict]
 
     def available(self, directory):
         return (
@@ -186,16 +214,20 @@ def catalog():
     ]}
 
 
-def predict(request):
+def predict(request, cancellation):
     for model, adapter, directory in enabled():
         if request.model != model:
             continue
         if not adapter.available(directory):
             raise HTTPException(503, "Tagger unavailable. Check local provisioning.")
+        cancellation.check()
         image = decode_image(request.image)
         try:
-            return {"model": model, **adapter.predict(directory, image, request)}
-        except Exception:
+            return {"model": model, **adapter.predict(directory, image, request, cancellation)}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logging.getLogger(__name__).error("Image tagging failed for %s (%s)", model, type(exc).__name__)
             # Runtime errors can contain the owner's local paths.
             raise HTTPException(503, "Tagger inference failed. Check the model and vocabulary.") from None
     raise HTTPException(404, "Unknown image tagger.")

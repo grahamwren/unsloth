@@ -165,6 +165,9 @@ def test_account_history_contains_only_job_metadata(provision, monkeypatch):
         assert (row["kind"], row["state"]) == ("image-tagging", "completed")
         assert body["image"] not in repr(row) and "black_hair" not in repr(row)
         assert owner.get(PATH + "/history").json()["jobs"] == []
+        cpu = next(r for r in owner.get(PATH).json()["resources"] if r["kind"] == "cpu")
+        assert any(r["name"] == MODEL for r in cpu["residents"])
+        assert MODEL not in alice.get(PATH).text
 
 
 def test_session_reuse_and_graph_validation(provision, tmp_path):
@@ -196,5 +199,101 @@ def test_runtime_termination_releases_deadline(client, provision, monkeypatch):
     provision.run = expired
     monkeypatch.setattr(tagging, "threading", SimpleNamespace(Timer = Deadline))
     response = client.post(POST, json = {"model": MODEL, "image": image_url()})
-    assert response.status_code == 503 and "private" not in response.text
+    assert response.status_code == 504 and "private" not in response.text
     assert calls == [True, "cancelled"]
+
+
+def test_provisioned_wd_v3_through_inference_key(client, monkeypatch):
+    """Opt-in real CPU inference. Never fetch weights or inspect a user's images."""
+    import os
+    from pathlib import Path
+
+    directory = os.getenv("STUDIO_TEST_WD_V3_DIR")
+    if not directory:
+        pytest.skip("Set STUDIO_TEST_WD_V3_DIR to run the offline WD v3 smoke test")
+    monkeypatch.setenv(tagging.TAGGERS[MODEL].directory_env, directory)
+    body = {"model": MODEL, "image": image_url((480, 280)), "top_k": 10, "general_threshold": 0}
+    try:
+        assert client.get(LIST).json()["data"][0]["available"]
+        response = client.post(POST, json = body)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        labels, version = tagging.wd_vocabulary(Path(directory) / "selected_tags.csv")
+        assert result["vocabulary_version"] == version
+        assert len(result["tags"]) == 10
+        assert len(result["ratings"]) == 4
+        assert all((t["label"], t["category"]) in labels for t in result["tags"])
+        scores = [t["score"] for t in result["tags"]]
+        assert scores == sorted(scores, reverse = True)
+        assert client.post(POST, json = body).json() == result
+        assert tagging.load_wd.cache_info().hits >= 1
+    finally:
+        tagging.load_wd.cache_clear()
+
+
+def test_decode_scales_grayscale_and_applies_orientation():
+    def decode(image, fmt, **kwargs):
+        buf = io.BytesIO()
+        image.save(buf, format = fmt, **kwargs)
+        return tagging.decode_image(f"data:image/{fmt.lower()};base64," + base64.b64encode(buf.getvalue()).decode())
+
+    gradient = Image.fromarray(np.arange(256, dtype = np.uint16)[None, :] * 257)
+    assert decode(gradient, "PNG").getchannel("R").tobytes() == bytes(range(256))
+    orientation = Image.Exif()
+    orientation[274] = 6
+    assert decode(Image.new("RGB", (60, 30)), "JPEG", exif = orientation).size == (30, 60)
+
+
+def test_disconnect_stops_running_inference_and_records_cancellation(provision, monkeypatch):
+    import asyncio
+    import threading
+    import time
+    from starlette.requests import Request
+    from core.inference.gpu_scheduler import scheduler
+
+    started = threading.Event()
+    stopped = threading.Event()
+    original = Request.receive
+
+    def receive(request):
+        async def disconnect():
+            if not request._stream_consumed:
+                return await original.fget(request)()
+            assert await asyncio.to_thread(started.wait, 3)
+            return {"type": "http.disconnect"}
+        return disconnect
+
+    def run(outputs, feed, options):
+        started.set()
+        for _ in range(300):
+            if getattr(options, "terminate", False):
+                stopped.set()
+                raise RuntimeError("terminated")
+            time.sleep(0.01)
+        raise AssertionError("No termination signal")
+
+    monkeypatch.setattr(tagging.account_access, "model_allowed", lambda model: True)
+    provision.run = run
+    with client_for(ALICE) as alice:
+        alice.app.include_router(router, prefix = "/v1")
+        with monkeypatch.context() as patch:
+            patch.setattr(Request, "receive", property(receive))
+            response = alice.post(POST, json = {"model": MODEL, "image": image_url()})
+        assert response.status_code == 499 and stopped.is_set()
+        assert not scheduler.schedule(ALICE.account_id)
+        [row] = alice.get(PATH + "/history").json()["jobs"]
+        assert row["state"] == "cancelled"
+
+
+def test_large_tagging_upload_through_studio_middleware(owner_auth, provision):
+    import main
+
+    key, _ = storage.create_api_key(username = "unsloth", name = "large-tag", access = "inference")
+    client = TestClient(main.app)
+    # Use valid JSON padding to exercise the large-body path without a big decode.
+    import json
+    body = b" " * (1024 * 1024) + json.dumps({"model": MODEL, "image": image_url()}).encode()
+    headers = {"Content-Type": "application/json"}
+    assert client.post(POST, content = body, headers = headers).status_code == 401
+    headers["Authorization"] = f"Bearer {key}"
+    assert client.post(POST, content = body, headers = headers).status_code == 200
