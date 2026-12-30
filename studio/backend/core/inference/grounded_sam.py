@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -48,7 +48,10 @@ Label = Annotated[str, Field(min_length = 1, max_length = 64)]
 
 class SegmentRequest(AdmissionFields):
     model_config = ConfigDict(extra = "forbid", strict = True, allow_inf_nan = False)
-    model: str = Field(min_length = 1, max_length = 128)
+    model: Optional[str] = Field(
+        default = None, min_length = 1, max_length = 128,
+        description = "Omit for the recommended segmenter in GET /v1/images/segmenters.",
+    )
     image: str
     labels: list[Label] = Field(min_length = 1, max_length = MAX_LABELS)
     box_threshold: float = Field(default = 0.35, ge = 0.05, le = 1)
@@ -71,7 +74,9 @@ class Segment(BaseModel):
     score: float = Field(ge = 0, le = 1)
     box: tuple[float, float, float, float]
     mask: str
-    mask_score: float = Field(ge = 0, le = 1)
+    mask_score: Optional[float] = Field(
+        default = None, ge = 0, le = 1, description = "Omitted by models that do not estimate mask quality.",
+    )
 
 
 class SegmentResult(BaseModel):
@@ -80,6 +85,9 @@ class SegmentResult(BaseModel):
     height: int
     segments: list[Segment]
     truncated: bool
+    device: Optional[Literal["gpu"]] = Field(
+        default = None, description = "Where this inference ran. Omitted by Grounded SAM, which uses the CPU.",
+    )
 
 
 def _check_config(directory, model_types):

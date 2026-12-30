@@ -268,7 +268,7 @@ def release_mask_segmenter(reason: str) -> None:
 
 
 def release_tagger(gpu_ids: Optional[Iterable[int]] = None) -> bool:
-    """Free the idle GPU image taggers before anything measures or claims memory. True if it freed any."""
+    """Free the idle GPU image taggers and SAM 3 before anything measures or claims memory. True if it freed any."""
     module = sys.modules.get("core.inference.tagging_gpu")
     if module is None:
         return False
@@ -633,12 +633,12 @@ class RestyleRunningError(GpuOwnerBusyError):
 
 class TaggingRunningError(GpuOwnerBusyError):
     def __init__(self):
-        super().__init__("image tagging")
+        super().__init__("image analysis")
 
     def as_http_exception(self, path: Optional[str] = None):
         from fastapi import HTTPException
         return HTTPException(
-            409, "Image tagging is running on the GPU. Retry shortly.", headers = {"Retry-After": "2"}
+            409, "Image analysis is running on the GPU. Retry shortly.", headers = {"Retry-After": "2"}
         )
 
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-enabled GPU placement for image taggers. A guest beside chat: it never evicts a model."""
+"""Owner-enabled GPU placement for image taggers and SAM 3. A guest beside chat: it never evicts a model."""
 
 import json
 import logging
@@ -44,13 +44,16 @@ _REASONS = {
     "no-gpu": "No supported GPU was found, or several were and none was selected.",
     "provider-missing": "The configured Python environment has no GPU provider for this device.",
     "files": "The GPU model files are missing.",
+    "mismatch": "The GPU model files are not the supported revision.",
+    "incomplete": "The GPU model files do not match this model.",
     "no-device": "The GPU provider does not support this device.",
     "cpu-fallback": "The GPU provider cannot run the whole model.",
     "memory": "Not enough free GPU memory beside the loaded models.",
     "memory-unknown": "Free GPU memory cannot be measured on this device.",
-    "over-budget": "The tagger used more GPU memory than its configured limit.",
+    "over-budget": "The model used more GPU memory than its configured limit.",
     "training": "A training run is using the GPU.",
     "load-timeout": "The GPU did not prepare the model in time. Fill the compile cache first.",
+    "flash": "The accelerated attention kernels gave wrong results on this device.",
     "failed": "The GPU worker failed.",
 }
 _TRANSIENT = {"memory", "training"}
@@ -58,7 +61,7 @@ _TRANSIENT = {"memory", "training"}
 
 @dataclass(frozen = True)
 class Runtime:
-    """How one tagger runs on a GPU. Its engine must exist in the worker."""
+    """How one model runs on a GPU. Its engine must exist in the worker."""
 
     engine: str
     python_env: str
@@ -68,11 +71,24 @@ class Runtime:
     limit_mib: int  # Free memory required to load, and the most the worker may then hold.
     verified: bool = False
     flash: bool = False
+    scratch: bool = False  # Frees its working memory after each request, so the next must find room again.
+    work: str = "tagging"
+    # Owner setting for PyTorch's experimental ROCm attention kernels: auto (default), 1 or 0.
+    aotriton_env: str = ""
 
     @property
     def python(self):
         """An unverified engine has no default interpreter, so naming one is the owner's opt-in."""
         return os.environ.get(self.python_env, "").strip() or (sys.executable if self.verified else None)
+
+    @property
+    def attention_policy(self):
+        """``auto`` uses them on tested devices and falls back, ``on`` always and never falls back, or ``off``."""
+        value = os.environ.get(self.aotriton_env, "").strip().lower() or "auto"
+        policy = {"auto": "auto", "1": "on", "0": "off"}.get(value)
+        if policy is None:
+            logger.error("%s must be auto, 1 or 0. Using 0.", self.aotriton_env)
+        return policy or "off"
 
     @property
     def budget_mib(self):
@@ -84,15 +100,15 @@ class GpuUnavailable(Exception):
         self.code = code if code in _REASONS else "failed"
         super().__init__(self.code)
 
-    def as_http_exception(self):
+    def as_http_exception(self, work = "tagging"):
         return HTTPException(
-            503, f"GPU tagging unavailable. {_REASONS[self.code]}",
+            503, f"GPU {work} unavailable. {_REASONS[self.code]}",
             headers = {"Retry-After": "10"} if self.code in _TRANSIENT else None,
         )
 
 
 class StillRunning(RuntimeError):
-    """A tagger is executing, so its GPU memory cannot be handed over yet."""
+    """A model is executing, so its GPU memory cannot be handed over yet."""
 
 
 def mode():
@@ -198,7 +214,7 @@ def _discover(runtime):
     if backend not in report.get("backends", ()):
         raise GpuUnavailable("provider-missing")
     key = f"gpu:{index}"
-    return Resource(Device("local", key), runtime.engine, backend, key, frozenset({KIND}))
+    return Resource(Device("local", key), runtime.engine, backend, key, frozenset({KIND, *report.get("features", ())}))
 
 
 def gpu_index(resource):
@@ -263,6 +279,7 @@ class Worker:
         from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
         self.resource = resource
+        self.work = runtime.work
         self.memory_mib = None
         self.loaded = None
         self.checked = time.monotonic()
@@ -290,6 +307,7 @@ class Worker:
                 [SimpleNamespace(**port) for port in details[kind]] for kind in ("inputs", "outputs")
             )
             self.attention = details.get("attention")
+            self.precision = details.get("precision")
             # Without a driver reading, the allocator's own figure is a measured lower bound.
             self.memory_mib = _held_mib(self.process.pid, resource.backend) or details.get("reserved_mib")
         except BaseException:
@@ -335,7 +353,7 @@ class Worker:
                 if now >= deadline:
                     if header["op"] == "load":
                         raise GpuUnavailable("load-timeout") from None
-                    raise HTTPException(504, "Image tagging timed out.") from None
+                    raise HTTPException(504, f"Image {self.work} timed out.") from None
         if reply is None or not reply[0].get("ok"):
             answer = reply[0] if reply else {"code": "failed", "type": "WorkerExit"}
             logger.error("GPU tagging worker failed: %s (%s)", answer.get("code"), answer.get("type"))
@@ -351,6 +369,10 @@ class Worker:
             {"op": "run", "shape": values.shape}, values.tobytes(), cancellation, RUN_TIMEOUT, CANCEL_GRACE,
         )
         return np.frombuffer(payload, dtype = np.float32).reshape(header["shape"])
+
+    def call(self, header, payload, cancellation, timeout):
+        """One operation that the engine defines itself."""
+        return self._call(header, payload, cancellation, timeout, CANCEL_GRACE)
 
     def close(self):
         from utils.process_lifetime import forget_pid
@@ -385,16 +407,32 @@ def _close(model):
     return worker is not None
 
 
+def _wants_flash(model, runtime, resource):
+    if model in _standard:
+        return False
+    if not runtime.aotriton_env:
+        return runtime.flash and os.environ.get(FLASH_ENV, "1").strip() != "0"
+    policy = runtime.attention_policy
+    return resource.backend == "rocm" and (
+        policy == "on" or (policy == "auto" and protocol.AOTRITON in resource.features)
+    )
+
+
 def _load(model, runtime, resource, directory, cancellation):
+    # The owner's explicit choice fails visibly. Only a default may be replaced.
+    fallbacks = {"flash", "failed"}
+    if runtime.aotriton_env:
+        fallbacks = fallbacks | {"load-timeout"} if runtime.attention_policy == "auto" else set()
+
     def create(path):
-        flash = runtime.flash and model not in _standard and os.environ.get(FLASH_ENV, "1").strip() != "0"
+        flash = _wants_flash(model, runtime, resource)
         try:
             worker = Worker(runtime, resource, path, cancellation, flash)
         except GpuUnavailable as exc:
-            if not flash or exc.code not in ("flash", "failed"):
+            if not flash or exc.code not in fallbacks:
                 raise
             # Includes a crash inside the experimental kernel. A new process starts without it.
-            logger.warning("Flash Attention failed for GPU tagging. Using standard attention.")
+            logger.warning("Accelerated attention failed for GPU %s. Using standard attention.", runtime.work)
             _standard.add(model)
             worker = Worker(runtime, resource, path, cancellation)
         _workers[model] = worker
@@ -439,7 +477,9 @@ def session(model, runtime, resource, directory, cancellation):
             else:
                 if worker.timer is not None:
                     worker.timer.cancel()
-                if time.monotonic() - worker.checked >= RECHECK_SECONDS:
+                if runtime.scratch:
+                    _admit(resource, max(1, runtime.budget_mib - (worker.memory_mib or 0)))
+                elif time.monotonic() - worker.checked >= RECHECK_SECONDS:
                     # Its weights are already counted. Chat still needs the safety margin.
                     _admit(resource, 1)
                     worker.checked = time.monotonic()
@@ -474,7 +514,7 @@ def release(gpus = None, wait = 5.0):
         used = {gpu_index(found) for _, found in list(_discovered.values()) if isinstance(found, Resource)}
         if gpus is not None and used and used.isdisjoint(gpus):
             return False
-        raise StillRunning("Image tagging is running on the GPU.")
+        raise StillRunning("Image analysis is running on the GPU.")
     try:
         return any([
             _close(model) for model, worker in list(_workers.items())
@@ -510,9 +550,15 @@ def status(model, runtime, provisioned = True):
     except GpuUnavailable as exc:
         return {"status": "unavailable", "reason": _REASONS[exc.code]}
     report = {"status": "ready", "backend": backend, "engine": runtime.engine, "verified": runtime.verified}
+    if runtime.aotriton_env:
+        report["attention_policy"] = runtime.attention_policy
+        if model in _standard:
+            report["attention_fallback"] = True
     worker = _workers.get(model)
     if worker and worker.loaded and worker.alive():
         report["status"] = "loaded"
         if worker.attention:
             report["attention"] = worker.attention
+        if worker.precision:
+            report["precision"] = worker.precision
     return report

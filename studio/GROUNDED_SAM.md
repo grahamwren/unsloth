@@ -5,6 +5,8 @@ box and a pixel mask for each. It runs Grounded SAM on the CPU through Transform
 `IDEA-Research/grounding-dino-tiny` turns labels into boxes and
 `facebook/sam2.1-hiera-tiny` turns each box into a mask.
 
+With a supported GPU, [SAM 3.1](SAM3.md) serves the same endpoint and becomes the default.
+
 ## Provisioning
 
 Studio never downloads these models. The server owner provides both.
@@ -85,6 +87,7 @@ for index, segment in enumerate(result.json()["segments"]):
 
 | Field | Rules |
 |---|---|
+| `model` | Optional. Omit it for the model that `GET /segmenters` marks `recommended`: SAM 3.1 if it is enabled for the account, otherwise Grounded SAM. |
 | `labels` | 1 to 32 unique phrases of 1 to 64 characters. Lowercased, with whitespace collapsed. No `.`, `?` or control characters. |
 | `box_threshold` | 0.05 to 1, default 0.35. Detections must score strictly above it. |
 | `max_detections` | 1 to 50, default 20. |
