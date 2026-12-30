@@ -82,15 +82,6 @@ def cached_models():
     return [("image-tagging", resident.worker, MODEL.spec.id, "NPU-assisted WD tagger")]
 
 
-def cached_models():
-    from core.inference.image_tagging import WD_V3
-
-    worker = _tagger._worker
-    if worker is not None and worker.alive():
-        return [("image-tagging", worker, WD_V3, "NPU-assisted WD tagger")]
-    return []
-
-
 def close():
     """Stop the resident WD worker and release the NPU. Leaves another model's worker alone."""
     xdna_onnx.host.close(MODEL)

@@ -328,10 +328,8 @@ def test_fastflow_and_onnx_share_one_npu_with_distinct_residents(monkeypatch):
     model = SimpleNamespace(hf_repo = "org/chat", uses_flm = True)
     monkeypatch.setattr(npu_backend, "_backend", SimpleNamespace(loaded_model = model))
     worker = SimpleNamespace()
-    stopped = []
     adapter = SimpleNamespace(
         cached_models = lambda: [("embedding", worker, "org/encoder", "Encoder")],
-        close = lambda: stopped.append(True),
     )
     monkeypatch.setattr(npu_adapters, "_ADAPTERS", ("test.encoder", "test.absent"))
     monkeypatch.setitem(sys.modules, "test.encoder", adapter)
@@ -351,5 +349,3 @@ def test_fastflow_and_onnx_share_one_npu_with_distinct_residents(monkeypatch):
             assert job["resource_ids"] == ["npu"]
             assert job["model_id"] == by_name[job["model_label"]]["id"]
         assert "org/encoder" not in repr(schedule.snapshot("alice", []))
-    npu_adapters.close()
-    assert stopped == [True]

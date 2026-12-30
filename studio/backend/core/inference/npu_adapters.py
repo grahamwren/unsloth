@@ -25,11 +25,3 @@ def cached_models():
             yield from adapter.cached_models()
         except Exception as exc:
             logger.debug("XDNA residency unavailable (%s)", type(exc).__name__)
-
-
-def close():
-    for adapter in loaded():
-        try:
-            adapter.close()
-        except Exception as exc:
-            logger.warning("Stopping XDNA worker failed (%s)", type(exc).__name__)

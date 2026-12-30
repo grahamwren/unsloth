@@ -10,6 +10,7 @@ import socket
 import sys
 import threading
 import time
+from pathlib import Path
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -100,6 +101,7 @@ class Session:
         return [results[name] for name in outputs]
 
 if state().get("real"):
+    sys.path[:0] = state()["runtime_paths"]
     import onnxruntime as real_ort
 sys.modules["onnxruntime"] = types.SimpleNamespace(
     __version__ = "1.30.0", SessionOptions = types.SimpleNamespace, InferenceSession = Session,
@@ -484,11 +486,16 @@ def text_graph(
 
 def test_a_real_multi_tensor_graph_runs_end_to_end(rig, tmp_path):
     """The real rewrite and ONNX Runtime on the CPU, with only NPU time simulated."""
-    pytest.importorskip("onnxruntime")
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
     directory = tmp_path / "real"
     directory.mkdir()
     text_graph(directory / "model.onnx")
-    rig.configure(real = True)
+    # The isolated worker drops PYTHONPATH. Pass just the installed test
+    # dependencies to its launcher, including installs outside the base venv.
+    rig.configure(real = True, runtime_paths = [
+        str(Path(module.__file__).parent.parent) for module in (ort, onnx)
+    ])
     ready = rig.host.prepare(TEXT, directory, Cancellation())
     assert ready["shapes"] == {"embedding": (2, 4), "length": (2, 1)}
     results = rig.host.run(TEXT, directory, TOKENS, Cancellation())

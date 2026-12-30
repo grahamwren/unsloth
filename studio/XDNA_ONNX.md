@@ -5,8 +5,8 @@ environment. It is a library for adapters in Studio's server code, with no route
 [WD tagging](XDNA_TAGGING.md) is the only adapter. Its page covers requirements, the launcher, the
 cache directory and the environment variables, which all adapters share.
 
-**No model other than WD has been compiled or run on an NPU through this code.** The second model
-in the tests is a small fixture that runs without NPU hardware.
+The standalone WD benchmark used real hardware. The integrated worker still needs an
+XDNA hardware run. The second model is a multi-input ONNX test fixture executed on CPU.
 
 | File | Role |
 |---|---|
@@ -91,6 +91,6 @@ memory.
 
 `host.status(MODEL)` and `host.resident(MODEL)` take no lock and start nothing, so a monitor can
 poll them. `host.close(MODEL)` stops the worker only if it runs that model. `host.close()` stops
-any worker. Studio's shutdown must call it once a second adapter exists.
+any worker. Studio calls it at shutdown. Register each adapter in `npu_adapters.py` for Monitor.
 
 Error codes, cancellation and process cleanup are the same as for [WD tagging](XDNA_TAGGING.md).

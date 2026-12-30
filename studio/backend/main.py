@@ -1381,13 +1381,12 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(purge_kv_resume)
 
-    from core.inference import npu_adapters
-
-    if any(npu_adapters.loaded()):
+    xdna = sys.modules.get("core.inference.xdna_onnx")
+    if xdna is not None:
         try:
-            await asyncio.to_thread(npu_adapters.close)
-        except RuntimeError:
-            npu_adapters.close()
+            await asyncio.to_thread(xdna.host.close)
+        except Exception as exc:
+            logger.warning("stopping the XDNA worker failed at shutdown: %s", exc)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,

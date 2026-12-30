@@ -300,3 +300,22 @@ def test_provisioned_npu():
         assert np.array_equal(first, xdna.predict(Path(directory), PIXELS, Cancellation()))
     finally:
         xdna.close()
+
+
+def test_real_wd_static_graph_preserves_scores(tmp_path):
+    """Exercise the compiler input without an AMD installation or any downloads."""
+    directory = os.getenv("STUDIO_TEST_WD_V3_DIR")
+    if not directory:
+        pytest.skip("Set STUDIO_TEST_WD_V3_DIR to verify the provisioned ONNX file")
+    pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    source = Path(directory) / "model.onnx"
+    fixed = tmp_path / "static.onnx"
+    wire.fix_graph(source, fixed, xdna.MODEL.spec)
+    pixels = np.random.default_rng(45).uniform(0, 255, PIXELS.shape).astype(np.float32)
+
+    def scores(path):
+        session = ort.InferenceSession(str(path), providers = ["CPUExecutionProvider"])
+        return session.run(None, {session.get_inputs()[0].name: pixels})[0]
+
+    np.testing.assert_allclose(scores(fixed), scores(source), atol = 1e-5)
