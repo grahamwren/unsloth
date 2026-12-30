@@ -127,8 +127,8 @@ WD preprocessing composites transparency over white, centers on a white square,
 resizes to 448 × 448 with bicubic sampling and supplies NHWC float32 BGR values
 in the range 0–255.
 
-Each process accepts four simultaneous uploads and admits up to eight tagging
-jobs, including at most two per account. One CPU job runs at a time independently
+Each process accepts four simultaneous uploads and admits up to eight CPU vision
+jobs shared by tagging and Grounded SAM, including at most two per account. One CPU job runs at a time independently
 of GPU jobs. Upload and queue waits each have a 30-second limit. A full queue
 returns HTTP 429. After 60 seconds of inference Studio requests cooperative
 termination from ONNX Runtime and reports HTTP 504 on timeout. Disconnects

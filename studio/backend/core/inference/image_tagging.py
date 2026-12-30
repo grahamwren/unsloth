@@ -35,6 +35,8 @@ class TagRequest(BaseModel):
     image: str
     general_threshold: float = Field(
         default = 0.35, ge = 0, le = 1,
+        # Generated clients must not turn an omitted cutoff into a global RAM++ override.
+        json_schema_extra = lambda schema: schema.pop("default", None),
         description = "Omit for the model's own cutoffs: 0.35 for WD, calibrated per label for RAM++.",
     )
     character_threshold: float = Field(default = 0.5, ge = 0, le = 1)

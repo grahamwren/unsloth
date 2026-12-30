@@ -585,8 +585,10 @@ def snapshot(account, image_queue):
 
         # Inspecting the CPU models must never load weights.
         cached_models = grounded_sam.cached_models()
-        if image_tagging.load_wd.cache_info().currsize:
-            cached_models.append(("image-tagging", image_tagging.load_wd, image_tagging.WD_V3, "Image tagger"))
+        cached_models.extend(
+            ("image-tagging", loader, model, "Image tagger")
+            for model, loader in image_tagging.cached_sessions()
+        )
         for args in cached_models:
             resident = _resident(*args)
             _publish(by_id, resident, {"cpu": None})

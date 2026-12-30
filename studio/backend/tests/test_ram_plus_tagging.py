@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 
 from core.inference import image_tagging as tagging, ram_plus_tagging as ram
+from utils.account_context import OWNER
+from .test_inference_schedule import ALICE, PATH, client_for, drain_schedule_history  # noqa: F401
 from .mcp_harness import isolated_auth, owner_auth  # noqa: F401
 from .test_image_tagging import LIST, POST, client, image_url  # noqa: F401
 
@@ -70,6 +72,7 @@ def labels(response):
 
 def test_catalog_recommends_ram_and_declares_no_ratings(client, provision, monkeypatch, tmp_path):
     monkeypatch.setenv(tagging.TAGGERS[tagging.WD_V3].directory_env, str(tmp_path))
+    assert "default" not in tagging.TagRequest.model_json_schema()["properties"]["general_threshold"]
     general, anime = client.get(LIST).json()["data"]
     assert general == {
         "model": MODEL, "available": True, "recommended": True, "categories": ["general"],
@@ -137,6 +140,10 @@ def test_cached_sessions_reports_without_loading(client, provision):
     assert labels(tag(client)) and labels(tag(client))
     assert list(tagging.cached_sessions()) == [(MODEL, tagging.load_ram)]
     assert provision.created == 1
+    with client_for(OWNER) as owner, client_for(ALICE) as alice:
+        cpu = next(r for r in owner.get(PATH).json()["resources"] if r["kind"] == "cpu")
+        assert any(r["name"] == MODEL for r in cpu["residents"])
+        assert MODEL not in alice.get(PATH).text
 
 
 def test_disconnect_terminates_running_inference(client, provision):

@@ -1124,3 +1124,38 @@ async def test_cpu_queue_limits_leave_gpu_capacity():
     finally:
         release.set()
         await asyncio.gather(*jobs)
+
+
+@pytest.mark.anyio
+async def test_vision_jobs_share_cpu_and_explain_contention():
+    from core.inference import grounded_sam, image_tagging
+
+    queue = Scheduler()
+    release = threading.Event()
+    started = threading.Event()
+
+    def hold():
+        started.set()
+        release.wait(10)
+
+    tasks = [asyncio.create_task(queue.run(
+        "image-tagging", hold, cpu = True, model = image_tagging.RAM_PLUS, account = "one",
+    ))]
+    try:
+        await until(started.is_set)
+        for kind, model in [(grounded_sam.KIND, grounded_sam.MODEL), ("image-tagging", image_tagging.WD_V3)]:
+            tasks.append(asyncio.create_task(queue.run(
+                kind, lambda: True, cpu = True, model = model, account = "two",
+            )))
+        await until(lambda: len(queue.schedule(None)) == 3)
+        running, *waiting = queue.schedule(None)
+        assert running["model_label"] == image_tagging.RAM_PLUS
+        assert running["state"] == "running"
+        for row in waiting:
+            assert row["state"] == "waiting" and row["resource_ids"] == ["cpu"]
+            assert row["blocked_by"] == [running["id"]]
+        assert await queue.run("chat", lambda: True, timeout = 1)
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert not queue.schedule(None)
