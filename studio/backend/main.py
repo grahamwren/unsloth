@@ -535,6 +535,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from pathlib import Path
 from datetime import datetime
 
+from routes.image_tagging import router as image_tagging_router
 from routes import (
     auth_router,
     chat_export_router,
@@ -1859,6 +1860,7 @@ _BODY_UPLOAD_PASSTHROUGH_PREFIXES = (
 )
 # Exact match keeps sibling JSON routes capped.
 _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
+    "/v1/images/tags",
     _DIFFUSION_DATASET_UPLOAD_PATH,
     *_AUDIO_INPUT_UPLOAD_PATHS,
     *_STT_MULTIPART_UPLOAD_PATHS,
@@ -1869,10 +1871,13 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     _OPENAI_FILES_UPLOAD_PATH,
 )
 # Pre-auth: only small capped uploads may omit Content-Length.
-_CHUNKED_UPLOAD_EXACT_PATHS = _VIDEO_MULTIPART_UPLOAD_PATHS
+_CHUNKED_UPLOAD_EXACT_PATHS = (*_VIDEO_MULTIPART_UPLOAD_PATHS, "/v1/images/tags")
 
 
 def _get_upload_passthrough_request_max_bytes(path: str) -> int:
+    if path.rstrip("/") == "/v1/images/tags":
+        from core.inference.image_tagging import MAX_BODY
+        return MAX_BODY
     if path.startswith(_DATA_RECIPE_UNSTRUCTURED_UPLOAD_PASSTHROUGH_PREFIX):
         return upload_request_limit_bytes(UNSTRUCTURED_RECIPE_UPLOAD_MAX_BYTES)
     if path.rstrip("/") in _STT_MULTIPART_UPLOAD_PATHS:
@@ -1906,6 +1911,9 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
+    if path.rstrip("/") == "/v1/images/tags":
+        from core.inference.image_tagging import MAX_BODY
+        return MAX_BODY
     if FRAME_UPLOAD_PATH.fullmatch(path):
         return EDITOR_PREVIEW_MAX_FRAME
     if path.startswith("/api/inference/audio/transcribe/raw"):
@@ -2422,6 +2430,7 @@ app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags
 app.include_router(audio_tools_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
+app.include_router(image_tagging_router, prefix = "/v1", tags = ["inference"])
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(openai_fine_tuning_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])

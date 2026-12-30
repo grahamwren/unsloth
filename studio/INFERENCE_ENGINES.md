@@ -460,3 +460,7 @@ install, launch, readiness, cancel and stop paths against a stand-in engine and
 checks every registered engine against the contract. Start the real server from the
 engine's `command()` and run a tool-calling request on supported hardware before
 shipping it.
+
+## Image tagging
+
+See [Local image tagging](IMAGE_TAGGING.md) for CPU tagger provisioning and the authenticated inference API.

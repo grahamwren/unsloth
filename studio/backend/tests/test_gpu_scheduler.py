@@ -1070,3 +1070,55 @@ async def test_training_refuses_draining_image_load_without_queueing(arbiter, mo
     with pytest.raises(HTTPException) as refusal:
         await asyncio.wait_for(arbiter.schedule_training(kind, lambda: pytest.fail("spawned")), 1)
     assert refusal.value.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_tagging_serializes_on_cpu_across_accounts_independent_of_gpu():
+    queue = Scheduler()
+    release = threading.Event()
+    started = threading.Event()
+
+    def hold():
+        started.set()
+        release.wait(5)
+
+    first = asyncio.create_task(queue.run("image-tagging", hold, account = "a"))
+    try:
+        await until(started.is_set)
+        with queue.embedding():
+            assert queue.schedule("a")[0]["resource_ids"] == ["cpu"]
+        with queue.chat_swap():
+            assert await queue.run("chat", lambda: True, timeout = 1)
+        assert queue.schedule("b") == []
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        with pytest.raises(HTTPException) as busy:
+            await queue.run("image-tagging", lambda: None, account = "b", timeout = 0.05)
+        assert busy.value.status_code == 503
+    finally:
+        release.set()
+    await until(lambda: not queue.schedule(None))
+    with queue.chat_swap():
+        assert await queue.run("image-tagging", lambda: True, timeout = 1)
+
+
+@pytest.mark.anyio
+async def test_cpu_queue_limits_leave_gpu_capacity():
+    queue = Scheduler(limit = 8)
+    release = threading.Event()
+    jobs = [
+        asyncio.create_task(queue.run("image-tagging", lambda: release.wait(3), account = str(i // 2)))
+        for i in range(8)
+    ]
+    try:
+        await until(lambda: len(queue.schedule(None)) == 8)
+        assert len(queue.schedule("0")) == 2
+        assert sum(row["state"] == "running" for row in queue.schedule(None)) == 1
+        with pytest.raises(HTTPException) as full:
+            await queue.run("image-tagging", lambda: None, account = "another")
+        assert full.value.status_code == 429
+        assert await queue.run("diffusion", lambda: True, timeout = 1)
+    finally:
+        release.set()
+        await asyncio.gather(*jobs)

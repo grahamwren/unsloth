@@ -60,7 +60,17 @@ class _Job:
     claimed_at: float | None = None
     embedding_limit: int | None = None
 
+    @property
+    def cpu(self):
+        return self.kind == "image-tagging"
+
+    @property
+    def independent_of_chat(self):
+        return self.cpu or self.kind == "export"
+
     def overlaps(self, other):
+        if self.cpu or other.cpu:
+            return self.cpu and other.cpu
         # Export uses an independent worker. Only training tears it down,
         # so conversions and uploads never block an inference transition.
         if "export" in (self.kind, other.kind):
@@ -81,13 +91,20 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
-    def _has_capacity(self, account, *, api_embedding = False):
+    def _has_capacity(self, account, *, api_embedding = False, cpu = False):
+        # CPU submissions cannot exhaust the GPU queue, or vice versa.
+        jobs = [j for j in self._jobs if j.cpu == cpu]
+        if cpu:
+            return len(jobs) < min(8, self._limit) and sum(
+                j.account == account for j in jobs
+            ) < min(2, self._per_account)
+
         # Leave a quarter of both budgets for transitions and interactive RAG.
         def budget(limit):
             return max(1, limit * 3 // 4) if api_embedding and limit else limit
 
-        return len(self._jobs) < budget(self._limit) and sum(
-            j.account == account for j in self._jobs
+        return len(jobs) < budget(self._limit) and sum(
+            j.account == account for j in jobs
         ) < budget(self._per_account)
 
     @contextmanager
@@ -142,7 +159,7 @@ class Scheduler:
         Never wait here under the chat lifecycle gates."""
         claim = object()
         with self._lock:
-            if self._swap or any(j.running and j.kind != "export" for j in self._jobs):
+            if self._swap or any(j.running and not j.independent_of_chat for j in self._jobs):
                 raise Busy("GPU handoff in progress.")
             self._swap = claim
         token = _swap.set(claim)
@@ -188,7 +205,9 @@ class Scheduler:
             }
             for item, row in rows.items():
                 # None overlaps every card, but does not identify an execution device.
-                if item.devices is None and item.kind != "export":
+                if item.cpu:
+                    row["resource_ids"] = ["cpu"]
+                elif item.devices is None and item.kind != "export":
                     row["gpu_scope"] = "any"
                 if account is None:
                     if item.running:
@@ -215,10 +234,10 @@ class Scheduler:
                 # probes. A live chat's synchronous RAG uses embedding().
                 or (job.kind == "embedding" and now - other.submitted >= 30)
             )
-            and (not self._swap or other.swap is self._swap or other.kind == "export")
+            and (not self._swap or other.swap is self._swap or other.independent_of_chat)
         ]
         if job not in contenders:
-            if self._swap and job.swap is not self._swap and job.kind != "export":
+            if self._swap and job.swap is not self._swap and not job.independent_of_chat:
                 return "Waiting for the chat model handoff.", []
             if job.waiting_for_chat:
                 return "Waiting for chat activity to finish before retrying.", []
@@ -271,10 +290,11 @@ class Scheduler:
         job.embedding_limit = embedding_limit
         job.swap = None if kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
-        gate = current_load_gate()
+        gate = None if job.cpu else current_load_gate()
+        resource = "CPU" if job.cpu else "GPU"
 
         def expired():
-            return HTTPException(503, "GPU busy. Retry later.", headers = {"Retry-After": "5"})
+            return HTTPException(503, f"{resource} busy. Retry later.", headers = {"Retry-After": "5"})
 
         def attempt():
             # Release from the thread itself. During loop shutdown even a
@@ -310,11 +330,11 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = self._has_capacity(account, api_embedding = kind == "embedding")
+                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu)
                 if admitted:
                     self._jobs.append(job)
             if not admitted:
-                raise HTTPException(429, "GPU queue full. Retry later.", headers = {"Retry-After": "5"})
+                raise HTTPException(429, f"{resource} queue full. Retry later.", headers = {"Retry-After": "5"})
             while True:
                 if check is not None:
                     result = check()

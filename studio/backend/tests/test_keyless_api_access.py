@@ -155,6 +155,7 @@ POST /v1/audio/cancel|POST /v1/audio/inputs|GET /v1/audio/inputs/{input_id}/file
 GET /v1/audio/voices|POST /v1/audio/voices|PATCH /v1/audio/voices/{voice_id}|DELETE /v1/audio/voices/{voice_id}
 GET /v1/audio/voices/{voice_id}/file|GET /v1/audio/gallery/{audio_id}/file|GET /v1/audio/gallery/{audio_id}/file-signed
 GET /v1/audio/gallery/{audio_id}/signed-url|POST /v1/images/generations
+GET /v1/images/taggers|POST /v1/images/tags
 GET /v1/videos|POST /v1/videos|GET /v1/videos/{video_id}|DELETE /v1/videos/{video_id}|GET /v1/videos/{video_id}/content
 POST /v1/files|GET /v1/files|GET /v1/files/{file_id}|GET /v1/fine_tuning/jobs|POST /v1/fine_tuning/jobs
 GET /v1/fine_tuning/jobs/{job_id}|POST /v1/fine_tuning/jobs/{job_id}/cancel|GET /v1/fine_tuning/jobs/{job_id}/checkpoints
