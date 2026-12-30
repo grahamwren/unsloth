@@ -66,6 +66,10 @@ class _Job:
     model: str | None = None
 
     @property
+    def gpu_embedding(self):
+        return self.kind == "embedding" and not (self.npu or self.cpu)
+
+    @property
     def independent_of_chat(self):
         return self.cpu or self.npu or self.kind == "export"
 
@@ -128,7 +132,7 @@ class Scheduler:
                 # Promotion stops new chat generations. Already running chats
                 # still need brief RAG gaps to finish and release their lease.
                 if _writer_window(age):
-                    if age % 3 < 2.5 or any(j.kind == "embedding" and j.running for j in self._jobs):
+                    if age % 3 < 2.5 or any(j.gpu_embedding and j.running for j in self._jobs):
                         raise EmbeddingBusy()
             if not self._has_capacity(job.account):
                 raise EmbeddingBusy(429)
@@ -217,7 +221,7 @@ class Scheduler:
                 if account is None:
                     if item.running:
                         row["reason"] = (
-                            "NPU-assisted tagging." if item.npu else
+                            "Running on the NPU." if item.npu else
                             "Running on the CPU independently of GPU work."
                             if item.cpu else "Resource lease granted."
                         )
@@ -241,7 +245,7 @@ class Scheduler:
                 other.running or other.retry_at <= now
                 # Keep promoted writers ahead of fresh API traffic between
                 # probes. A live chat's synchronous RAG uses embedding().
-                or (job.kind == "embedding" and now - other.submitted >= 30)
+                or (job.gpu_embedding and now - other.submitted >= 30)
             )
             and (not self._swap or other.swap is self._swap or other.independent_of_chat)
         ]
@@ -251,17 +255,17 @@ class Scheduler:
             if job.waiting_for_chat:
                 return "Waiting for chat activity to finish before retrying.", []
             return "Waiting to retry a busy resource.", []
-        if job.kind == "embedding":
+        if job.gpu_embedding:
             # The backend serializes incompatible operations. Let other embeddings
             # share the lease, but keep waiting writers in the FIFO competition.
-            active = [j for j in contenders if j.kind == "embedding" and j.running]
+            active = [j for j in contenders if j.gpu_embedding and j.running]
             if embedding_limit is not None and len(active) >= embedding_limit:
                 return "All embedding slots are busy.", active
             contenders = [j for j in contenders if j not in active]
         running = [other for other in contenders if other.running]
         if running:
             if job.npu:
-                return "The NPU tagging worker is busy.", running
+                return "The NPU inference worker is busy.", running
             if job.cpu:
                 return "The CPU worker is busy.", running
             return "Another job holds a conflicting resource lease.", running

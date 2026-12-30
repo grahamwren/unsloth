@@ -452,7 +452,7 @@ def _media_resident(kind, state, ids, resources, active):
     return resident
 
 
-def _npu_residents(resources, chats, direct):
+def _npu_residents(resources, chats, direct, leases):
     if "npu" not in resources:
         return
     module = sys.modules.get("core.inference.npu_backend")
@@ -460,6 +460,7 @@ def _npu_residents(resources, chats, direct):
     model = getattr(backend, "loaded_model", None)
     if model is not None:
         resident = _resident("npu", model, getattr(model, "hf_repo", None), "NPU model")
+        resident["runtime"] = "FastFlowLM" if getattr(model, "uses_flm", False) else "Lemonade"
         _publish(resources, resident, {"npu": None})
         for row in chats:
             if row["resource_ids"] == ["npu"]:
@@ -469,10 +470,24 @@ def _npu_residents(resources, chats, direct):
     agent = getattr(runtime, "_agent", None)
     if agent is not None and runtime._is_flm(agent) and agent.process is not None and agent.process.poll() is None:
         resident = _resident("decision", agent, None, "NPU decision model")
+        resident["runtime"] = "FastFlowLM"
         _publish(resources, resident, {"npu": None})
         for row in direct:
             if row["kind"] == "decision" and row["resource_ids"] == ["npu"] and row["state"] == "running":
                 row.update(model_id = resident["id"], model_label = resident["name"])
+
+    from core.inference import npu_adapters
+
+    for kind, instance, repo, fallback in npu_adapters.cached_models():
+        resident = _resident(kind, instance, repo, fallback)
+        resident["runtime"] = "ONNX · Vitis AI"
+        _publish(resources, resident, {"npu": None})
+        for row in leases:
+            if (
+                row["resource_ids"] == ["npu"] and row["state"] == "running"
+                and row["kind"] == kind and row.get("model_label") == resident["name"]
+            ):
+                row["model_id"] = resident["id"]
 
 
 def _parallel_reasons(jobs):
@@ -589,15 +604,14 @@ def snapshot(account, image_queue):
             ("image-tagging", loader, model, "Image tagger")
             for model, loader in image_tagging.cached_sessions()
         )
-        xdna = sys.modules.get("core.inference.xdna_tagging")
-        if xdna and xdna.status():
-            cached_models.append(("image-tagging", xdna, image_tagging.WD_V3, "NPU-assisted WD tagger"))
         for args in cached_models:
             resident = _resident(*args)
-            device = "npu" if args[1] is xdna else "cpu"
-            _publish(by_id, resident, {device: None})
+            _publish(by_id, resident, {"cpu": None})
             for row in jobs:
-                if row.get("model_label") == resident["name"] and row["state"] == "running":
+                if (
+                    row["resource_ids"] == ["cpu"] and row["state"] == "running"
+                    and row.get("model_label") == resident["name"]
+                ):
                     row["model_id"] = resident["id"]
     for row in jobs:
         if row.get("gpu_scope") == "any":
@@ -614,7 +628,7 @@ def snapshot(account, image_queue):
     direct = _direct_jobs(account, renders)
     if owner:
         try:
-            _npu_residents(by_id, chats, direct)
+            _npu_residents(by_id, chats, direct, jobs)
         except Exception as exc:
             logger.debug("NPU residency unavailable: %s", exc)
     clips = video.video_schedule(account)

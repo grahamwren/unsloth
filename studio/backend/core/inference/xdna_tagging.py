@@ -401,6 +401,15 @@ def status():
     return dict(_tagger.status) if worker is not None and worker.alive() else {}
 
 
+def cached_models():
+    from core.inference.image_tagging import WD_V3
+
+    worker = _tagger._worker
+    if worker is not None and worker.alive():
+        return [("image-tagging", worker, WD_V3, "NPU-assisted WD tagger")]
+    return []
+
+
 def close():
     """Stop the resident worker and release the NPU."""
     _tagger.close()

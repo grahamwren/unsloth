@@ -9,6 +9,7 @@ export type Schedule = {
     residents?: {
       id: string;
       name: string;
+      runtime?: string;
       memory_gib?: number;
       memory_estimated?: boolean;
       slots?: number;

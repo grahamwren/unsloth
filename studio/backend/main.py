@@ -1377,12 +1377,13 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(purge_kv_resume)
 
-    xdna = sys.modules.get("core.inference.xdna_tagging")
-    if xdna is not None:
+    from core.inference import npu_adapters
+
+    if any(npu_adapters.loaded()):
         try:
-            await asyncio.to_thread(xdna.close)
-        except Exception as exc:
-            logger.warning("stopping the XDNA tagger failed at shutdown: %s", exc)
+            await asyncio.to_thread(npu_adapters.close)
+        except RuntimeError:
+            npu_adapters.close()
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,

@@ -318,3 +318,38 @@ def test_prompt_counting_is_waiting_before_stream_reservation(framework, monkeyp
         chat.attach_reservation(SimpleNamespace(admitted_at = 1), llama)
         running, = schedule.snapshot(None, [])["jobs"]
         assert running["id"] == pending["id"] and running["state"] == "running"
+
+
+def test_fastflow_and_onnx_share_one_npu_with_distinct_residents(monkeypatch):
+    import sys
+    from core.inference import npu_adapters, npu_backend
+
+    monkeypatch.setattr(schedule, "inventory", lambda owner, _: [{"id": "npu"}] if owner else [])
+    model = SimpleNamespace(hf_repo = "org/chat", uses_flm = True)
+    monkeypatch.setattr(npu_backend, "_backend", SimpleNamespace(loaded_model = model))
+    worker = SimpleNamespace()
+    stopped = []
+    adapter = SimpleNamespace(
+        cached_models = lambda: [("embedding", worker, "org/encoder", "Encoder")],
+        close = lambda: stopped.append(True),
+    )
+    monkeypatch.setattr(npu_adapters, "_ADAPTERS", ("test.encoder", "test.absent"))
+    monkeypatch.setitem(sys.modules, "test.encoder", adapter)
+    queue = gpu_scheduler.Scheduler()
+    monkeypatch.setattr(gpu_scheduler, "scheduler", queue)
+    queue._jobs.append(gpu_scheduler._Job(
+        "embedding", "alice", None, False, 1, running = True, claimed_at = 2,
+        npu = True, model = "org/encoder",
+    ))
+    with active_generations.ActiveGeneration(threading.Event(), resource_ids = ("npu",)):
+        snapshot = schedule.snapshot(None, [])
+        [device] = snapshot["resources"]
+        by_name = {r["name"]: r for r in device["residents"]}
+        assert by_name["org/encoder"]["runtime"] == "ONNX · Vitis AI"
+        assert by_name["org/chat"]["runtime"] == "FastFlowLM"
+        for job in snapshot["jobs"]:
+            assert job["resource_ids"] == ["npu"]
+            assert job["model_id"] == by_name[job["model_label"]]["id"]
+        assert "org/encoder" not in repr(schedule.snapshot("alice", []))
+    npu_adapters.close()
+    assert stopped == [True]

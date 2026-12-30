@@ -236,6 +236,9 @@ export function useQueueWidgets(
                           >
                             {model.name}
                           </span>
+                          {model.runtime && (
+                            <span className="shrink-0">{model.runtime}</span>
+                          )}
                           {model.memory_gib != null && (
                             <span className="shrink-0 tabular-nums">
                               {model.memory_estimated ? "Est. " : ""}

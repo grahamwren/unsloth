@@ -1184,3 +1184,19 @@ async def test_npu_tagging_serializes_independently_of_cpu_and_gpu():
         release.set()
         await first
     assert not queue.schedule(None)
+
+
+@pytest.mark.anyio
+async def test_npu_encoder_does_not_inherit_gpu_embedding_batching():
+    queue = Scheduler()
+    release = threading.Event()
+    first = asyncio.create_task(queue.run("embedding", lambda: release.wait(5), npu = True))
+    try:
+        await until(lambda: any(j["state"] == "running" for j in queue.schedule(None)))
+        with pytest.raises(HTTPException) as busy:
+            await queue.run("embedding", lambda: True, npu = True, timeout = 0.05)
+        assert busy.value.status_code == 503
+        assert await queue.run("embedding", lambda: True, timeout = 1)
+    finally:
+        release.set()
+        await first
