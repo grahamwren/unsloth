@@ -270,6 +270,8 @@ async def embed(
 MAX_DECISION_QUESTIONS = 64
 MAX_DECISION_IMAGES = 4
 MAX_DECISION_IMAGE_BYTES = 4 * 1024 * 1024
+# As routes.systemone.MAX_IMAGE_PIXELS.
+MAX_DECISION_IMAGE_PIXELS = 4096 * 4096
 MAX_DECISION_IMAGES_BYTES = 8 * 1024 * 1024
 MAX_DECISION_AUDIO = 8
 MAX_DECISION_AUDIO_BYTES = 40 * 1024 * 1024
@@ -394,6 +396,7 @@ async def system_one(
             total_cap = MAX_DECISION_IMAGES_BYTES,
             too_large = "The images together are larger than 8 MiB",
             max_bytes = MAX_DECISION_IMAGE_BYTES,
+            max_pixels = MAX_DECISION_IMAGE_PIXELS,
             mimes = ("image/png", "image/jpeg"),
         )
     if audio:

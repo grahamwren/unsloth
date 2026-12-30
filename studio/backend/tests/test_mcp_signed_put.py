@@ -12,7 +12,8 @@ import ssl
 import pytest
 
 from studio_mcp import signed_put
-from studio_mcp.signed_put import PutError, is_public, parse_destination, parse_origin, parse_pin
+from studio_mcp.media_pins import MediaPinError, parse_media_pins
+from studio_mcp.signed_put import PutError, is_public, parse_destination, parse_origin
 
 HOST = "storage.example.com"
 PIN = "100.64.0.10"
@@ -169,7 +170,7 @@ def test_the_request_is_exact_and_carries_nothing_extra(monkeypatch, trusted):
 
 
 def test_a_pin_skips_dns_for_its_origin_and_keeps_host_sni_and_tls(monkeypatch, trusted):
-    pins = dict([parse_pin(f"https://{HOST}={PIN}")])
+    pins = parse_media_pins(f"https://{HOST}={PIN}")
     storage = Storage(trusted)
     outcome, dialled, looked_up = upload(monkeypatch, storage, pins = pins)
     assert outcome == 200 and looked_up == []
@@ -179,7 +180,7 @@ def test_a_pin_skips_dns_for_its_origin_and_keeps_host_sni_and_tls(monkeypatch, 
 
 
 def test_a_pin_does_not_cover_another_host_or_port(monkeypatch, trusted):
-    pins = dict([parse_pin(f"https://{HOST}={PIN}")])
+    pins = parse_media_pins(f"https://{HOST}={PIN}")
     for url in (f"https://other.example.com{TARGET}", f"https://{HOST}:8443{TARGET}"):
         assert parse_destination(url, pins).pin is None
         storage = Storage(trusted)
@@ -190,14 +191,14 @@ def test_a_pin_does_not_cover_another_host_or_port(monkeypatch, trusted):
 
 
 def test_a_pinned_server_still_needs_a_valid_certificate(monkeypatch, certificate):
-    pins = dict([parse_pin(f"https://{HOST}={PIN}")])
+    pins = parse_media_pins(f"https://{HOST}={PIN}")
     storage = Storage(certificate)
     outcome, _, _ = upload(monkeypatch, storage, pins = pins)
     assert outcome == ("tls_failed", None) and storage.head == b""
 
 
 def test_a_certificate_for_another_name_is_refused(monkeypatch, trusted):
-    pins = dict([parse_pin(f"https://other.example.com={PIN}")])
+    pins = parse_media_pins(f"https://other.example.com={PIN}")
     storage = Storage(trusted)
     outcome, _, _ = upload(
         monkeypatch, storage, url = f"https://other.example.com{TARGET}", pins = pins
@@ -316,8 +317,8 @@ def test_origins_are_exact():
 
 
 def test_pins_take_one_hostname_and_a_tailscale_ipv4():
-    assert parse_pin(f"https://{HOST}={PIN}") == ((HOST, 443), PIN)
-    assert parse_pin("https://a.example=100.127.255.254")
+    assert parse_media_pins(f"https://{HOST}={PIN}") == {(HOST, 443): PIN}
+    assert parse_media_pins("https://a.example=100.127.255.254")
     for text in (
         f"https://{HOST}",
         f"https://{HOST}=",
@@ -337,4 +338,5 @@ def test_pins_take_one_hostname_and_a_tailscale_ipv4():
         f"https://{HOST}=::ffff:{PIN}",
         f"https://{HOST}=other.example.com",
     ):
-        assert parse_pin(text) is None, text
+        with pytest.raises(MediaPinError):
+            parse_media_pins(text)

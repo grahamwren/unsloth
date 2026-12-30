@@ -21,6 +21,14 @@ WRITES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorl
 PUBLISHES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = True)
 # A signed PUT replaces whatever is at its URL, which Unsloth Studio cannot see.
 UPLOADS = ToolAnnotations(readOnlyHint = False, destructiveHint = True, openWorldHint = True)
+
+
+def reaching_out(annotations: ToolAnnotations) -> ToolAnnotations:
+    # By alias: the field's own name differs between mcp versions, and model_copy ignores a wrong one.
+    fields = annotations.model_dump(by_alias = True, exclude_none = True)
+    return ToolAnnotations(**{**fields, "openWorldHint": True})
+
+
 EXPORT_STATUS = "/api/export/status"
 
 

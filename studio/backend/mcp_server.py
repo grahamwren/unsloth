@@ -8,7 +8,8 @@ from __future__ import annotations
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 
-from studio_mcp import prompts
+from studio_mcp import image_urls, prompts
+from studio_mcp.inputs import takes_image_urls, without_image_urls
 from studio_mcp.profile import AGENT, CHAT, CallerProfile
 from studio_mcp.surface import compact_schema, render, render_schema
 from studio_mcp.tool_access import StudioToolAccess
@@ -22,6 +23,7 @@ from studio_mcp.tools import (
     jobs,
     library,
     models,
+    reaching_out,
     schedule,
     status,
     text,
@@ -116,6 +118,12 @@ def create_studio_mcp(profile: CallerProfile = AGENT, exclude: frozenset = froze
             parameters = (
                 narrow(tool.__name__, built.parameters, profile) if narrow else built.parameters
             )
+            if takes_image_urls(parameters):
+                if not profile.image_urls:
+                    parameters = without_image_urls(parameters)
+                elif image_urls.enabled():
+                    # Only then can the tool reach past this computer; set at startup, like the origins.
+                    annotations = reaching_out(annotations)
             describe = getattr(module, "describe", None)
             description = (
                 describe(tool.__name__, profile) if describe else None
@@ -123,6 +131,7 @@ def create_studio_mcp(profile: CallerProfile = AGENT, exclude: frozenset = froze
             mcp.add_tool(
                 built.model_copy(
                     update = {
+                        "annotations": annotations,
                         "description": render(description, tools),
                         "parameters": compact_schema(render_schema(parameters, tools)),
                         "output_schema": compact_schema(

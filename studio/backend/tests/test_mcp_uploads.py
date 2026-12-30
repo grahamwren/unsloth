@@ -500,3 +500,38 @@ def test_real_gallery_access_decides(monkeypatch, bucket, tmp_path, role):
     result, _ = run_tool(monkeypatch, studio, "upload_media", {"items": [_item("image", "img-1")]})
     assert seen == ["img-1"]
     assert _rows(result)[0]["error"] == (None if role == "owner" else "not_found")
+
+
+def test_managed_account_needs_private_address_access_for_upload(monkeypatch, bucket):
+    from utils import managed_provider_url_settings as settings
+    from fastmcp.exceptions import ToolError
+
+    monkeypatch.setenv(uploads.PINS_ENV, f"{ORIGIN}=100.64.0.10")
+    caller = make_caller(account_id = "managed")
+    monkeypatch.setattr(settings, "get_managed_private_provider_urls_allowed", lambda: False)
+    with pytest.raises(ToolError, match = "upload_origin_refused"):
+        asyncio.run(uploads.plan(caller, [url()]))
+    monkeypatch.setattr(settings, "get_managed_private_provider_urls_allowed", lambda: True)
+    assert asyncio.run(uploads.plan(caller, [url()]))[0].pin == "100.64.0.10"
+
+
+def test_segment_from_signed_get_to_signed_put_uses_same_pin(monkeypatch, bucket):
+    from studio_mcp import image_urls
+
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, ORIGIN)
+    monkeypatch.setenv(uploads.PINS_ENV, f"{ORIGIN}=100.64.0.10")
+    fetched = []
+
+    def get_image(parsed, pin, max_bytes, stop):
+        fetched.append(pin)
+        return _png()
+
+    monkeypatch.setattr(image_urls, "_get", get_image)
+    result, studio = _segment_and_upload(
+        monkeypatch, _segmented(_segment()), [url("mask")], image = {"url": url("source")}
+    )
+    assert _rows(result)[0]["status"] == "uploaded"
+    assert fetched == ["100.64.0.10"]
+    assert bucket.pins == {"mask": fetched[0]}
+    assert bucket.stored["mask"] == (_png(), "image/png")
+    assert SECRET not in repr(studio.state.calls) + repr(result)

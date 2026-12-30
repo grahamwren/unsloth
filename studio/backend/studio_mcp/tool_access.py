@@ -8,8 +8,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
-from fastmcp.exceptions import PromptError
+from fastmcp.exceptions import PromptError, ValidationError
 from fastmcp.server.middleware import Middleware
+from pydantic import ValidationError as PydanticValidationError
 
 from studio_mcp.errors import tool_error
 from studio_mcp.prompts import PROMPT_REQUIRES
@@ -56,6 +57,22 @@ def _prompt_off(name: str, disabled: Optional[frozenset[str]]) -> list[str]:
     return sorted(tool for tool in PROMPT_REQUIRES.get(name, ()) if _off(tool, disabled))
 
 
+def _holds_a_link(value: Any) -> bool:
+    """Under any key: a misspelled ``url`` is refused, and quoted, too."""
+    if isinstance(value, str):
+        return "://" in value
+    values = value.values() if isinstance(value, dict) else value
+    return isinstance(value, (dict, list)) and any(map(_holds_a_link, values))
+
+
+def _without_values(error: PydanticValidationError) -> str:
+    """pydantic quotes the arguments it refuses, and an image link can be a signed one."""
+    lines = [f"{error.error_count()} validation errors for {error.title}"]
+    for detail in error.errors(include_url = False, include_context = False, include_input = False):
+        lines += [".".join(map(str, detail["loc"])), f"  {detail['msg']} [type={detail['type']}]"]
+    return "\n".join(lines)
+
+
 class StudioToolAccess(Middleware):
     async def on_list_tools(self, context, call_next):
         tools = await call_next(context)
@@ -77,7 +94,15 @@ class StudioToolAccess(Middleware):
                 update = {"arguments": _unquotable(context.message.arguments)}
             )
             context = context.copy(message = message)
-        return text_without_nulls(await call_next(context))
+        try:
+            result = await call_next(context)
+        except ValidationError as exc:
+            cause = exc.__cause__
+            arguments = context.message.arguments
+            if isinstance(cause, PydanticValidationError) and _holds_a_link(arguments):
+                raise ValidationError(_without_values(cause), log_level = exc.log_level) from None
+            raise
+        return text_without_nulls(result)
 
     async def on_list_prompts(self, context, call_next):
         prompts = await call_next(context)

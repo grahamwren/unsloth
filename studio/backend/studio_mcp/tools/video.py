@@ -32,6 +32,8 @@ from utils.upload_limits import (
 
 MAX_REFERENCE_AUDIO_BYTES = 24 * 1024 * 1024
 MAX_NUM_FRAMES = 1024
+# As core.inference.video_minimax_h3.H3_REF_IMAGE_SOURCE_MAX_PIXELS and _SIDE.
+MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE = 32_000_000, 8192
 TOO_MANY_IMAGE_BYTES = (
     "The images together are larger than the 32 MB one video request takes; "
     "send fewer or smaller images."
@@ -157,7 +159,11 @@ async def generate_video(
     for key, image in (("input_reference", first_frame), ("last_frame", last_frame)):
         if image is not None:
             data, mime = await resolve_image(
-                caller, image, max_bytes = VIDEO_INPUT_REFERENCE_MAX_BYTES
+                caller,
+                image,
+                max_bytes = VIDEO_INPUT_REFERENCE_MAX_BYTES,
+                max_pixels = MAX_SOURCE_PIXELS,
+                max_side = MAX_SOURCE_SIDE,
             )
             budget -= len(data)
             if budget < 0:
@@ -173,6 +179,8 @@ async def generate_video(
             total_cap = budget,
             too_large = TOO_MANY_IMAGE_BYTES,
             max_bytes = VIDEO_INPUT_REFERENCE_MAX_BYTES,
+            max_pixels = MAX_SOURCE_PIXELS,
+            max_side = MAX_SOURCE_SIDE,
         )
     sized = dict(body)
     if reference_audios:

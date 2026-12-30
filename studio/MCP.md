@@ -917,7 +917,8 @@ voice from a clip, so `generate_audio` can reuse it as `reference={"voice_id": .
 A gallery video is an input too: `{"video_id": ..., "frame": "last"}` for an
 image, or `{"video_id": ..., "start_s": ..., "end_s": ...}` for its sound.
 
-Media inputs can be an Unsloth Studio id, inline data, or a file path. **A file path
+Media inputs can be an Unsloth Studio id, inline data, or a file path. An image can
+also be an [https link](#image-links) once the owner allows its origin. **A file path
 works only when the agent runs on the Unsloth Studio computer** and connects over
 loopback. From any other computer, send the data or an Unsloth Studio id instead.
 An MCP request is limited to 4 MiB, so inline data has to fit in that. Send
@@ -984,6 +985,9 @@ TLS certificate must still be valid for the hostname. A pin never allows an orig
 itself, and one bad entry turns uploads off. Path-style URLs such as
 `https://storage.example.com/my-bucket/fox.png?X-Amz-…` work, and are sent exactly as given.
 
+Managed accounts need the owner to allow private addresses before using a pinned origin.
+The same pins apply to downloads and uploads, each with its own origin list.
+
 **Which tool to use**
 
 | Files | Call |
@@ -1038,6 +1042,62 @@ address, so other storage on your LAN or behind a proxy does not work. Redirects
 Signed URLs are never logged, saved or repeated in results and errors, but your agent's
 own transcript may keep them, so give them short lifetimes. Unsloth Studio's own chat
 has no upload tools or options.
+
+### Image links
+
+Every image input (`tag_image`, `segment_image`, `segment_and_upload`, `chat`, `system_one`, `generate_image`,
+`generate_video` and `datasets` with `action="upload_images"`) takes `{"url": "https://..."}`
+in place of `path`, `data_url`, `gallery_id` or `video_id`:
+
+```json
+{"image": {"url": "https://media.example.com/bucket/cat.png?X-Amz-Signature=..."}, "labels": ["cat"]}
+```
+
+Links are off until the installation owner lists the allowed origins in the environment and
+restarts Unsloth Studio. The API and API keys cannot change either setting:
+
+```bash
+# Where images may be fetched from: exact origins, comma separated, no wildcards or paths.
+UNSLOTH_STUDIO_MCP_IMAGE_URL_ORIGINS="https://media.example.com,https://images.example.org:8443"
+# Optional: the fixed Tailscale IPv4 address of a private origin on port 443.
+UNSLOTH_STUDIO_MCP_MEDIA_PINS="https://media.example.com=100.64.0.10"
+```
+
+- Allowing an origin allows every link on it. For a storage service that many customers
+  share, list a host name that serves only your bucket.
+- A name must resolve to public addresses only. A pinned origin skips DNS and is dialled at
+  its pinned address instead, which must be in `100.64.0.0/10`. **A pin never grants access**:
+  the origin still has to be in the list. The host name is what TLS verifies and what the
+  server receives, pinned or not.
+- An entry that is not valid turns image links off, and the server log says which rule it broke.
+- A site blocked in Settings > Security stays blocked. A managed account can use a pinned
+  origin only while the owner allows private addresses for managed accounts.
+- Tools in an Unsloth Studio chat do not take links, so text in a chat cannot make one send
+  data out in a link's query.
+
+Unsloth Studio sends one `GET` per image input, never `HEAD`, with the path and query exactly as
+given, so a link signed for `GET` works, including path-style S3 links. It sends no API key,
+cookie or Hugging Face token, uses no proxy, follows no redirect and does not retry. The same
+link in two inputs is fetched twice. The whole fetch has 20 seconds.
+
+The image must be PNG, JPEG or WebP (PNG or JPEG for `tag_image`, `segment_image` and
+`system_one`), whatever its `Content-Type` says, and within the tool's own limits:
+
+| Tool | Bytes per image | Pixels | Longest side |
+|---|---|---|---|
+| `tag_image`, `segment_image` | 6 MiB | 12 million | 4096 |
+| `system_one` | 4 MiB | 4096 x 4096 | |
+| `generate_image` | 24 MiB | 64 million | 4096 |
+| `generate_video` | the video request's image limit | 32 million | 8192 |
+| `chat`, `datasets` | 24 MiB | 64 million | |
+
+One call takes at most 64 links. The image goes to the tool only: nothing is added to a gallery
+or the Library, apart from what `upload_images` saves to its dataset. Errors and the server log
+never repeat a link, because a signed one is a credential. The agent's own history still holds
+it, so prefer links that expire soon.
+
+While links are on, these tools carry the MCP hint `openWorldHint: true`, so an agent may ask
+before it uses one. `tag_image`, `segment_image` and `system_one` stay read-only.
 
 ### Prompts
 

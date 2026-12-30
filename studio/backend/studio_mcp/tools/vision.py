@@ -36,6 +36,8 @@ from studio_mcp.tools import READ_ONLY, UPLOADS, as_dict, integer, number, opt_t
 # The routes take 8 MiB of JSON, which holds just under 6 MiB of image as base64.
 MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024
 VISION_MIMES = ("image/png", "image/jpeg")
+# As core.inference.image_tagging.decode_image, which both routes use.
+MAX_VISION_PIXELS, MAX_VISION_SIDE = 12_000_000, 4096
 TAGGERS = {"ram_plus": RAM_PLUS, "wd": WD_V3}
 DEFAULT_TAGS, MAX_TAGS = 50, 200
 DEFAULT_MASKS, MAX_MASKS = 4, 20
@@ -125,7 +127,12 @@ async def _analyze(
 ) -> tuple[dict, dict[str, Any]]:
     """(route JSON, the VisionResult fields every tool here reports)."""
     data, mime = await resolve_image(
-        caller, image, max_bytes = MAX_VISION_IMAGE_BYTES, mimes = VISION_MIMES
+        caller,
+        image,
+        max_bytes = MAX_VISION_IMAGE_BYTES,
+        mimes = VISION_MIMES,
+        max_pixels = MAX_VISION_PIXELS,
+        max_side = MAX_VISION_SIDE,
     )
     response = await forward(
         caller, "POST", path, json_body = {**body, "image": data_url(data, mime)}

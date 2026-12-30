@@ -23,6 +23,7 @@ from studio_mcp.caller import Caller
 from studio_mcp.errors import tool_error
 from studio_mcp.forward import forward
 from studio_mcp.media import SIGNED_BASES
+from studio_mcp.media_pins import MEDIA_PINS_ENV as PINS_ENV, MediaPinError, media_pins
 from studio_mcp.outputs import UploadStatus
 from studio_mcp.profile import SENDS_MEDIA_OUT, CallerProfile
 from studio_mcp.signed_put import Destination, Origin, PutError
@@ -31,7 +32,6 @@ from utils import mcp_access
 
 ORIGINS_ENV = "UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS"
 # Shared with media downloads. A pin only says where a host is; the origin list still decides access.
-PINS_ENV = "UNSLOTH_STUDIO_MCP_MEDIA_PINS"
 MASTER_TOOL = "upload_media"
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 ITEM_S = 120.0
@@ -94,17 +94,21 @@ def narrow(parameters: dict[str, Any], profile: CallerProfile) -> dict[str, Any]
 
 
 def _pins() -> dict[Origin, str]:
-    """The fixed addresses; a bad or contradicting entry refuses uploads instead of falling to DNS."""
-    pins: dict[Origin, str] = {}
-    for entry in _entries(PINS_ENV):
-        pin = signed_put.parse_pin(entry)
-        if pin is None or pins.setdefault(*pin) != pin[1]:
-            raise tool_error(
-                f"Uploads are off: {PINS_ENV} needs one https://host=100.x.y.z entry per host, with "
-                "a Tailscale IPv4 address.",
-                tag = "uploads_off",
-            )
-    return pins
+    try:
+        return dict(media_pins())
+    except MediaPinError:
+        raise tool_error(f"Uploads are off: invalid {PINS_ENV}.", tag = "uploads_off") from None
+
+
+def _permitted(account_id: str, destination: Destination) -> bool:
+    from utils import network_firewall
+    from utils.account_context import OWNER_ACCOUNT_ID
+    from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
+
+    return not network_firewall.blocks(destination.origin[0]) and (
+        destination.pin is None or account_id == OWNER_ACCOUNT_ID
+        or get_managed_private_provider_urls_allowed()
+    )
 
 
 async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
@@ -125,7 +129,9 @@ async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
                 f"Upload URL {index} is not a signed https:// URL of an object, without user info, "
                 f"a fragment or spaces, up to {signed_put.MAX_URL_CHARS} characters."
             )
-        if destination.origin not in allowed:
+        if destination.origin not in allowed or not await asyncio.to_thread(
+            _permitted, caller.account_id, destination
+        ):
             raise tool_error(
                 f"Upload URL {index} is not on a storage origin the server owner allows.",
                 tag = "upload_origin_refused",

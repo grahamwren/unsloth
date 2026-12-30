@@ -36,7 +36,6 @@ _ORIGIN = re.compile(rf"https://({_HOST})(?::([0-9]{{1,5}}))?", re.IGNORECASE)
 # Visible ASCII only, no fragment, no backslash, no user info, and an object to write to.
 _URL = re.compile(rf"https://({_HOST})(?::([0-9]{{1,5}}))?(/[!-\"$-\[\]-~]+)", re.IGNORECASE)
 _GLOBAL_V6 = ipaddress.ip_network("2000::/3")
-_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 Origin = tuple[str, int]
@@ -79,20 +78,6 @@ def parse_origin(text: str) -> Optional[Origin]:
     """An exact ``https://host[:port]``: no path, wildcard or user info."""
     match = _ORIGIN.fullmatch(text)
     return _origin(match) if match else None
-
-
-def parse_pin(text: str) -> Optional[tuple[Origin, str]]:
-    """``https://host=100.x.y.z``: a hostname on port 443 and its Tailscale IPv4 address."""
-    name, _, address = text.partition("=")
-    origin = parse_origin(name)
-    # A top-level label starts with a letter, which an address never does.
-    if origin is None or origin[1] != 443 or not origin[0].rsplit(".", 1)[-1][:1].isalpha():
-        return None
-    try:
-        ip = ipaddress.IPv4Address(address)
-    except ValueError:
-        return None
-    return (origin, str(ip)) if ip in _TAILSCALE else None
 
 
 def parse_destination(url: object, pins: Mapping[Origin, str] = {}) -> Optional[Destination]:

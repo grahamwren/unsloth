@@ -84,6 +84,7 @@ def test_a_media_result_carries_the_output_as_json_text_first():
         {},
         {"path": "/a", "data_url": "data:image/png;base64,AA=="},
         {"gallery_id": "a", "path": "/a"},
+        {"gallery_id": "a", "url": "https://example.com/a"},
     ],
 )
 def test_an_image_input_takes_exactly_one_source(fields):
@@ -118,7 +119,7 @@ def test_blank_image_fields_count_as_not_given():
     assert image.model_dump(exclude_none = True) == {"path": "/a.png"}
 
 
-BLANK_IMAGE = {"path": "", "data_url": "", "gallery_id": "", "video_id": ""}
+BLANK_IMAGE = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "url": ""}
 
 
 BLANK_AUDIO = {
@@ -141,9 +142,9 @@ def test_an_optional_input_with_a_source_is_still_checked(kind, blank):
     assert adapter.validate_python({**blank, "video_id": "abc"}).video_id == "abc"
     for wrong in (
         {"path": "/a", "video_id": "abc"},
-        {"url": "https://example.com/a"},
-        {**blank, "url": "https://example.com/a"},
-        {"url": ""},
+        {"link": "https://example.com/a"},
+        {**blank, "link": "https://example.com/a"},
+        {"link": ""},
     ):
         with pytest.raises(ValidationError):
             adapter.validate_python(wrong)

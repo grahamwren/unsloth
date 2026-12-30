@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 from fastmcp.exceptions import ToolError
 from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
+from studio_mcp import image_urls
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
@@ -26,6 +27,7 @@ PATH_REMOTE = (
     "Send data_url/data_base64 or an Unsloth Studio id instead."
 )
 MAX_IMAGE_BYTES = 32 * 1024 * 1024 * 3 // 4
+MAX_IMAGE_URLS = 64
 IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp")
 _DATA_URL = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,(.*)$", re.DOTALL)
 _MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -52,12 +54,20 @@ class ImageInput(BaseModel):
     frame: Annotated[
         Optional[Union[Literal["first", "last"], Annotated[float, Field(ge = 0)]]], SKIP_BLANK
     ] = None
+    url: Annotated[
+        _BlankStr,
+        Field(
+            # It can be a signed link.
+            repr = False,
+            description = "In place of the others: an https:// image link, signed or not, on an origin the owner allows. Fetched once by Unsloth Studio; not saved to a gallery.",
+        ),
+    ] = None
 
     @model_validator(mode = "after")
     def _exactly_one(self) -> "ImageInput":
-        sources = (self.path, self.data_url, self.gallery_id, self.video_id)
+        sources = (self.path, self.data_url, self.gallery_id, self.video_id, self.url)
         if sum(value is not None for value in sources) != 1:
-            raise ValueError("Give exactly one of path, data_url, gallery_id or video_id.")
+            raise ValueError("Give exactly one of path, data_url, gallery_id, video_id or url.")
         if self.frame in ("first", 0) and self.video_id is None:
             self.frame = None
         if self.frame is not None and self.video_id is None:
@@ -96,6 +106,30 @@ def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
 
 SKIP_BLANK_IMAGES = _skip_blank_media(ImageInput)
 OptionalImageInput = Annotated[Optional[ImageInput], SKIP_BLANK_IMAGES]
+
+
+def _is_image_input(schema: Any) -> bool:
+    fields = schema.get("properties") if isinstance(schema, dict) else None
+    return isinstance(fields, dict) and {"gallery_id", "url"} <= fields.keys()
+
+
+def takes_image_urls(schema: Any) -> bool:
+    """Whether a tool's JSON schema has an ImageInput in it."""
+    if isinstance(schema, dict):
+        return _is_image_input(schema) or any(map(takes_image_urls, schema.values()))
+    return isinstance(schema, list) and any(map(takes_image_urls, schema))
+
+
+def without_image_urls(schema: Any) -> Any:
+    """The schema for a caller whose profile may not fetch links."""
+    if isinstance(schema, list):
+        return [without_image_urls(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if _is_image_input(schema):
+        fields = {key: item for key, item in schema["properties"].items() if key != "url"}
+        schema = {**schema, "properties": fields}
+    return {key: without_image_urls(item) for key, item in schema.items()}
 
 
 def sniff_image(data: bytes) -> Optional[str]:
@@ -141,7 +175,10 @@ async def resolve_image(
     *,
     max_bytes: int = MAX_IMAGE_BYTES,
     mimes: tuple[str, ...] = IMAGE_MIMES,
+    max_pixels: int = image_urls.MAX_IMAGE_PIXELS,
+    max_side: Optional[int] = None,
 ) -> tuple[bytes, str]:
+    """The pixel limits are for a ``url``; the routes check every other source themselves."""
     if image.path is not None:
         data = await asyncio.to_thread(read_local, caller, image.path, max_bytes)
     elif image.data_url is not None:
@@ -149,6 +186,8 @@ async def resolve_image(
         if match is None:
             raise ToolError("data_url must be data:image/png, image/jpeg or image/webp;base64,...")
         data = decode_base64(match.group(2), max_bytes, "data_url")
+    elif image.url is not None:
+        data = await image_urls.fetch_image(caller, image.url, max_bytes)
     elif image.video_id is not None:
         at = image.frame if image.frame is not None else "first"
         response = await forward(
@@ -168,12 +207,16 @@ async def resolve_image(
     if mime not in mimes:
         allowed = ", ".join(m.removeprefix("image/").upper() for m in mimes)
         raise ToolError(f"Images must be {allowed}")
+    if image.url is not None:
+        await asyncio.to_thread(image_urls.check_pixels, data, max_pixels, max_side)
     return data, mime
 
 
 async def resolve_images(
     caller: Caller, images: list[ImageInput], *, total_cap: int, too_large: str, **limits: Any
 ) -> list[str]:
+    if sum(image.url is not None for image in images) > MAX_IMAGE_URLS:
+        raise ToolError(f"One call takes at most {MAX_IMAGE_URLS} image links.")
     urls, total = [], 0
     for image in images:
         data, mime = await resolve_image(caller, image, **limits)

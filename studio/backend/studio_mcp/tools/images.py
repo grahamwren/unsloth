@@ -39,6 +39,8 @@ from studio_mcp.tools.status import LORAS_ROUTE, loaded_loras
 from utils.lazy_model import BaseModel
 
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
+# As core.inference.diffusion.decode_b64_image.
+MAX_SOURCE_SIDE = 4096
 
 
 def _progress_poll(caller: Caller):
@@ -149,12 +151,12 @@ async def _image_fields(
     total = 0
     for key, image in (("init_image", init_image), ("mask_image", mask_image)):
         if image is not None:
-            data, mime = await resolve_image(caller, image)
+            data, mime = await resolve_image(caller, image, max_side = MAX_SOURCE_SIDE)
             total += len(data)
             fields[key] = data_url(data, mime)
     references = []
     for image in reference_images or []:
-        data, mime = await resolve_image(caller, image)
+        data, mime = await resolve_image(caller, image, max_side = MAX_SOURCE_SIDE)
         total += len(data)
         references.append(data_url(data, mime))
     if references:

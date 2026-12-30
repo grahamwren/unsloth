@@ -36,6 +36,7 @@ class CallerProfile:
     refused: frozenset[str] = frozenset()
     call_scoped: bool = False
     host_files: bool = True
+    image_urls: bool = True
     prompts: bool = True
     load_kinds: Optional[frozenset[str]] = None
     # Catalog models only: a prompt cannot pick any Hub repo.
@@ -59,6 +60,8 @@ CHAT = CallerProfile(
     call_scoped = True,
     # Prompt injection must not reach host files.
     host_files = False,
+    # Nor send what it read to a server in a link's query, past the chat's own web rules.
+    image_urls = False,
     prompts = False,
     load_kinds = frozenset({"image", "video", "stt"}),
     catalog_only = True,
