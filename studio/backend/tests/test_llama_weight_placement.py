@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -586,7 +588,7 @@ def test_qwen4_progress_excludes_only_the_main_models_observed_lazy_table(tmp_pa
     mib = 1024**2
     inst = _fake_load(tmp_path, 1)
     with open(inst._gguf_path, "ab") as f:
-        f.truncate(76522 * mib)
+        extend_sparse(f, 76522 * mib)
     monkeypatch.setattr(LlamaCppBackend, "_read_rss_bytes", staticmethod(lambda pid: None))
     monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: 10000 * mib))
     inst._stdout_lines = []

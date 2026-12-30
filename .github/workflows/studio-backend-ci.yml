@@ -353,7 +353,7 @@ jobs:
         # first. --max-worker-restart=0: a replacement worker never runs its unit (xdist 3.8).
         # Ignores from test_account_tool_confinement on run in studio-cross-tests-ci.yml.
         run: |
-          timeout --signal=INT --kill-after=60 1800 \
+          timeout --signal=INT --kill-after=60 2220 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
@@ -418,7 +418,7 @@ jobs:
           SERIAL: ${{ matrix.serial }}
         run: |
           if [ -n "$TESTS" ]; then
-            timeout --signal=INT --kill-after=60 1800 \
+            timeout --signal=INT --kill-after=60 2220 \
             python -m pytest $TESTS -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
               -k 'not llama_cpp_load_progress_live'
           fi

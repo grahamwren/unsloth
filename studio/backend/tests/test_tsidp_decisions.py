@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from .test_tsidp import studio, provider, config, mint, bearer  # noqa: F401
+from .test_tsidp import studio, provider, config, mint, bearer, oidc_jwt  # noqa: F401
 from .test_systemone_selection import (
     store,
     calls,

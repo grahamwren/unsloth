@@ -1052,7 +1052,11 @@ def test_wsl_windows_model_path_is_normalized_for_preflight_and_worker(monkeypat
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = type("ExportBackend", (), {"current_checkpoint": None})(),
+            return_value = type(
+                "ExportBackend",
+                (),
+                {"current_checkpoint": None, "is_export_active": lambda self: False},
+            )(),
         ),
     ):
         response = _start(
@@ -1410,7 +1414,11 @@ def test_unadvertised_cache_pin_reaches_worker(monkeypatch, tmp_path, offline):
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = type("ExportBackend", (), {"current_checkpoint": None})(),
+            return_value = type(
+                "ExportBackend",
+                (),
+                {"current_checkpoint": None, "is_export_active": lambda self: False},
+            )(),
         ),
     ):
         response = _start(route, _request(model_name = "bert-base-uncased"))
@@ -1954,7 +1962,11 @@ def test_route_forwards_cache_reference_fields():
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = type("ExportBackend", (), {"current_checkpoint": None})(),
+            return_value = type(
+                "ExportBackend",
+                (),
+                {"current_checkpoint": None, "is_export_active": lambda self: False},
+            )(),
         ),
     ):
         response = _start(route, request)

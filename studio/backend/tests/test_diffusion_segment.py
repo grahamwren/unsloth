@@ -1607,6 +1607,7 @@ def test_training_beside_an_off_torch_image_model_releases_the_segmenter(monkeyp
 
 
 def test_training_start_refuses_while_a_mask_call_holds_the_gpu(monkeypatch):
+    import ast
     import inspect
     import sys
     from types import SimpleNamespace
@@ -1648,7 +1649,18 @@ def test_training_start_refuses_while_a_mask_call_holds_the_gpu(monkeypatch):
             training_routes._free_gpu_for_diffusion_training()
     assert unloaded == []
     source = inspect.getsource(training_routes.start_training)
-    assert '_free_images_for_training("training start")' in source
+    hook = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "_free_vram_for_training"
+    )
+    # This call must propagate a busy segmenter, outside the adjacent best-effort cleanups.
+    assert any(
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and ast.unparse(stmt.value.func) == "_free_images_for_training"
+        for stmt in hook.body
+    )
     assert source.count("SegmenterStillRunningError,") == 2
 
 

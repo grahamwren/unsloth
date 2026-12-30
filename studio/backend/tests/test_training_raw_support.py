@@ -451,7 +451,7 @@ class TestTrainingRawSupport(unittest.TestCase):
                 return_value = type(
                     "ExportBackend",
                     (),
-                    {"current_checkpoint": None},
+                    {"current_checkpoint": None, "is_export_active": lambda self: False},
                 )(),
             ),
         ):
