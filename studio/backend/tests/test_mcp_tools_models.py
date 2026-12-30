@@ -6,7 +6,7 @@ import asyncio
 import pytest
 from fastapi.responses import JSONResponse
 
-from .mcp_harness import run_tool
+from .mcp_harness import REMOTE, TEST_TOKEN, route_studio, run_tool
 
 CATALOG = {
     "object": "list",
@@ -146,6 +146,9 @@ def test_entries_carry_only_the_allowlisted_fields(monkeypatch):
         "fits_now": None,
         "source": None,
         "audio_workflows": None,
+        "available": None,
+        "recommended": None,
+        "capabilities": None,
     }
     assert models["unsloth/orpheus-3b"]["audio_workflows"] == ["speak", "clone"]
     assert result["structuredContent"]["training_defaults"] is None
@@ -345,3 +348,164 @@ def test_catalog_skips_audio_rows_the_catalog_refuses(monkeypatch):
     models, _paths = _catalog(monkeypatch, {"kind": "audio"}, routes = routes)
     assert refused["id"] not in [m["id"] for m in models]
     assert "audio-cpp/audio.cpp-gguf/ACE-Step-GGUF" in [m["id"] for m in models]
+
+
+DECISIONS = {
+    "object": "list",
+    "data": [
+        {
+            "id": name,
+            "object": "model",
+            "architecture": {"input_modalities": inputs, "output_modalities": ["decisions"]},
+        }
+        for name, inputs in (
+            ("default", ["text"]),
+            ("d1:2b", ["text", "image"]),
+            ("d1-omni:2b", ["text", "image", "audio"]),
+        )
+    ],
+}
+TAGGERS = {
+    "data": [
+        {
+            "model": "wd-vit-tagger-v3",
+            "available": False,
+            "categories": ["general", "character", "rating"],
+            "recommended": False,
+            "capabilities": {"device": "npu", "multi_label": True, "ratings": True},
+            "acceleration": {"mode": "auto", "reason": "/srv/models/wd"},
+        }
+    ]
+}
+SEGMENTERS = {
+    "data": [
+        {
+            "model": "grounded-sam",
+            "available": True,
+            "components": ["a", "b"],
+            "capabilities": {
+                "device": "cpu",
+                "text_labels": True,
+                "boxes": "xyxy",
+                "masks": "png",
+                "max_labels": 16,
+                "max_detections": 50,
+            },
+        }
+    ]
+}
+ANALYSIS = {
+    ("GET", "/v1/models"): DECISIONS,
+    ("GET", "/v1/images/taggers"): TAGGERS,
+    ("GET", "/v1/images/segmenters"): SEGMENTERS,
+}
+
+
+def _set(entry):
+    """The entry without its unset fields."""
+    capabilities = {k: v for k, v in entry["capabilities"].items() if v is not None}
+    return {k: v for k, v in entry.items() if v is not None} | {"capabilities": capabilities}
+
+
+def test_decision_models_say_what_they_read(monkeypatch):
+    result, studio = _list(monkeypatch, {"kind": "decision"}, routes = ANALYSIS)
+    assert [_set(m) for m in result["structuredContent"]["models"]] == [
+        {
+            "id": row["id"],
+            "kind": "decision",
+            "capabilities": {"input_modalities": row["architecture"]["input_modalities"]},
+        }
+        for row in DECISIONS["data"]
+    ]
+    assert [(p, q) for _m, p, q in studio.state.queries] == [
+        ("/v1/models", "output_modalities=decisions")
+    ]
+
+
+@pytest.mark.parametrize(
+    "kind,path,expected",
+    [
+        (
+            "tagging",
+            "/v1/images/taggers",
+            {
+                "id": "wd-vit-tagger-v3",
+                "kind": "tagging",
+                "available": False,
+                "recommended": False,
+                "capabilities": {
+                    "device": "npu",
+                    "categories": ["general", "character", "rating"],
+                    "multi_label": True,
+                    "ratings": True,
+                },
+            },
+        ),
+        (
+            "segmentation",
+            "/v1/images/segmenters",
+            {
+                "id": "grounded-sam",
+                "kind": "segmentation",
+                "available": True,
+                "capabilities": SEGMENTERS["data"][0]["capabilities"],
+            },
+        ),
+    ],
+)
+def test_image_analysis_models_come_from_their_route(monkeypatch, kind, path, expected):
+    result, studio = _list(monkeypatch, {"kind": kind}, routes = ANALYSIS)
+    assert [_set(m) for m in result["structuredContent"]["models"]] == [expected]
+    ((_method, called, headers, _body),) = studio.state.calls
+    assert called == path and headers["authorization"] == f"Bearer {TEST_TOKEN}"
+
+
+# "d1:2b" is a whole id, not "d1" in the quantization 2b, and has no training defaults to fetch.
+@pytest.mark.parametrize("asked,found", [("D1-omni:2b", ["d1-omni:2b"]), ("d1", [])])
+def test_a_decision_id_matches_whole(monkeypatch, asked, found):
+    args = {"kind": "decision", "model": asked}
+    result, studio = _list(monkeypatch, args, routes = ANALYSIS)
+    assert [m["id"] for m in result["structuredContent"]["models"]] == found
+    assert [path for _m, path, _q in studio.state.queries] == ["/v1/models"]
+
+
+def test_chat_models_never_pass_for_decision_models(monkeypatch):
+    result, _studio = _list(monkeypatch, {"kind": "decision"})
+    assert result["structuredContent"]["models"] == []
+
+
+@pytest.mark.parametrize("extra", [{"loaded_only": True}, {"workflow": "speak"}, {"source": "catalog"}])
+@pytest.mark.parametrize("kind", ["decision", "tagging", "segmentation"])
+def test_analysis_kinds_refuse_filters_they_cannot_answer(monkeypatch, kind, extra):
+    result, studio = _list(monkeypatch, {"kind": kind, **extra}, routes = ANALYSIS)
+    assert result["isError"] is True and studio.state.calls == []
+
+
+def test_only_list_models_takes_the_analysis_kinds():
+    from mcp_server import create_studio_mcp
+
+    tools = {tool.name: tool for tool in asyncio.run(create_studio_mcp().list_tools())}
+    chat_and_media = ["llm", "image", "video", "stt", "tts", "audio"]
+    kinds = tools["list_models"].parameters["properties"]["kind"]["enum"]
+    assert kinds == [*chat_and_media, "decision", "tagging", "segmentation"]
+    assert tools["load_model"].parameters["properties"]["kind"]["enum"] == chat_and_media
+
+
+def test_the_real_routes_list_only_what_the_account_may_use(monkeypatch, tmp_path):
+    from auth.authentication import authenticated_without_credential
+    from core.inference import image_tagging
+    from routes.image_tagging import router
+
+    monkeypatch.setenv("UNSLOTH_WD_VIT_TAGGER_V3_DIR", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_RAM_PLUS_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        image_tagging.account_access, "model_allowed", lambda model: model == image_tagging.WD_V3
+    )
+    studio = route_studio(
+        router, "/v1", overrides = {authenticated_without_credential: lambda: False}
+    )
+    result, _studio = run_tool(monkeypatch, studio, "list_models", {"kind": "tagging"}, **REMOTE)
+    (entry,) = result["structuredContent"]["models"]
+    assert entry["id"] == image_tagging.WD_V3 and entry["available"] is False
+    assert entry["capabilities"]["ratings"] is True
+    assert str(tmp_path) not in str(result)

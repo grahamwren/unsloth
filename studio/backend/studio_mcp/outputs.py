@@ -288,10 +288,28 @@ class StudioStatus(ToolOutput):
     unavailable: dict[str, RouteText] = {}
 
 
+class ModelCapabilities(ToolOutput):
+    """What a decision, tagging or segmentation model does, as its own route reports it."""
+
+    # Decision models: what the model reads on this computer.
+    input_modalities: Optional[list[RouteText]] = None
+    # Taggers and segmenters: "cpu", "gpu" or "npu".
+    device: Optional[RouteText] = None
+    categories: Optional[list[RouteText]] = None
+    multi_label: Optional[bool] = None
+    ratings: Optional[bool] = None
+    text_labels: Optional[bool] = None
+    boxes: Optional[RouteText] = None
+    masks: Optional[RouteText] = None
+    max_labels: Optional[int] = None
+    max_detections: Optional[int] = None
+
+
 class ModelEntry(ToolOutput):
     id: RouteText
     kind: RouteText
-    loaded: bool = False
+    # None for decision, tagging and segmentation models: their routes do not say.
+    loaded: Optional[bool] = False
     display_name: Optional[RouteText] = None
     quant: Optional[RouteText] = None
     context_length: Optional[int] = None
@@ -301,6 +319,10 @@ class ModelEntry(ToolOutput):
     fits_now: Optional[bool] = None
     source: Optional[RouteText] = None
     audio_workflows: Optional[list[RouteText]] = None
+    # Taggers and segmenters only: whether the files and runtime are in place.
+    available: Optional[bool] = None
+    recommended: Optional[bool] = None
+    capabilities: Optional[ModelCapabilities] = None
 
 
 class ModelList(ToolOutput):
@@ -396,6 +418,8 @@ class EmbedResult(ToolOutput):
     dimensions: int
     embeddings: Optional[list[list[float]]] = None
     matches: Optional[list[EmbedMatch]] = None
+    # The tier Unsloth Studio applied; None when the call named none.
+    service_tier: Optional[RouteText] = None
 
 
 class DecisionAnswer(ToolOutput):

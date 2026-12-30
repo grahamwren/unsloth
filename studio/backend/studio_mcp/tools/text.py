@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import math
 import uuid
 from typing import Annotated, Any, Literal, Optional, Union
+from urllib.parse import quote
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
@@ -14,10 +17,20 @@ from pydantic import ConfigDict, Field
 
 from state.tool_policy import tools_force_disabled
 from studio_mcp import profile
-from studio_mcp.caller import current_caller
+from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
-from studio_mcp.inputs import SKIP_BLANK, SKIP_BLANK_IMAGES, ImageInput, resolve_images
+from studio_mcp.inputs import (
+    SKIP_BLANK,
+    SKIP_BLANK_AUDIOS,
+    SKIP_BLANK_IMAGES,
+    AudioInput,
+    ImageInput,
+    decode_base64,
+    read_local,
+    resolve_images,
+)
+from studio_mcp.media import audio_gallery_path, voice_path
 from studio_mcp.outputs import (
     ChatResult,
     DecisionAnswer,
@@ -167,6 +180,10 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
 
 
+SERVICE_TIER_HEADER = "x-unsloth-service-tier"
+SERVICE_TIERS = ("default", "flex", "priority")
+
+
 async def embed(
     texts: Annotated[list[str], Field(min_length = 1, max_length = MAX_EMBED_INPUTS)],
     model: Optional[str] = None,
@@ -184,19 +201,37 @@ async def embed(
             description = "How many matches to return with query (default 10)",
         ),
     ] = None,
+    service_tier: Annotated[
+        Optional[Literal["auto", "default", "flex", "priority"]],
+        Field(
+            description = 'Order while queued: "priority" goes ahead, "flex" can wait, "auto" or unset keeps the normal order.'
+        ),
+        SKIP_BLANK,
+    ] = None,
+    max_queue_ms: Annotated[
+        Optional[int],
+        Field(
+            ge = 1,
+            description = "Give up if the work has not started within this many milliseconds; it can only shorten Unsloth Studio's own limit.",
+        ),
+    ] = None,
 ) -> EmbedResult:
-    """One vector per text (up to 2048), from the loaded embedding GGUF, else the configured model, or ``model``. With ``query``: the ``top_k`` texts closest to it (cosine) as ``matches``, without vectors."""
+    """One vector per text (up to 2048), from the loaded embedding GGUF, else the configured model, or ``model``. With ``query``: the ``top_k`` texts closest to it (cosine) as ``matches``, without vectors. The result's ``service_tier`` is the tier applied: "priority" beyond the account's limit runs as "default"."""
     if top_k is not None and query is None:
         raise ToolError("top_k needs query.")
     if query is not None and len(texts) > MAX_EMBED_INPUTS - 1:
         raise ToolError(f"With query, texts may hold at most {MAX_EMBED_INPUTS - 1}.")
     inputs = texts if query is None else [query, *texts]
-    body: dict[str, Any] = {"input": inputs}
+    body: dict[str, Any] = {
+        "input": inputs,
+        **present(service_tier = service_tier, max_queue_ms = max_queue_ms),
+    }
     if model:
         body["model"] = model
-    payload = await route_json(
-        "POST", "/v1/embeddings", json_body = body, hints = {409: EMBED_DOWNLOAD_HINT}
-    )
+    response = await forward(current_caller(), "POST", "/v1/embeddings", json_body = body)
+    payload = raise_for_route(response, hints = {409: EMBED_DOWNLOAD_HINT})
+    applied = response.headers.get(SERVICE_TIER_HEADER)
+    applied = applied if applied in SERVICE_TIERS else None
     rows = payload.get("data") if isinstance(payload, dict) else None
     rows = sorted(
         (
@@ -211,7 +246,12 @@ async def embed(
     embeddings = [[float(value) for value in row["embedding"]] for row in rows]
     model_name = opt_text(payload.get("model"))
     if query is None:
-        return EmbedResult(model = model_name, dimensions = len(embeddings[0]), embeddings = embeddings)
+        return EmbedResult(
+            model = model_name,
+            dimensions = len(embeddings[0]),
+            embeddings = embeddings,
+            service_tier = applied,
+        )
     scored = sorted(
         ((_cosine(embeddings[0], vector), index) for index, vector in enumerate(embeddings[1:])),
         key = lambda pair: (-pair[0], pair[1]),
@@ -223,6 +263,7 @@ async def embed(
             EmbedMatch(index = index, score = score, text = texts[index])
             for score, index in scored[: top_k or DEFAULT_TOP_K]
         ],
+        service_tier = applied,
     )
 
 
@@ -230,6 +271,8 @@ MAX_DECISION_QUESTIONS = 64
 MAX_DECISION_IMAGES = 4
 MAX_DECISION_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_DECISION_IMAGES_BYTES = 8 * 1024 * 1024
+MAX_DECISION_AUDIO = 8
+MAX_DECISION_AUDIO_BYTES = 40 * 1024 * 1024
 DECISION_API_OFF_HINT = "Turn on the Decision API in Settings > API."
 
 
@@ -262,6 +305,64 @@ def _answer(answer: dict) -> DecisionAnswer:
     )
 
 
+def _sniff_audio(data: bytes) -> Optional[str]:
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data[:4] == b"fLaC":
+        return "audio/flac"
+    if data[:4] == b"OggS":
+        return "audio/ogg"
+    if data[4:8] == b"ftyp":
+        return "audio/mp4"
+    if data[:4] == b"\x1aE\xdf\xa3":
+        return "audio/webm"
+    if data[:3] == b"ID3":
+        return "audio/mpeg"
+    if len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0:
+        # An MPEG sync word; layer 0 marks ADTS AAC.
+        return "audio/mpeg" if data[1] & 0x06 else "audio/aac"
+    return None
+
+
+async def _audio_data(caller: Caller, audio: AudioInput) -> bytes:
+    if audio.path is not None:
+        return await asyncio.to_thread(read_local, caller, audio.path, MAX_DECISION_AUDIO_BYTES)
+    if audio.data_base64 is not None:
+        return decode_base64(audio.data_base64, MAX_DECISION_AUDIO_BYTES, "data_base64")
+    if audio.input_id is not None:
+        path = f"/v1/audio/inputs/{quote(audio.input_id, safe = '')}/file"
+    elif audio.clip_id is not None:
+        path = audio_gallery_path(audio.clip_id)
+    else:
+        path = voice_path(audio.voice_id, "/file")
+    response = await forward(caller, "GET", path)
+    if response.status_code >= 400:
+        raise_for_route(response)
+    return response.content
+
+
+async def _resolve_audio(caller: Caller, clips: list[AudioInput]) -> list[str]:
+    """Base64 data URLs, typed by content, so a playlist or other file named .wav never reaches the engine."""
+    if any(clip.video_id is not None for clip in clips):
+        # Extracting a video's sound stores a new upload, which a read-only tool must not do.
+        raise ToolError(
+            "system_one does not take video_id for audio; give path, data_base64, input_id, clip_id or voice_id."
+        )
+    urls, total = [], 0
+    for clip in clips:
+        data = await _audio_data(caller, clip)
+        # The route counts base64 padding too.
+        total += 3 * ((len(data) + 2) // 3)
+        if total > MAX_DECISION_AUDIO_BYTES:
+            raise ToolError("The audio clips together are larger than 40 MiB")
+        mime = _sniff_audio(data)
+        if mime is None:
+            raise ToolError("Audio must be WAV, MP3, FLAC, OGG, AAC, M4A or WebM")
+        encoded = await asyncio.to_thread(base64.b64encode, data)
+        urls.append(f"data:{mime};base64,{encoded.decode('ascii')}")
+    return urls
+
+
 async def system_one(
     state: Union[str, dict[str, Any], list[Any]],
     questions: Annotated[
@@ -271,8 +372,16 @@ async def system_one(
         Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES), SKIP_BLANK_IMAGES
     ] = None,
     model: str = "default",
+    audio: Annotated[
+        Optional[list[AudioInput]],
+        Field(
+            max_length = MAX_DECISION_AUDIO,
+            description = "Up to 8 clips, 40 MiB together, heard by the model itself without a transcript; not video_id.",
+        ),
+        SKIP_BLANK_AUDIOS,
+    ] = None,
 ) -> SystemOneResult:
-    """Ask the decision model typed questions about a state. ``questions``: {name: {"type", "instructions", "criteria"}}. "noul": the probability of yes; "choice": criteria maps each option to a description; "score": criteria lists 1 to 10 levels, lowest first. ``images`` (up to 4) need a Clef model. The Decision API must be on (Settings > API)."""
+    """Ask the decision model typed questions about a state. ``questions``: {name: {"type", "instructions", "criteria"}}. "noul": the probability of yes; "choice": criteria maps each option to a description; "score": criteria lists 1 to 10 levels, lowest first. ``images`` (up to 4 PNG or JPEG) need a model that reads images, such as Clef, OpenJev or d1; ``audio`` needs one that hears audio: d1 Omni (d1-omni:2b on an AMD NPU, or d1-omni-2b and d1-omni-600m with MLX on Apple Silicon) or Clef Omni (MLX). <<list_models: list_models(kind="decision") shows each model's input_modalities on this computer. >>The Decision API must be on (Settings > API)."""
     body: dict[str, Any] = {
         "state": state,
         "model": model,
@@ -287,6 +396,8 @@ async def system_one(
             max_bytes = MAX_DECISION_IMAGE_BYTES,
             mimes = ("image/png", "image/jpeg"),
         )
+    if audio:
+        body["audio"] = await _resolve_audio(current_caller(), audio)
     response = await forward(current_caller(), "POST", "/v1/systemone", json_body = body)
     payload = raise_for_route(response, hints = {404: DECISION_API_OFF_HINT})
     answers = payload.get("answers") if isinstance(payload, dict) else None

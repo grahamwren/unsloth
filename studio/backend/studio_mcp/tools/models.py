@@ -21,6 +21,7 @@ from studio_mcp.outputs import (
     DownloadRef,
     HardwareSlot,
     LoadResult,
+    ModelCapabilities,
     ModelEntry,
     ModelList,
     PlanLoadResult,
@@ -41,6 +42,9 @@ from studio_mcp.tools import (
 from studio_mcp.tools.status import SLOT_ROUTES, _hardware
 
 ModelKind = Literal["llm", "image", "video", "stt", "tts", "audio"]
+# Served by their own routes, so load_model and /v1/models know nothing about them.
+AnalysisKind = Literal["decision", "tagging", "segmentation"]
+ListKind = Literal[ModelKind, AnalysisKind]
 AudioWorkflow = Literal["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]
 UnloadKind = Literal["llm", "image", "video", "stt", "tts", "audio", "all"]
 
@@ -132,7 +136,8 @@ TRAINING_DEFAULT_KEYS = {
 }
 
 
-CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source")
+# from_route reads a missing bool as False, so fields /v1/models never sends stay None by name.
+NOT_IN_LISTING = ("size_bytes", "low_vram", "fits_now", "source", "available", "recommended")
 
 
 def kind_of(entry: dict) -> str:
@@ -145,7 +150,7 @@ def kind_of(entry: dict) -> str:
 def _entry(entry: dict) -> Optional[ModelEntry]:
     if not opt_text(entry.get("id")):
         return None
-    return ModelEntry.from_route(entry, kind = kind_of(entry), **dict.fromkeys(CATALOG_FIELDS))
+    return ModelEntry.from_route(entry, kind = kind_of(entry), **dict.fromkeys(NOT_IN_LISTING))
 
 
 def _training_defaults(details: Any) -> Optional[dict[str, Any]]:
@@ -597,8 +602,70 @@ async def _training_defaults_for(model: Optional[str]) -> Optional[dict[str, Any
     return _training_defaults(details)
 
 
+def _flags(row: dict, *names: str) -> dict[str, Optional[bool]]:
+    return {name: row[name] if isinstance(row.get(name), bool) else None for name in names}
+
+
+async def _decision_models() -> list[ModelEntry]:
+    listing = await route_json("GET", "/v1/models", params = {"output_modalities": "decisions"})
+    rows = as_dict(listing).get("data")
+    entries = []
+    for row in rows if isinstance(rows, list) else []:
+        architecture = as_dict(as_dict(row).get("architecture"))
+        # A server that ignores the filter answers with its chat models.
+        if "decisions" not in strings(architecture.get("output_modalities")):
+            continue
+        if opt_text(row.get("id")):
+            inputs = strings(architecture.get("input_modalities"))
+            entries.append(
+                ModelEntry(
+                    id = row["id"],
+                    kind = "decision",
+                    loaded = None,
+                    capabilities = ModelCapabilities(input_modalities = inputs or None),
+                )
+            )
+    return entries
+
+
+async def _vision_models(kind: str, path: str) -> list[ModelEntry]:
+    rows = as_dict(await route_json("GET", path)).get("data")
+    entries = []
+    for row in rows if isinstance(rows, list) else []:
+        if not opt_text(as_dict(row).get("model")):
+            continue
+        reported = as_dict(row.get("capabilities"))
+        entries.append(
+            ModelEntry(
+                id = row["model"],
+                kind = kind,
+                loaded = None,
+                **_flags(row, "available", "recommended"),
+                capabilities = ModelCapabilities.from_route(
+                    reported,
+                    categories = strings(row.get("categories")) or None,
+                    **_flags(reported, "multi_label", "ratings", "text_labels"),
+                ),
+            )
+        )
+    return entries
+
+
+async def _analysis_models(kind: str) -> list[ModelEntry]:
+    if kind == "decision":
+        return await _decision_models()
+    path = "/v1/images/taggers" if kind == "tagging" else "/v1/images/segmenters"
+    return await _vision_models(kind, path)
+
+
 async def list_models(
-    kind: Optional[ModelKind] = None,
+    kind: Annotated[
+        Optional[ListKind],
+        Field(
+            description = '"decision" (system_one models), "tagging" and "segmentation" (image '
+            "analysis models) are listed only when asked for by kind."
+        ),
+    ] = None,
     loaded_only: bool = False,
     model: Optional[str] = None,
     workflow: Optional[AudioWorkflow] = None,
@@ -614,7 +681,21 @@ async def list_models(
     A model without a task is listed as "llm" (embedding and some text-to-speech models)<<load_model: ; give load_model its kind>>.
     ``model``: only that model, or any Hugging Face repo id, with its training defaults (gated repo: X-Unsloth-HF-Token header).
     ``workflow``: only audio models that can do it, such as "separate".
-    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>."""
+    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>.
+    kind="decision", "tagging" or "segmentation": the models this API key may use, none while the owner has the feature off, with ``capabilities`` (``input_modalities`` says whether a decision model takes images or audio here) and, for the image models, ``available``. They load on use<<load_model: , not with load_model>>; ``loaded`` is null."""
+    if kind in get_args(AnalysisKind):
+        if loaded_only or workflow or source == "catalog":
+            raise ToolError(
+                f'kind="{kind}" goes only with model; leave out loaded_only, workflow and source.'
+            )
+        # Ids such as "d1:2b" hold a colon that is no quantization, so they match whole.
+        return ModelList(
+            models = [
+                entry
+                for entry in await _analysis_models(kind)
+                if not model or entry.id.lower() == model.lower()
+            ]
+        )
     if source == "catalog":
         models = await _catalog(kind, loaded_only, workflow)
         models = [
