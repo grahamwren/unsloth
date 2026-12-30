@@ -227,6 +227,7 @@ def test_uploads_in_flight_are_bounded(bucket):
 
 
 BAD_URLS = [
+    ([url("a"), url("%61")], "URLs 0 and 1 write to the same path"),
     (["https://elsewhere.example/a?sig=s3cr3t"], "[upload_origin_refused]"),
     ([f"{ORIGIN}:8443/a?sig=s3cr3t"], "[upload_origin_refused]"),
     ([f"https://sub.{HOST}/a?sig=s3cr3t"], "[upload_origin_refused]"),

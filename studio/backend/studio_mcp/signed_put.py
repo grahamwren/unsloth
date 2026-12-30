@@ -17,6 +17,7 @@ import socket
 import ssl
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
+from urllib.parse import unquote_to_bytes
 
 import h11
 
@@ -65,7 +66,8 @@ class Destination:
     @property
     def object_path(self) -> tuple[Origin, bytes]:
         """What two URLs share when they write the same object under different signatures."""
-        return self.origin, self.target.split(b"?", 1)[0]
+        # Compare decoded object keys only. The signed request target stays opaque.
+        return self.origin, unquote_to_bytes(self.target.split(b"?", 1)[0])
 
 
 def _origin(match: "re.Match[str]") -> Optional[Origin]:
