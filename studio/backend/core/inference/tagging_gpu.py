@@ -155,8 +155,13 @@ def _environment(backend, index, flash = False):
         "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot",
         "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "LD_LIBRARY_PATH", "XDG_CACHE_HOME",
         "ROCM_PATH", "HIP_PATH", "CUDA_HOME", "CUDA_PATH", "TRITON_CACHE_DIR",
+        "USER", "TORCHINDUCTOR_CACHE_DIR",
     )
     env = {name: os.environ[name] for name in names if name in os.environ}
+    # TorchInductor calls getpass.getuser() during import. Containers may run
+    # under a numeric UID without a passwd entry. Keep cache names per UID.
+    if not env.get("USER") and hasattr(os, "getuid"):
+        env["USER"] = f"uid-{os.getuid()}"
     if backend == "cuda":
         env.update(CUDA_DEVICE_ORDER = "PCI_BUS_ID", CUDA_VISIBLE_DEVICES = str(index))
     else:

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -31,6 +32,30 @@ BODY = {"model": MODEL, "image": image_url()}
 GPU = 3
 RUNTIME = tagging.TAGGERS[MODEL].gpu
 
+
+@pytest.mark.parametrize("user", ["studio", None, ""])
+def test_gpu_worker_cache_identity_without_a_passwd_entry(monkeypatch, tmp_path, user):
+    if user is None:
+        monkeypatch.delenv("USER", raising = False)
+    else:
+        monkeypatch.setenv("USER", user)
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("HF_TOKEN", "private")
+    env = tagging_gpu._environment("rocm", 0)
+    assert "HF_TOKEN" not in env
+    # Reproduce getpass.getuser() in an isolated worker whose UID has no passwd row.
+    script = """
+import getpass, pwd
+def missing(uid):
+    raise KeyError(uid)
+pwd.getpwuid = missing
+print(getpass.getuser())
+"""
+    name = subprocess.check_output([sys.executable, "-I", "-c", script], env = env, text = True)
+    assert name.strip() == (user or f"uid-{os.getuid()}")
+    assert env["TORCHINDUCTOR_CACHE_DIR"] == str(tmp_path)
+
+
 # Runs the real worker with its PyTorch engine replaced. The process, protocol and signals are real.
 BOOT = '''
 import importlib.util, json, os, pathlib, sys, time
@@ -45,6 +70,8 @@ spec.loader.exec_module(worker)
 def load(header):
     with open(here / "loads", "a") as log:
         log.write(json.dumps({"pid": os.getpid(), "header": header, "env": dict(os.environ)}) + "\\n")
+    while (here / "hold-load").exists():
+        time.sleep(0.01)
     os.write(1, b"native library noise")
     if header["flash"] and (here / "flash-crash").exists():
         os._exit(1)
@@ -410,6 +437,8 @@ def test_timeouts_kill_the_worker(client, gpu, monkeypatch):
     (gpu.root / "hold").touch()
     assert client.post(POST, json = BODY).status_code == 504
     assert exited(gpu.loads()[0]["pid"])
+    # Hold the load itself so a fast worker cannot reach inference before the first timeout poll.
+    (gpu.root / "hold-load").touch()
     monkeypatch.setattr(tagging_gpu, "LOAD_TIMEOUT", 0)
     assert tagging_gpu._REASONS["load-timeout"] in client.post(POST, json = BODY).text
 
