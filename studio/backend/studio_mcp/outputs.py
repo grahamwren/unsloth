@@ -217,6 +217,10 @@ class GpuDevice(ToolOutput):
     vram_used_gb: Optional[float] = None
     vram_total_gb: Optional[float] = None
     vram_free_gb: Optional[float] = None
+    # The part of vram_total_gb that is the GPU's own, when the rest is borrowed from RAM.
+    vram_dedicated_gb: Optional[float] = None
+    # True: vram_total_gb is, or includes, the computer's RAM. None: not reported.
+    shared_memory: Optional[bool] = None
     temperature_c: Optional[float] = None
 
     def free_gib(self) -> Optional[float]:
@@ -232,6 +236,41 @@ class HardwareSlot(ToolOutput):
     available: bool = False
     backend: Optional[RouteText] = None
     devices: list[GpuDevice] = []
+    # The RAM pool in GiB that a GPU shares with the computer, also for one that devices leaves out.
+    shared_memory_gb: Optional[float] = None
+
+
+class ComputeResident(ToolOutput):
+    """A model loaded on a device."""
+
+    name: RouteText
+    id: Optional[RouteText] = None
+    runtime: Optional[RouteText] = None
+    memory_gib: Optional[float] = None
+    memory_estimated: bool = False
+    slots: Optional[int] = None
+    busy_slots: Optional[int] = None
+
+
+class NpuSlot(ToolOutput):
+    residents: list[ComputeResident] = []
+    # False: this key sees only a chat model on the NPU, so an empty list does not mean idle.
+    residents_complete: bool = False
+
+
+class JobKindCount(ToolOutput):
+    kind: RouteText
+    running: int = 0
+    waiting: int = 0
+
+
+class SchedulerSummary(ToolOutput):
+    # "account": only this account's jobs are counted. "instance": every account's.
+    scope: RouteText = "account"
+    running: int = 0
+    waiting: int = 0
+    longest_wait_s: Optional[float] = None
+    kinds: list[JobKindCount] = []
 
 
 class StudioStatus(ToolOutput):
@@ -244,6 +283,8 @@ class StudioStatus(ToolOutput):
     diffusion_training: TrainingSlot = TrainingSlot()
     export: ExportSlot = ExportSlot()
     hardware: HardwareSlot = HardwareSlot()
+    npu: NpuSlot = NpuSlot()
+    scheduler: SchedulerSummary = SchedulerSummary()
     unavailable: dict[str, RouteText] = {}
 
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``studio_status``: every model slot, training, export and the GPUs in one call."""
+"""``studio_status``: every model slot, training, export, the GPUs, the NPU and the job queue in one call."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from studio_mcp.outputs import (
     HardwareSlot,
     ImageLora,
     ImageSlot,
+    NpuSlot,
     StudioStatus,
     SttDownload,
     SttSlot,
@@ -31,6 +32,7 @@ from studio_mcp.outputs import (
     VideoSlot,
     audio_options,
 )
+from studio_mcp.tools import schedule
 from studio_mcp.tools import READ_ONLY, as_dict, integer, leaf_name, number, opt_text, try_json
 
 SLOT_ROUTES = {
@@ -43,7 +45,8 @@ SLOT_ROUTES = {
     "diffusion_training": "/api/train/diffusion/status",
     "export": "/api/export/status",
     # The route reads the GPUs off the event loop; never call get_gpu_utilization from a tool.
-    "hardware": "/api/train/hardware",
+    "hardware": schedule.HARDWARE_ROUTE,
+    "scheduler": schedule.SCHEDULE_ROUTE,
 }
 STT_ENGINES = ("transformers", "mtmd", "gguf", "audiocpp")
 
@@ -203,6 +206,7 @@ BUILDERS: dict[str, Callable[[dict], Any]] = {
     "diffusion_training": _diffusion_training,
     "export": _export,
     "hardware": _hardware,
+    "scheduler": schedule.summary,
 }
 
 
@@ -218,13 +222,34 @@ def loaded_loras(payload: Any) -> list[ImageLora]:
     ]
 
 
-async def _read_slot(caller: Caller, slot: str) -> Any:
+def _with_shared_memory(hardware: HardwareSlot, payload: dict, plan: dict) -> HardwareSlot:
+    """The hardware route reports a shared pool as plain VRAM; only the schedule says which it is."""
+    resources = schedule.schedule_resources(plan)
+    memory = {row["id"]: schedule.memory_of(row) for row in resources if row["kind"] == "gpu"}
+    shared = {
+        id(device): memory[key][1]
+        for key, device in schedule.match_devices(payload, resources).items()
+    }
+    raw = [device for device in payload.get("devices") or [] if isinstance(device, dict)]
+    devices = [
+        built.model_copy(update = {"shared_memory": shared.get(id(device))})
+        for built, device in zip(hardware.devices, raw)
+    ]
+    # Every sharing GPU borrows from the same RAM, so the pools do not add up.
+    pools = [total for total, is_shared in memory.values() if is_shared and total is not None]
+    return hardware.model_copy(
+        update = {"devices": devices, "shared_memory_gb": max(pools, default = None)}
+    )
+
+
+async def _read_slot(caller: Caller, slot: str, seen: dict[str, dict]) -> Any:
     response = await forward(caller, "GET", SLOT_ROUTES[slot])
     if slot == "embedder" and response.status_code == 403:
         return EmbedderSlot(available = False)
     payload = raise_for_route(response)
     if not isinstance(payload, dict):
         raise ToolError("unexpected response")
+    seen[slot] = payload
     built = BUILDERS[slot](payload)
     if slot == "image" and built.loaded and payload.get("supports_lora") is True:
         built = built.model_copy(
@@ -245,11 +270,12 @@ async def _generating(caller: Caller, slot: str) -> bool:
 
 
 async def studio_status() -> StudioStatus:
-    """What Unsloth Studio is doing right now: the loaded chat, image, video, speech-to-text and embedding models, any model still loading or downloading, whether an image or video is generating, the LLM and image (diffusion) training jobs, the export job and GPU use. A loaded audio model lists its ``audio_options`` for generate_audio, such as its built-in voices. Call this before loading a model or starting GPU work. The embedding model is managed by Unsloth Studio<<unload_model: , and unload_model does not unload it>>. A slot that could not be read is listed under ``unavailable`` with the reason."""
+    """What Unsloth Studio is doing right now: the loaded chat, image, video, speech-to-text and embedding models, any model still loading or downloading, whether an image or video is generating, the LLM and image (diffusion) training jobs, the export job, GPU use, the chat model on an NPU and how many jobs run or wait<<list_jobs:  (list_jobs shows each)>>. ``hardware.devices[].shared_memory`` true means that memory is the computer's RAM. A loaded audio model lists its ``audio_options`` for generate_audio, such as its built-in voices. Call this before loading a model or starting GPU work. The embedding model is managed by Unsloth Studio<<unload_model: , and unload_model does not unload it>>. A slot that could not be read is listed under ``unavailable`` with the reason."""
     caller = current_caller()
     slots = list(SLOT_ROUTES)
+    seen: dict[str, dict] = {}
     results, generating = await asyncio.gather(
-        asyncio.gather(*(_read_slot(caller, slot) for slot in slots), return_exceptions = True),
+        asyncio.gather(*(_read_slot(caller, slot, seen) for slot in slots), return_exceptions = True),
         asyncio.gather(*(_generating(caller, slot) for slot in GENERATING_ROUTES)),
     )
     status: dict[str, Any] = {}
@@ -264,6 +290,11 @@ async def studio_status() -> StudioStatus:
     for slot, active in zip(GENERATING_ROUTES, generating):
         if active and slot in status:
             status[slot] = status[slot].model_copy(update = {"generating": True})
+    plan = seen.get("scheduler", {})
+    if "hardware" in status:
+        status["hardware"] = _with_shared_memory(status["hardware"], seen["hardware"], plan)
+    residents, complete = schedule.npu_residents(plan, schedule.chat_npu_model(seen.get("chat")))
+    status["npu"] = NpuSlot(residents = residents, residents_complete = complete)
     return StudioStatus(**status, unavailable = unavailable)
 
 

@@ -66,6 +66,19 @@ HARDWARE = {
     ],
 }
 
+SCHEDULE = {
+    "scope": "account",
+    "resources": [
+        {"id": "cpu", "kind": "cpu", "name": "CPU"},
+        {"id": "gpu:0", "kind": "gpu", "name": "RTX", "detail": "24 GiB"},
+    ],
+    "jobs": [
+        {"id": "a", "kind": "chat", "state": "running", "age_s": 4, "resource_ids": ["gpu:0"]},
+        {"id": "b", "kind": "video", "state": "waiting", "age_s": 9, "resource_ids": ["gpu:0"]},
+        {"id": "c", "kind": "video", "state": "waiting", "age_s": 2, "resource_ids": ["gpu:0"]},
+    ],
+}
+
 # The image and video slot fields a payload without them leaves at their defaults.
 IMAGE_EXTRAS = {
     "workflows": [],
@@ -111,6 +124,7 @@ PAYLOADS = {
         "last_op_output_path": "/srv/exports/my-model-gguf",
     },
     ("GET", "/api/train/hardware"): HARDWARE,
+    ("GET", "/api/inference/schedule"): SCHEDULE,
 }
 
 
@@ -207,10 +221,24 @@ def test_every_slot_is_reported(monkeypatch):
                 "vram_used_gb": 3.5,
                 "vram_total_gb": 24.0,
                 "vram_free_gb": None,
+                "vram_dedicated_gb": None,
+                "shared_memory": False,
                 "temperature_c": 51.0,
             }
         ],
+        "shared_memory_gb": None,
     }
+    assert status["scheduler"] == {
+        "scope": "account",
+        "running": 1,
+        "waiting": 2,
+        "longest_wait_s": 9.0,
+        "kinds": [
+            {"kind": "chat", "running": 1, "waiting": 0},
+            {"kind": "video", "running": 0, "waiting": 2},
+        ],
+    }
+    assert status["npu"] == {"residents": [], "residents_complete": False}
     assert status["unavailable"] == {}
     called = {(method, path) for method, path, _headers, _body in studio.state.calls}
     assert called == set(PAYLOADS)
@@ -341,3 +369,39 @@ def test_training_eta_and_elapsed_pass_through(monkeypatch):
     }
     slot = _training_slot(monkeypatch, details)
     assert (slot["loss"], slot["eta_seconds"], slot["elapsed_seconds"]) == (1.25, 90.5, 30.0)
+
+
+def test_a_shared_pool_is_not_reported_as_plain_vram(monkeypatch):
+    device = {"index": 0, "vram_used_gb": 8.0, "vram_total_gb": 128.0, "vram_dedicated_gb": 64.0}
+    gpu = {"id": "gpu:0", "kind": "gpu", "name": "Spark", "detail": "128 GiB shared"}
+    overrides = {
+        ("GET", "/api/train/hardware"): {"available": True, "devices": [device]},
+        ("GET", "/api/inference/schedule"): {"scope": "account", "jobs": [], "resources": [gpu]},
+    }
+    hardware = _status(monkeypatch, overrides)[0]["structuredContent"]["hardware"]
+    assert hardware["shared_memory_gb"] == 128.0
+    assert hardware["devices"][0]["shared_memory"] is True
+    assert hardware["devices"][0]["vram_dedicated_gb"] == 64.0
+    # A Vulkan-only machine has no training device, but its models still share the RAM.
+    overrides["GET", "/api/train/hardware"] = {"available": False, "devices": []}
+    hardware = _status(monkeypatch, overrides)[0]["structuredContent"]["hardware"]
+    assert hardware["devices"] == [] and hardware["shared_memory_gb"] == 128.0
+
+
+def test_the_npu_lists_its_chat_model(monkeypatch):
+    model = "npu/Qwen3-4B"
+    chat = {"is_npu": True, "model_identifier": model, "loaded": [model]}
+    status = _status(monkeypatch, {("GET", "/api/inference/status"): chat})[0]["structuredContent"]
+    assert [row["name"] for row in status["npu"]["residents"]] == [model]
+    # An API key cannot see taggers or decision models there.
+    assert status["npu"]["residents_complete"] is False
+
+
+def test_an_unreadable_schedule_leaves_the_other_slots(monkeypatch):
+    broken = JSONResponse({"detail": "Scheduler down"}, status_code = 500)
+    status = _status(monkeypatch, {("GET", "/api/inference/schedule"): broken})[0][
+        "structuredContent"
+    ]
+    assert set(status["unavailable"]) == {"scheduler"}
+    assert status["hardware"]["devices"][0]["shared_memory"] is None
+    assert status["hardware"]["devices"][0]["vram_total_gb"] == 24.0
