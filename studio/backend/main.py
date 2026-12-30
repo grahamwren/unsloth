@@ -2387,6 +2387,7 @@ app.add_middleware(
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
+        "X-Unsloth-Service-Tier",
         "Retry-After",
         "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,

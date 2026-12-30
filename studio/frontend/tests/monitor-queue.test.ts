@@ -195,3 +195,11 @@ test("a GPU-wide request is selectable without claiming execution on every devic
   );
   assert.deepEqual(queueView(data, "n", "all", "").rows, []);
 });
+
+test("finds jobs by service tier", () => {
+  const jobs = snapshot.jobs.map((job, i) =>
+    i === 0 ? { ...job, service_tier: "flex" as const } : job,
+  );
+  const { matching } = queueView({ ...snapshot, jobs }, "", "all", "flex");
+  assert.deepEqual(matching.map((job) => job.id), [snapshot.jobs[0].id]);
+});

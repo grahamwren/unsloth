@@ -76,7 +76,7 @@ GPU tagging is off until the server owner sets `UNSLOTH_TAGGER_DEVICE` and resta
 |---|---|
 | `cpu` (default) | Never looks for a GPU. |
 | `gpu` | Uses the GPU for each tagger enabled there. If it cannot, the request fails with HTTP 503 and a reason. |
-| `auto` | Prefers the GPU. Otherwise it uses the CPU and returns `fallback_reason`. |
+| `auto` | Prefers the GPU. Falls back to CPU on GPU unavailability and reports `fallback_reason`. A queue timeout still returns 503. |
 
 Clients cannot choose a device. Every result reports the `device` that ran it.
 
@@ -152,7 +152,7 @@ driver reports none. On an APU this overlaps host memory, so do not add it to th
 This path is unverified. Setting `UNSLOTH_RAM_PLUS_GPU_PYTHON` to an interpreter with a GPU build of ONNX Runtime
 opts in. Run the `check onnx` command below first and compare its tags with the CPU's.
 
-- **Radeon 8060S:** AMD lists gfx1151 for ROCm 10.1 and 10.2, not for 7.14 or 10.0. Its
+- **Radeon 8060S:** Check gfx1151 support for the exact ROCm release. AMD’s
   [install guide](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/onnxruntime.html) uses Python 3.12
   and the `onnxruntime-ep-migraphx` plugin, which Studio registers. This is a separate environment from WD's.
 - **NVIDIA:** `onnxruntime-gpu`, with the CUDA and cuDNN versions it requires.
@@ -236,6 +236,9 @@ termination from ONNX Runtime and reports HTTP 504 on timeout. Disconnects
 also request termination. A worker keeps its slot until it exits. Initial session
 creation cannot be interrupted and is outside the inference timeout. The GPU instead follows the [rules above](#sharing-the-gpu). Monitor shows **Image tagging** on the device in use and records terminal
 outcomes without storing images or predictions.
+
+Optional `service_tier` and `max_queue_ms` rank and bound the queue wait. See
+[Service tiers](SERVICE_TIERS.md).
 
 ## Offline verification
 

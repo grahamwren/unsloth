@@ -194,7 +194,9 @@ def test_unpinned_or_missing_gpu_files_never_start_a_worker(client, gpu, monkeyp
     assert tagging_gpu._REASONS["files"] in client.post(POST, json = BODY).text
     monkeypatch.setenv(tagging_gpu.MODE_ENV, "auto")
     assert entry(client)["available"] and entry(client)["capabilities"]["device"] == "cpu"
-    result = client.post(POST, json = BODY).json()
+    response = client.post(POST, json = dict(BODY, service_tier = "priority"))
+    assert response.headers["X-Unsloth-Service-Tier"] == "priority"
+    result = response.json()
     assert (result["device"], result["fallback_reason"]) == ("cpu", "files")
     assert not gpu.loads()
 

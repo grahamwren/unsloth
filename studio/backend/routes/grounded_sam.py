@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
 from auth.authentication import get_current_subject
-from core.inference import grounded_sam
+from core.inference import grounded_sam, service_tier
 from routes import image_tagging
 
 router = APIRouter(
@@ -31,13 +31,16 @@ def segmenters():
         }
     },
 )
-async def segments(request: Request):
+async def segments(request: Request, response: Response):
     """Find text labels in a PNG or JPEG data URL, returning scored boxes and pixel masks."""
     body = await image_tagging.read_body(request, grounded_sam.SegmentRequest)
-    grounded_sam.resolve(body.model)
-    return await image_tagging.run_vision(
-        request,
-        grounded_sam.KIND,
-        grounded_sam.MODEL,
-        lambda cancellation: grounded_sam.predict(body, cancellation),
-    )
+    with service_tier.admit(service_tier.admission(body)) as admission:
+        grounded_sam.resolve(body.model)
+        response.headers.update(admission.headers)
+        return await image_tagging.run_vision(
+            request,
+            grounded_sam.KIND,
+            grounded_sam.MODEL,
+            lambda cancellation: grounded_sam.predict(body, cancellation),
+            admission,
+        )

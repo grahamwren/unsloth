@@ -41,7 +41,7 @@ def claim_gpu():
         _local.claimed = True
 
 
-async def schedule_embedding(work, *, timeout, check, limit):
+async def schedule_embedding(work, *, timeout, check, limit, admission):
     """Queue before acquiring backend locks. Only admission may be retried."""
     from fastapi import HTTPException
     from core.inference.gpu_scheduler import Busy, scheduler
@@ -57,7 +57,8 @@ async def schedule_embedding(work, *, timeout, check, limit):
                 raise HTTPException(503, "Embedding interrupted.") from exc
 
     return await scheduler.run(
-        "embedding", admitted, timeout = timeout, check = check, embedding_limit = limit
+        "embedding", admitted, timeout = timeout, check = check, embedding_limit = limit,
+        admission = admission,
     )
 
 

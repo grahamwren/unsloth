@@ -25,6 +25,7 @@ from core.inference.gpu_scheduler import Busy
 from core.inference.ram_plus_tagging import (
     LABELS_FILE, MODEL_FILE, RAM_PLUS, THRESHOLDS_FILE, ram_input, ram_scores, ram_vocabulary, verify,
 )
+from core.inference.service_tier import AdmissionFields
 from hub.services.models import account_access
 
 MAX_BODY = 8 * 1024 * 1024
@@ -36,7 +37,7 @@ WD_GPU_SHA256 = {
 }
 
 
-class TagRequest(BaseModel):
+class TagRequest(AdmissionFields):
     model_config = ConfigDict(extra = "forbid", strict = True, allow_inf_nan = False)
     model: str = Field(min_length = 1, max_length = 128)
     image: str

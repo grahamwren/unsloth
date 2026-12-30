@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 
-from core.inference import job_history
+from core.inference import job_history, service_tier
 from utils.account_context import current_account_id
 
 
@@ -70,6 +70,13 @@ class _Job:
     @property
     def gpu_embedding(self):
         return self.kind == "embedding" and not (self.npu or self.cpu)
+
+    admission: service_tier.Admission = service_tier.AUTO
+    bypassed: int = 0
+
+    @property
+    def tier(self):
+        return self.admission.tier
 
     @property
     def independent_of_chat(self):
@@ -222,6 +229,8 @@ class Scheduler:
                     row["gpu_scope"] = "any"
                 if item.model and account is None:
                     row["model_label"] = item.model
+                if item.admission.reported:
+                    row["service_tier"] = item.admission.reported
                 if account is None:
                     if item.running:
                         row["reason"] = (
@@ -273,7 +282,7 @@ class Scheduler:
             if job.cpu:
                 return "The CPU worker is busy.", running
             return "Another job holds a conflicting resource lease.", running
-        first = min(contenders, key = lambda j: j.background and now - j.submitted < 30)
+        first = service_tier.next_in_line(contenders, now)
         if first is not job:
             return "Another queued job has priority.", [first]
         return None, []
@@ -284,6 +293,10 @@ class Scheduler:
             reason, _ = self._conflict(job, embedding_limit, now)
             if reason:
                 return False
+            if job.claimed_at is None:  # A retry after Busy is not another turn.
+                service_tier.record_grant(
+                    job, [j for j in self._jobs if j is job or (not j.running and job.overlaps(j))]
+                )
             job.claimed_at = now
             job.running = True
             job.started = False
@@ -304,6 +317,7 @@ class Scheduler:
         background = False,
         timeout = 1800,
         embedding_limit = None,
+        admission = service_tier.AUTO,
         check = None,
         cleanup = None,
     ):
@@ -314,8 +328,9 @@ class Scheduler:
             raise ValueError("NPU placement is exclusive.")
         if cpu and devices is not None:
             raise ValueError("A CPU job cannot reserve GPU devices.")
+        timeout = admission.queue_limit(timeout)
         job = _Job(
-            kind, account, devices, background, self._clock(),
+            kind, account, devices, background, self._clock(), admission = admission,
             cpu = cpu, npu = npu, model = model, beside_chat = beside_chat,
         )
 

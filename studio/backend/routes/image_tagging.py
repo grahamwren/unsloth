@@ -3,12 +3,13 @@
 
 import asyncio
 import threading
+import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from auth.authentication import authenticated_without_credential, get_current_subject
-from core.inference import image_tagging, job_history, tagging_gpu
+from core.inference import image_tagging, job_history, service_tier, tagging_gpu
 from core.inference.gpu_scheduler import scheduler
 
 
@@ -53,7 +54,7 @@ async def read_body(request: Request, schema):
         _readers.release()
 
 
-async def run_vision(request: Request, kind: str, model, work, *, schedule = None):
+async def run_vision(request: Request, kind: str, model, work, admission = service_tier.AUTO, *, schedule = None):
     """Schedule local image analysis and retain its slot until the worker exits.
 
     ``schedule`` receives a runner accepting (work, placement). The default uses the CPU."""
@@ -66,15 +67,24 @@ async def run_vision(request: Request, kind: str, model, work, *, schedule = Non
                 cancellation.cancel()
                 return
 
+    # A GPU fallback shares the original queue budget. Time actually spent
+    # running the worker (including model setup) is outside that budget.
+    remaining = admission.queue_limit(30)
+
     async def run(work, **placement):
+        budget = remaining
+        queued = time.monotonic()
+
         def execute():
+            nonlocal remaining
+            remaining = max(0, budget - (time.monotonic() - queued))
             cancellation.check()
             result = work(cancellation)
             cancellation.check()
             return result
 
         return await scheduler.run(
-            kind, execute, model = model, timeout = 30, check = cancellation.check, **placement,
+            kind, execute, model = model, timeout = remaining, admission = admission, check = cancellation.check, **placement,
         )
 
     watcher = asyncio.create_task(watch_disconnect())
@@ -93,7 +103,7 @@ async def run_vision(request: Request, kind: str, model, work, *, schedule = Non
         "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
     },
 })
-async def tags(request: Request):
+async def tags(request: Request, response: Response):
     """Classify a PNG or JPEG data URL, returning independent tags and any supported ratings."""
     body = await read_body(request, image_tagging.TagRequest)
     model = body.model if body.model in image_tagging.TAGGERS else None
@@ -121,4 +131,6 @@ async def tags(request: Request):
                 reason = exc.code
             return {**await run(on_host, cpu = True), "fallback_reason": reason}
 
-    return await run_vision(request, tagging_gpu.KIND, model, on_host, schedule = place)
+    with service_tier.admit(service_tier.admission(body)) as admission:
+        response.headers.update(admission.headers)
+        return await run_vision(request, tagging_gpu.KIND, model, on_host, admission, schedule = place)

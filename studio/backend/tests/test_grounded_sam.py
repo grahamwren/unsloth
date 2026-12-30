@@ -239,7 +239,8 @@ def test_unknown_or_unavailable_models_are_never_scheduled(client, provision, mo
 
     monkeypatch.setattr(vision, "run_vision", forbidden)
     for model in (str(provision), "../model", sam.DETECTOR, sam.SEGMENTER, "https://example.org/x"):
-        assert client.post(POST, json = body(model = model)).status_code == 404
+        response = client.post(POST, json = body(model = model, service_tier = "flex"))
+        assert response.status_code == 404 and response.headers["X-Unsloth-Service-Tier"] == "flex"
     (provision / sam.SEGMENTER_ENV / "model.safetensors").unlink()
     assert not client.get(LIST).json()["data"][0]["available"]
     response = client.post(POST, json = body())

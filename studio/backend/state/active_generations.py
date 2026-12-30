@@ -37,6 +37,7 @@ class ActiveGeneration:
         "reservation",
         "llama",
         "standard_load",
+        "service_tier",
     )
 
     def __init__(
@@ -62,6 +63,7 @@ class ActiveGeneration:
         self.cancel_event = cancel_event
         self.model = model or None
         self.kind = kind
+        self.service_tier: Optional[str] = None
         self._handle: Optional[str] = None
         self._borrowed = False
 
@@ -101,6 +103,7 @@ class ActiveGeneration:
                 "reservation": self.reservation,
                 "llama": self.llama,
                 "standard_load": self.standard_load,
+                "service_tier": self.service_tier,
                 "submitted": time.monotonic(),
                 "thread_id": self.thread_id,
                 "run_id": self.run_id,
@@ -200,12 +203,13 @@ def schedule(account_id, residents = None, standard = None):
 
     with _LOCK:
         messages = {
-            (account, event): (key, "messages", submitted, (), reservation, llama, None)
+            (account, event): (key, "messages", submitted, (), reservation, llama, None, None)
             for key, (account, event, submitted, reservation, llama) in _MESSAGES.items()
             if account_id is None or account == account_id
         }
         rows = [
-            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"], e["standard_load"])
+            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"], e["standard_load"],
+             e["service_tier"])
             for e in _matching(account_id, (), include_external = False)
             if (e["account_id"], e["event"]) not in messages
         ]
@@ -213,7 +217,7 @@ def schedule(account_id, residents = None, standard = None):
     now = time.monotonic()
     jobs = []
     holders, waiting = {}, []
-    for key, kind, submitted, resources, reservation, llama, load in rows:
+    for key, kind, submitted, resources, reservation, llama, load, tier in rows:
         # Reading the timestamp must never consume a grant from the serving loop.
         start = None if reservation is _COUNTING_PROMPT else getattr(reservation, "admitted_at", submitted)
         if start is not None:
@@ -224,6 +228,8 @@ def schedule(account_id, residents = None, standard = None):
         if worker:
             resources, model = worker
         row = job("generation", key, kind, now, submitted, start, resources)
+        if tier:
+            row["service_tier"] = tier
         jobs.append(row)
         if account_id is not None:
             continue

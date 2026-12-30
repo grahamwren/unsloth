@@ -585,6 +585,7 @@ def snapshot(account, image_queue):
     from core.inference.gpu_arbiter import residents
     from core.inference.llama_cpp import _serving_backends_snapshot
     from core.inference.gpu_scheduler import scheduler
+    from core.inference import service_tier
     from core.training.account_jobs import training_schedule
     from routes import video
     from state import active_generations
@@ -595,6 +596,7 @@ def snapshot(account, image_queue):
     resources = [{k: v for k, v in r.items() if k != "_ordinal"} for r in cached]
     by_id = {r["id"]: r for r in resources}
     jobs = scheduler.schedule(account)
+    jobs.extend(service_tier.schedule(account))
     if owner:
         from core.inference import grounded_sam, image_tagging, tagging_gpu
 

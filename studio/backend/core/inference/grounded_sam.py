@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.inference.image_tagging import decode_image
+from core.inference.service_tier import AdmissionFields
 from hub.services.models import account_access
 
 KIND = "image-segmentation"
@@ -45,7 +46,7 @@ _FILES = {
 Label = Annotated[str, Field(min_length = 1, max_length = 64)]
 
 
-class SegmentRequest(BaseModel):
+class SegmentRequest(AdmissionFields):
     model_config = ConfigDict(extra = "forbid", strict = True, allow_inf_nan = False)
     model: str = Field(min_length = 1, max_length = 128)
     image: str

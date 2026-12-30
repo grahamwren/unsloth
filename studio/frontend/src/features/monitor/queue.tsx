@@ -406,6 +406,7 @@ function Queue({
                   <small>
                     {j.label || j.model_label ? `${title(j.kind)} · ` : ""}#
                     {j.id.slice(-8)}
+                    {j.service_tier ? ` · ${title(j.service_tier)}` : ""}
                   </small>
                 </strong>
                 <span className="sq-state" data-active={active}>
@@ -433,6 +434,12 @@ function Queue({
                     <dt>Time since submission</dt>
                     <dd>{duration(j.age_s)}</dd>
                   </div>
+                  {j.service_tier && (
+                    <div>
+                      <dt>Service tier</dt>
+                      <dd>{title(j.service_tier)}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt>
                       {j.gpu_scope

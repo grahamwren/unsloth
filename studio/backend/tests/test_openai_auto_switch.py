@@ -1882,7 +1882,7 @@ def test_nonstreaming_responses_passes_subject_to_chat(monkeypatch):
 
 
 def test_embeddings_endpoint_wires_auto_switch_before_loaded_check():
-    src = inspect.getsource(inference_route.openai_embeddings)
+    src = inspect.getsource(inference_route._openai_embeddings)
     assert "_auto_switch_from_request_body" in src
     assert src.index("_auto_switch_from_request_body") < src.index("is_loaded")
 

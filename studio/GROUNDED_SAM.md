@@ -88,6 +88,7 @@ for index, segment in enumerate(result.json()["segments"]):
 | `labels` | 1 to 32 unique phrases of 1 to 64 characters. Lowercased, with whitespace collapsed. No `.`, `?` or control characters. |
 | `box_threshold` | 0.05 to 1, default 0.35. Detections must score strictly above it. |
 | `max_detections` | 1 to 50, default 20. |
+| `service_tier`, `max_queue_ms` | Optional queue preferences. See [Service tiers](SERVICE_TIERS.md). |
 
 The detector was trained on English. Labels it cannot tokenize, such as emoji, and
 label lists over 256 tokens in total return HTTP 422.

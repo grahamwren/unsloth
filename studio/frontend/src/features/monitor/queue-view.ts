@@ -25,6 +25,7 @@ export type Schedule = {
     reason?: string;
     blocked_by?: string[];
     gpu_scope?: "any";
+    service_tier?: "default" | "flex" | "priority";
     state: "running" | "waiting";
     age_s: number | null;
     running_s: number | null;
@@ -70,6 +71,7 @@ export function queueView(
         j.label,
         j.model_label,
         j.reason,
+        j.service_tier,
         j.id,
         targets(j),
         ...j.resource_ids.map((id) => names.get(id)),

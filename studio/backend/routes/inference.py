@@ -151,7 +151,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
+from core.inference import chat_swap_kv, context_refusal, hub_replay, service_tier, usage_cap
 from core.inference.gen_stepper import ThreadStepper, close_generator, stepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
@@ -6702,9 +6702,12 @@ class _LlamaUpstream:
 
 
 @asynccontextmanager
-async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id, model, kind):
+async def _monitored_llama_call(
+    llama_backend, path: str, *, request, monitor_id, model, kind, service_tier = None
+):
     upstream = _LlamaUpstream(llama_backend, path, cancel_event = threading.Event(), request = request)
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
+    tracker._active.service_tier = service_tier
     await tracker.admit(llama = llama_backend, monitor_id = monitor_id)
     # Must stay the last statement before the try that decrements it.
     _direct_llama_request_started(llama_backend)
@@ -48292,19 +48295,6 @@ _STUDIO_EMBED_MAX_INPUTS = 2048
 _QWEN3_EMBEDDING_GGUF_REPO = "qwen/qwen3-embedding-0.6b-gguf"
 _QWEN3_EMBEDDING_MIN_WIDTH = 32
 _QWEN3_EMBEDDING_NATIVE_WIDTH = 1024
-_studio_embed_semaphores: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_studio_embed_semaphores_guard = threading.Lock()
-
-
-def _studio_embed_semaphore() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    with _studio_embed_semaphores_guard:
-        semaphore = _studio_embed_semaphores.get(loop)
-        if semaphore is None:
-            semaphore = _studio_embed_semaphores[loop] = asyncio.Semaphore(
-                _STUDIO_EMBED_CONCURRENCY
-            )
-        return semaphore
 
 
 def _resident_serves_embeddings(llama_backend) -> bool:
@@ -48607,30 +48597,34 @@ async def _studio_embedder_request_body(request: Request) -> Optional[tuple[dict
     return (body, model) if model else None
 
 
-async def _run_non_gpu_embedding(request, _embed):
+async def _embedding_turn(request, gate, capacity, admission, **options):
+    async def check_connected():
+        if await _embeddings_client_gone(request):
+            raise _openai_admission_http_exception(
+                _NonStreamingRequestCancelled("Request cancelled."), status_code = 499
+            )
+
+    return await gate.acquire(
+        admission,
+        capacity,
+        check = check_connected,
+        # Untiered requests have never had a limit here.
+        timeout = admission.queue_limit(_STUDIO_EMBED_WAIT_S) if admission.managed else None,
+        **options,
+    )
+
+
+async def _run_non_gpu_embedding(request, _embed, admission):
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
-    semaphore = _studio_embed_semaphore()
-    acquire = asyncio.ensure_future(semaphore.acquire())
-    try:
-        while not acquire.done():
-            await asyncio.wait({acquire}, timeout = 0.25)
-            if not acquire.done() and await _embeddings_client_gone(request):
-                raise _NonStreamingRequestCancelled("Request cancelled.")
-    except (asyncio.CancelledError, _NonStreamingRequestCancelled) as exc:
-        if not acquire.done():
-            acquire.cancel()
-        elif not acquire.cancelled() and acquire.exception() is None:
-            semaphore.release()
-        if isinstance(exc, _NonStreamingRequestCancelled):
-            raise _openai_admission_http_exception(exc, status_code = 499)
-        raise
+    gate = service_tier.gate(service_tier.EMBEDDER)
+    lease = await _embedding_turn(request, gate, _STUDIO_EMBED_CONCURRENCY, admission)
     try:
         gone = await _embeddings_client_gone(request)
     except asyncio.CancelledError:
-        semaphore.release()
+        gate.release(lease)
         raise
     if gone:
-        semaphore.release()
+        gate.release(lease)
         raise _openai_admission_http_exception(
             _NonStreamingRequestCancelled("Request cancelled."), status_code = 499
         )
@@ -48639,7 +48633,7 @@ async def _run_non_gpu_embedding(request, _embed):
     def _release_embed_permit(finished) -> None:
         if not finished.cancelled():
             finished.exception()  # retrieved so a cancelled request logs no "never retrieved"
-        semaphore.release()
+        gate.release(lease)
 
     worker.add_done_callback(_release_embed_permit)
     return await asyncio.shield(worker)
@@ -48650,6 +48644,7 @@ async def _studio_embeddings(
     body: dict,
     current_subject: str,
     model_name: Optional[str] = None,
+    admission: service_tier.Admission = service_tier.AUTO,
 ) -> Response:
     from core.inference.llama_keepwarm import (
         untrack_admitted_inference,
@@ -48747,12 +48742,14 @@ async def _studio_embeddings(
 
         deadline = time.monotonic() + _STUDIO_EMBED_WAIT_S
         if await before_deadline(asyncio.to_thread(rag_embeddings.uses_gpu_for_request, model_name)):
+            # The device probe is not queueing. Start the client's limit after it.
+            deadline = min(deadline, time.monotonic() + admission.queue_limit(_STUDIO_EMBED_WAIT_S))
             result = await schedule_embedding(
                 _embed, timeout = deadline - time.monotonic(), check = check_connected,
-                limit = _STUDIO_EMBED_CONCURRENCY,
+                limit = _STUDIO_EMBED_CONCURRENCY, admission = admission,
             )
         else:
-            result = await _run_non_gpu_embedding(request, _embed)
+            result = await _run_non_gpu_embedding(request, _embed, admission)
         vectors, identity, prompt_tokens, limit = result
     except asyncio.CancelledError:
         api_monitor.finish(monitor_id, "cancelled")
@@ -48964,7 +48961,19 @@ def _embeddings_input_present(body: dict) -> bool:
 @account_access.gpu_busy_route
 async def openai_embeddings(request: Request, current_subject: str = Depends(get_current_subject)):
     """OpenAI-compatible embeddings: the resident embedding GGUF when one is loaded,
-    else Unsloth's configured embedding model."""
+    else Unsloth's configured embedding model. Optional service_tier (auto, default, flex or
+    priority) and max_queue_ms rank and bound the local queue wait."""
+    try:
+        requested = service_tier.parse(await request.json())
+    except ValueError:
+        requested = service_tier.AUTO  # The malformed body is reported below.
+    with service_tier.admit(requested) as admission:
+        response = await _openai_embeddings(request, current_subject, admission)
+        response.headers.update(admission.headers)
+        return response
+
+
+async def _openai_embeddings(request, current_subject, admission):
     await usage_cap.require(usage_cap.EVERYTHING)
     try:
         requested_model = _raw_body_model(await request.json())
@@ -48997,12 +49006,18 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         llama_backend, studio_request[0]["model"]
     ):
         return await _studio_embeddings(
-            request, studio_request[0], current_subject, model_name = studio_request[1]
+            request,
+            studio_request[0],
+            current_subject,
+            model_name = studio_request[1],
+            admission = admission,
         )
     if studio_request is None and _resident_absent(llama_backend):
         default_body = await _default_embeddings_request_body(request)
         if default_body is not None and not await asyncio.to_thread(_stashed_gguf_embeds):
-            return await _studio_embeddings(request, default_body, current_subject)
+            return await _studio_embeddings(
+                request, default_body, current_subject, admission = admission
+            )
     body = await _auto_switch_from_request_body(
         request, current_subject, gguf_only = True, managed_engine_ok = False
     )
@@ -49030,18 +49045,61 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
             raise HTTPException(status_code = 400, detail = "Request body must be a JSON object")
 
     if not _resident_serves_embeddings(llama_backend):
-        return await _studio_embeddings(request, body, current_subject)
+        return await _studio_embeddings(request, body, current_subject, admission = admission)
 
     # No claim here: middleware claims on 2xx, and llama-server can still reject a valid body.
-    body = dict(await _with_decoded_openai_embedding_inputs(body))
+    body = service_tier.without_fields(await _with_decoded_openai_embedding_inputs(body))
     if account_access.managed_account():
         # llama-server fetches media URLs, so managed accounts may send only text or tokens.
         _embeddings_items(body, tokens_ok = True)
     async with usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": body.get("input")}) as metered:
-        return await _resident_embeddings(request, current_subject, llama_backend, body, metered)
+        return await _resident_embeddings(
+            request, current_subject, llama_backend, body, metered, admission
+        )
 
 
-async def _resident_embeddings(request, current_subject, llama_backend, body, metered):
+@asynccontextmanager
+async def _resident_embedding_turn(request, llama_backend, admission, monitor_id):
+    """Rank tiered requests before llama-server's own FIFO, which cannot be reordered."""
+    def loaded():
+        return [
+            getattr(llama_backend, name, None)
+            for name in ("is_loaded", "model_identifier", "gguf_path")
+        ]
+
+    before = loaded()
+    gate = service_tier.gate(service_tier.RESIDENT, getattr(llama_backend, "base_url", None))
+    try:
+        lease = await _embedding_turn(
+            request,
+            gate,
+            getattr(llama_backend, "effective_parallel_slots", 1),
+            admission,
+            bounded = admission.managed,
+        )
+    except asyncio.CancelledError:
+        api_monitor.finish(monitor_id, "cancelled")
+        raise
+    except HTTPException as exc:
+        if exc.status_code == 499:
+            api_monitor.finish(monitor_id, "cancelled")
+        else:
+            api_monitor.fail(monitor_id, str(exc.detail))
+        raise
+    try:
+        # The backend object outlives its model. Never answer from another vector space.
+        if loaded() != before:
+            detail = "The embedding model changed while this request was queued. Retry."
+            api_monitor.fail(monitor_id, detail)
+            raise HTTPException(503, detail, headers = {"Retry-After": "1"})
+        yield
+    finally:
+        gate.release(lease)
+
+
+async def _resident_embeddings(
+    request, current_subject, llama_backend, body, metered, admission
+):
     dimensions = body.pop("dimensions", None)
     shorter_qwen_width = (
         type(dimensions) is int
@@ -49067,13 +49125,16 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
         )
 
     hf_repo = gguf_path = None
-    async with _monitored_llama_call(
+    async with _resident_embedding_turn(
+        request, llama_backend, admission, monitor_id
+    ), _monitored_llama_call(
         llama_backend,
         "/v1/embeddings",
         request = request,
         monitor_id = monitor_id,
         model = monitor_model,
         kind = "embeddings",
+        service_tier = admission.reported,
     ) as upstream:
         resp = await upstream.post(body, timeout = _DEFAULT_FIRST_TOKEN_TIMEOUT_S)
         original, cache, limit = body.get("input"), {}, None
