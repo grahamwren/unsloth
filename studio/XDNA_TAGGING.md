@@ -9,6 +9,12 @@ with one active tagging job, up to eight admitted and at most two per account. I
 run alongside CPU segmentation and GPU chat. Contention with other NPU applications,
 including FastFlowLM, has not been measured. RAM++ retains its own placement.
 
+This is an adapter on the generic [XDNA ONNX backend](XDNA_ONNX.md), which owns the worker,
+compiler and cache.
+
+**Upgrading:** artifacts compiled before that backend existed are not reused. Run step 3 of the
+setup again, or tagging returns HTTP 503 with `not-prepared`.
+
 ## Requirements
 
 Studio never downloads, installs or redistributes AMD software. The server owner installs it
@@ -84,6 +90,7 @@ predict(directory: Path, pixels: np.ndarray, cancellation: Cancellation) -> np.n
 prepare(directory: Path, cancellation: Cancellation, verbose = False) -> dict
 runtime() -> Runtime | None   # valid configuration, checked without starting anything
 status() -> dict              # {"key", "labels", "npu_ns"} of the resident worker, else {}
+cached_models() -> list       # monitor rows for the resident worker, else []. Never blocks.
 close() -> None
 ```
 
@@ -114,7 +121,7 @@ Scores are not identical to the CPU's. Over 128 photos the top general tag match
 | `not-prepared` | no artifact matches the current model, runtime and device. Run `prepare`. |
 | `preparing`, `busy` | this or another process is building or using the artifact |
 | `memlock`, `cache-dir`, `device`, `xrt`, `provider` | a requirement above is not met |
-| `model`, `input` | the graph or the array is not WD v3 at 448 × 448 |
+| `model`, `input` | the graph is not WD v3 at 448 × 448, or the array has another shape or type or is not finite |
 | `npu-idle` | inference finished without enough NPU time |
 | `cache-empty`, `output`, `internal`, `worker-exited` | the runtime failed |
 | `stuck` | an earlier worker is blocked in the driver and cannot be killed yet |
@@ -142,7 +149,7 @@ every tensor to a static shape. Three processes follow, each exiting before the 
    digests. Files that the runtime rewrites on each open are left out of the manifest.
 3. **serve** opens only a committed artifact whose digests match.
 
-The artifact name is a hash of the model's SHA-256, input shape, Python, ONNX Runtime and all
+The artifact name is a hash of the model's SHA-256, its spec, Python, ONNX Runtime and all
 package versions, the XRT libraries that actually load, the NPU's revision and firmware, and the
 kernel and driver versions. A change to any of these returns `not-prepared` instead of reusing an
 artifact. AMD says the cache must not be shared across provider or driver versions.
@@ -152,7 +159,8 @@ do this if you replace runtime files without changing a package version.
 
 ## Process lifecycle
 
-- One serving worker per Studio process starts on demand and stays warm. A fresh process opened
+- One serving worker per Studio process starts on demand and stays warm. Another XDNA model
+  replaces it. A fresh process opened
   the cache in 1.9 seconds and used 842 MiB. It exits after 5 idle minutes or on `close()`.
 - Deadlines: 15 minutes to compile, 60 seconds to open, 30 seconds per inference. The open
   deadline also stops a runtime that ignores its cache and recompiles.
@@ -166,8 +174,9 @@ do this if you replace runtime files without changing a package version.
 ## Verification status
 
 Speed, memory and operator counts come from a one-off benchmark on the device above. This
-worker itself has been tested only against doubles for AMD's runtime, driver and device, and its
-graph rewrite against the real WD v3 model on the CPU. Before enabling it, run this on the target
+worker itself has been tested only against doubles for AMD's runtime, driver and device. An
+earlier version of its graph rewrite was checked against the real WD v3 model on the CPU. The
+current generic rewrite has been tested only on small graphs. Before enabling it, run this on the target
 from `studio/backend`:
 
 ```bash
