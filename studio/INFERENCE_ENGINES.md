@@ -463,4 +463,4 @@ shipping it.
 
 ## Image tagging
 
-See [Local image tagging](IMAGE_TAGGING.md) for CPU tagger provisioning and the authenticated inference API.
+See [Local image tagging](IMAGE_TAGGING.md) for CPU and GPU tagger provisioning and the authenticated inference API.

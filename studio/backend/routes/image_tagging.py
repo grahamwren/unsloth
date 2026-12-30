@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from auth.authentication import authenticated_without_credential, get_current_subject
-from core.inference import image_tagging
+from core.inference import image_tagging, job_history, tagging_gpu
 from core.inference.gpu_scheduler import scheduler
 
 
@@ -25,7 +25,7 @@ _readers = threading.BoundedSemaphore(4)
 
 @router.get("/taggers")
 def taggers():
-    """List owner-enabled classifiers visible to this account and their configured devices."""
+    """List owner-enabled classifiers visible to this account, their availability and device."""
     return image_tagging.catalog()
 
 
@@ -53,8 +53,10 @@ async def read_body(request: Request, schema):
         _readers.release()
 
 
-async def run_vision(request: Request, kind: str, model, work):
-    """Schedule local image analysis and retain the device slot until the worker exits."""
+async def run_vision(request: Request, kind: str, model, work, *, schedule = None):
+    """Schedule local image analysis and retain its slot until the worker exits.
+
+    ``schedule`` receives a runner accepting (work, placement). The default uses the CPU."""
     cancellation = image_tagging.Cancellation()
 
     async def watch_disconnect():
@@ -64,18 +66,20 @@ async def run_vision(request: Request, kind: str, model, work):
                 cancellation.cancel()
                 return
 
-    def execute():
-        cancellation.check()
-        result = work(cancellation)
-        cancellation.check()
-        return result
+    async def run(work, **placement):
+        def execute():
+            cancellation.check()
+            result = work(cancellation)
+            cancellation.check()
+            return result
+
+        return await scheduler.run(
+            kind, execute, model = model, timeout = 30, check = cancellation.check, **placement,
+        )
 
     watcher = asyncio.create_task(watch_disconnect())
     try:
-        npu = kind == "image-tagging" and image_tagging.uses_xdna(model)
-        return await scheduler.run(
-            kind, execute, model = model, cpu = not npu, npu = npu, timeout = 30, check = cancellation.check,
-        )
+        return await (schedule(run) if schedule else run(work, cpu = True))
     except asyncio.CancelledError:
         cancellation.cancel()
         raise
@@ -84,13 +88,37 @@ async def run_vision(request: Request, kind: str, model, work):
         await asyncio.gather(watcher, return_exceptions = True)
 
 
-@router.post("/tags", response_model = image_tagging.TagResult, openapi_extra = {"requestBody": {
-    "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
-}})
+@router.post("/tags", response_model = image_tagging.TagResult, response_model_exclude_none = True, openapi_extra = {
+    "requestBody": {
+        "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
+    },
+})
 async def tags(request: Request):
     """Classify a PNG or JPEG data URL, returning independent tags and any supported ratings."""
     body = await read_body(request, image_tagging.TagRequest)
-    return await run_vision(
-        request, "image-tagging", body.model if body.model in image_tagging.TAGGERS else None,
-        lambda cancellation: image_tagging.predict(body, cancellation),
-    )
+    model = body.model if body.model in image_tagging.TAGGERS else None
+
+    def on_host(cancellation):
+        return image_tagging.predict(body, cancellation)
+
+    async def place(run):
+        # One history entry, even if auto mode moves the job to the CPU.
+        if image_tagging.uses_xdna(model):
+            return await run(on_host, npu = True)
+        with job_history.track(tagging_gpu.KIND, model):
+            try:
+                # Only owner settings choose the device. The first call probes the runtime.
+                target = await asyncio.to_thread(image_tagging.gpu_target, model)
+                if target is None:
+                    return await run(on_host, cpu = True)
+                return await run(
+                    lambda cancellation: image_tagging.predict(body, cancellation, target),
+                    devices = {tagging_gpu.gpu_index(target)}, beside_chat = True,
+                )
+            except tagging_gpu.GpuUnavailable as exc:
+                if tagging_gpu.mode() != "auto":
+                    raise exc.as_http_exception() from None
+                reason = exc.code
+            return {**await run(on_host, cpu = True), "fallback_reason": reason}
+
+    return await run_vision(request, tagging_gpu.KIND, model, on_host, schedule = place)

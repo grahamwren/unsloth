@@ -1367,6 +1367,10 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(shutdown_decisions)
 
+    from core.inference.tagging_gpu import shutdown as shutdown_gpu_taggers
+
+    await asyncio.to_thread(shutdown_gpu_taggers)
+
     try:
         from core.inference.tool_tasks import stop_all as _stop_tool_tasks
         await asyncio.to_thread(_stop_tool_tasks)

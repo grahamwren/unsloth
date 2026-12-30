@@ -64,6 +64,8 @@ class _Job:
     cpu: bool = False
     npu: bool = False
     model: str | None = None
+    # A small GPU guest that runs during chat and RAG, but never during a transition.
+    beside_chat: bool = False
 
     @property
     def gpu_embedding(self):
@@ -78,6 +80,8 @@ class _Job:
             return self.npu and other.npu
         if self.cpu or other.cpu:
             return self.cpu and other.cpu
+        if (self.beside_chat or other.beside_chat) and "embedding" in (self.kind, other.kind):
+            return False
         # Export uses an independent worker. Only training tears it down,
         # so conversions and uploads never block an inference transition.
         if "export" in (self.kind, other.kind):
@@ -98,10 +102,10 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
-    def _has_capacity(self, account, *, api_embedding = False, cpu = False, npu = False):
-        # CPU submissions cannot exhaust the GPU queue, or vice versa.
-        jobs = [j for j in self._jobs if j.cpu == cpu and j.npu == npu]
-        if cpu or npu:
+    def _has_capacity(self, account, *, api_embedding = False, cpu = False, npu = False, beside_chat = False):
+        # CPU and guest submissions cannot exhaust the GPU transition queue, or vice versa.
+        jobs = [j for j in self._jobs if (j.cpu, j.npu, j.beside_chat) == (cpu, npu, beside_chat)]
+        if cpu or npu or beside_chat:
             return len(jobs) < min(8, self._limit) and sum(
                 j.account == account for j in jobs
             ) < min(2, self._per_account)
@@ -214,10 +218,10 @@ class Scheduler:
                 # None overlaps every card, but does not identify an execution device.
                 if item.cpu or item.npu:
                     row["resource_ids"] = ["npu" if item.npu else "cpu"]
-                    if item.model and account is None:
-                        row["model_label"] = item.model
                 elif item.devices is None and item.kind != "export":
                     row["gpu_scope"] = "any"
+                if item.model and account is None:
+                    row["model_label"] = item.model
                 if account is None:
                     if item.running:
                         row["reason"] = (
@@ -295,6 +299,7 @@ class Scheduler:
         cpu = False,
         npu = False,
         model = None,
+        beside_chat = False,
         account = None,
         background = False,
         timeout = 1800,
@@ -305,11 +310,14 @@ class Scheduler:
         """Run synchronous work off-loop. A cancelled caller cannot release a live worker's claim."""
         account = account or current_account_id()
         devices = None if devices is None else frozenset(devices)
-        if npu and (cpu or devices is not None):
+        if npu and (cpu or beside_chat or devices is not None):
             raise ValueError("NPU placement is exclusive.")
         if cpu and devices is not None:
             raise ValueError("A CPU job cannot reserve GPU devices.")
-        job = _Job(kind, account, devices, background, self._clock(), cpu = cpu, npu = npu, model = model)
+        job = _Job(
+            kind, account, devices, background, self._clock(),
+            cpu = cpu, npu = npu, model = model, beside_chat = beside_chat,
+        )
 
         job.embedding_limit = embedding_limit
         job.swap = None if cpu or npu or kind == "embedding" else _swap.get()
@@ -354,7 +362,7 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu, npu = job.npu)
+                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu, npu = job.npu, beside_chat = job.beside_chat)
                 if admitted:
                     self._jobs.append(job)
             if not admitted:

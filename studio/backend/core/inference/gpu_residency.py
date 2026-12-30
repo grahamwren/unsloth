@@ -1743,6 +1743,10 @@ def _free_steps(
             return [n for n in candidates if arb.holds(n)]
         return [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
 
+    if arb.release_tagger(target):
+        freed.append("image-tagger")
+        if done():
+            return freed
     # Residents still loading can't be sized.
     for name in overlapping():
         if media_only and name not in MEDIA_OWNERS:

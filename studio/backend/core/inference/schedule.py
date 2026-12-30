@@ -596,21 +596,26 @@ def snapshot(account, image_queue):
     by_id = {r["id"]: r for r in resources}
     jobs = scheduler.schedule(account)
     if owner:
-        from core.inference import grounded_sam, image_tagging
+        from core.inference import grounded_sam, image_tagging, tagging_gpu
 
-        # Inspecting the CPU models must never load weights.
-        cached_models = grounded_sam.cached_models()
+        # Inspecting these models must never load weights.
+        cached_models = [(args, {"cpu": None}) for args in grounded_sam.cached_models()]
         cached_models.extend(
-            ("image-tagging", loader, model, "Image tagger")
+            (("image-tagging", loader, model, "Image tagger"), {"cpu": None})
             for model, loader in image_tagging.cached_sessions()
         )
-        for args in cached_models:
+        cached_models.extend(
+            (("image-tagging-gpu", process, model, "Image tagger"), footprint)
+            for model, process, footprint in tagging_gpu.residents()
+        )
+        for args, footprint in cached_models:
             resident = _resident(*args)
-            _publish(by_id, resident, {"cpu": None})
+            _publish(by_id, resident, footprint)
             for row in jobs:
+                # One tagger can be loaded on both devices after an auto fallback.
                 if (
-                    row["resource_ids"] == ["cpu"] and row["state"] == "running"
-                    and row.get("model_label") == resident["name"]
+                    row.get("model_label") == resident["name"] and row["state"] == "running"
+                    and row["resource_ids"] == list(footprint)
                 ):
                     row["model_id"] = resident["id"]
     for row in jobs:

@@ -267,6 +267,21 @@ def release_mask_segmenter(reason: str) -> None:
         ) from exc
 
 
+def release_tagger(gpu_ids: Optional[Iterable[int]] = None) -> bool:
+    """Free the idle GPU image taggers before anything measures or claims memory. True if it freed any."""
+    module = sys.modules.get("core.inference.tagging_gpu")
+    if module is None:
+        return False
+    try:
+        return module.release(gpu_ids)
+    except module.StillRunning as exc:
+        from core.inference.gpu_scheduler import Busy
+
+        if _scheduled.get():
+            raise Busy(str(exc)) from exc
+        raise TaggingRunningError() from exc
+
+
 def _release_idle_video_servers(reason: str) -> None:
     try:
         from core.inference.video_minimax_h3 import release_h3_native_servers
@@ -616,6 +631,17 @@ class RestyleRunningError(GpuOwnerBusyError):
         )
 
 
+class TaggingRunningError(GpuOwnerBusyError):
+    def __init__(self):
+        super().__init__("image tagging")
+
+    def as_http_exception(self, path: Optional[str] = None):
+        from fastapi import HTTPException
+        return HTTPException(
+            409, "Image tagging is running on the GPU. Retry shortly.", headers = {"Retry-After": "2"}
+        )
+
+
 def other_accounts_active(account_id: str) -> int:
     from state import active_generations
 
@@ -832,6 +858,7 @@ async def schedule_training(
         if compatible and CHAT in held:
             targets.remove(CHAT)
         with drain(targets):
+            release_tagger()
             with _lock:
                 if _owner_epoch != epoch:
                     raise Busy("GPU placement changed.")
@@ -856,7 +883,9 @@ def acquire_for_request(
             raise
         from fastapi import HTTPException
         raise HTTPException(409, str(exc), headers = {"Retry-After": "2"}) from exc
-    except (GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError) as exc:
+    except (
+        GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError, TaggingRunningError,
+    ) as exc:
         raise exc.as_http_exception() from exc
 
 
@@ -902,6 +931,9 @@ def acquire_for(
         if expected_current is not None and (_owner, _owner_epoch) != expected_current:
             raise OwnerChangedError("The resident GPU model changed; retry the load.")
         _refuse_beside_a_running_restyle()
+        if register is not None or replacing or owner not in _view():
+            # Before the fit check, so an idle tagger never costs a model its place.
+            release_tagger(physical_gpu_ids(gpu_ids) or (frozenset(need_mib) if need_mib else None))
         coreside = policy != "off" and owner in _KEPT_UNDER_ALWAYS
         if (register is not None or replacing) and not coreside:
             raise_if_other_accounts_active(acting)

@@ -303,6 +303,7 @@ def test_owner_selected_xdna_runs_in_separate_lane(client, provision, monkeypatc
     from core.inference import xdna_tagging
     from core.inference.gpu_scheduler import scheduler
 
+    monkeypatch.setenv("UNSLOTH_TAGGER_DEVICE", "auto")
     monkeypatch.setenv("UNSLOTH_WD_VIT_TAGGER_V3_DEVICE", "npu")
     monkeypatch.setattr(xdna_tagging, "runtime", lambda: object())
     monkeypatch.setattr(tagging, "find_spec", lambda _: None)
@@ -320,6 +321,7 @@ def test_owner_selected_xdna_runs_in_separate_lane(client, provision, monkeypatc
     payload = {"model": MODEL, "image": image_url()}
     result = client.post(POST, json = payload)
     assert result.status_code == 200
+    assert result.json()["device"] == "npu"
     assert [t["label"] for t in result.json()["tags"]] == ["black_hair", "second"]
     provision.scores = provision.scores[:, :-1]
     assert client.post(POST, json = payload).status_code == 503

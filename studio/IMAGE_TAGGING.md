@@ -1,8 +1,10 @@
 # Local image tagging
 
-Studio can classify a single image with an owner-provisioned tagger. Each adapter
-runs an ONNX graph on the CPU by default. WD also supports an experimental
-[NPU-assisted worker on AMD XDNA 2](XDNA_TAGGING.md).
+Studio can classify a single image with an owner-provisioned tagger. By default each
+adapter runs an ONNX graph with ONNX Runtime on the CPU. The owner can
+[move WD to the GPU](#gpu-placement), where it runs beside a loaded chat model.
+The experimental [XDNA 2 worker](XDNA_TAGGING.md) takes precedence for WD when
+`UNSLOTH_WD_VIT_TAGGER_V3_DEVICE=npu`. It reports `device=npu` and never falls back.
 
 | Model ID | Use | Categories | Ratings | Directory variable |
 |---|---|---|---|---|
@@ -57,7 +59,7 @@ peaked near 3.7 GiB of memory and each inference took about 2 seconds on two thr
 Put trusted `model.onnx` and `selected_tags.csv` files from the **same revision**
 of the WD ViT v3 repository in the directory.
 
-The server loads one session per adapter lazily and reuses it until process exit, so
+On the CPU, the server loads one session per adapter lazily and reuses it until process exit, so
 using both keeps both in memory. Restart after replacing a file. Each adapter checks
 the input shape and vocabulary width. The WD adapter cannot detect a different vocabulary with the same number of labels.
 
@@ -65,6 +67,104 @@ An authenticated Studio session or API key, including an inference-only key,
 can use taggers permitted by the account's model allowlist. Keyless requests
 are refused. Clients cannot supply model paths or remote URLs. Neither endpoint
 downloads files.
+
+## GPU placement
+
+GPU tagging is off until the server owner sets `UNSLOTH_TAGGER_DEVICE` and restarts Studio:
+
+| Value | Behavior |
+|---|---|
+| `cpu` (default) | Never looks for a GPU. |
+| `gpu` | Uses the GPU for each tagger enabled there. If it cannot, the request fails with HTTP 503 and a reason. |
+| `auto` | Prefers the GPU. Otherwise it uses the CPU and returns `fallback_reason`. |
+
+Clients cannot choose a device. Every result reports the `device` that ran it.
+
+| Tagger | GPU engine | Status |
+|---|---|---|
+| WD ViT v3 | PyTorch FP16 | Benchmarked on a Radeon 8060S (gfx1151) with ROCm 7.2. The NVIDIA path is untested. |
+| RAM++ | ONNX Runtime with MIGraphX or CUDA | Not benchmarked. Stays on the CPU unless you [opt in](#ram-on-a-gpu). |
+
+### WD on a Radeon
+
+1. Use Linux with access to `/dev/kfd` and `/dev/dri/renderD*`, and a Python environment with
+   PyTorch 2.11.0+rocm7.2, timm 1.0.22, safetensors and NumPy. That combination was benchmarked.
+2. Add `model.safetensors` beside `selected_tags.csv` in `UNSLOTH_WD_VIT_TAGGER_V3_DIR`. Both must come from
+   revision `7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f`. Keep `model.onnx` there for `cpu` and `auto`.
+
+   ```sh
+   cd "$UNSLOTH_WD_VIT_TAGGER_V3_DIR"
+   curl -fLO https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f/model.safetensors
+   shasum -a 256 -c <<'EOF'
+   ee78db0cd9f1c7e01578cc89661a10c73675d60c30e235e505c391f57ea4d4e5  model.safetensors
+   298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217  selected_tags.csv
+   EOF
+   ```
+
+   Studio checks the same values before each load.
+3. If that environment is not Studio's own, set `UNSLOTH_WD_VIT_TAGGER_V3_GPU_PYTHON` to its interpreter's absolute path.
+4. Check the device outside Studio. This loads the model, confirms that every weight is on the GPU and
+   times 20 inferences. Repeat it with `standard` appended to time the fallback.
+
+   ```sh
+   HIP_VISIBLE_DEVICES=0 "$UNSLOTH_WD_VIT_TAGGER_V3_GPU_PYTHON" -I \
+     studio/backend/core/inference/tagging_gpu_worker.py check torch "$UNSLOTH_WD_VIT_TAGGER_V3_DIR/model.safetensors"
+   ```
+5. Set `UNSLOTH_TAGGER_DEVICE` and restart Studio.
+
+The worker first tries Flash Attention, which needs an experimental AOTriton switch on this Radeon. The switch
+is set only in that worker. Before serving, the worker compares Flash with plain attention on the same input.
+If they disagree, or the kernel fails or crashes, Studio starts a clean worker with standard FP16 attention.
+Set `UNSLOTH_TAGGER_GPU_FLASH=0` to skip Flash.
+
+In the benchmark, local time per image was 17 ms at the median with Flash, 39 ms with standard FP16 and
+344 ms on the CPU. Of 128 photos, FP16 changed the tags selected at 0.35 on six.
+
+### Options
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UNSLOTH_TAGGER_GPU_ID` | the only GPU | Physical index. Required when several GPUs are visible. |
+| `UNSLOTH_TAGGER_GPU_IDLE_SECONDS` | 300 | Idle time before the worker exits. 0 exits after every request. |
+| `UNSLOTH_WD_VIT_TAGGER_V3_GPU_MIB` | 2048 | Free memory needed to load, and the most the worker may hold. |
+| `UNSLOTH_RAM_PLUS_GPU_MIB` | 6144 | The same for RAM++. This is a guess, not a measurement. |
+
+### Sharing the GPU
+
+- **Chat keeps running.** Tagging overlaps chat replies and document search. It never unloads another model.
+- **Memory comes first.** Before a load, and at most every five seconds while warm, Studio requires the limit above
+  plus 1 GiB of free memory, after subtracting what loaded image and video models still expect to use. If chat
+  grows into that margin, the next tagging request releases the tagger and is refused or uses the CPU.
+- **Models take priority.** An idle tagger exits before a chat, image or video model loads or training starts.
+  A running inference finishes first. Tagging is refused during training and waits while a chat model loads.
+- **Release is complete.** Each tagger runs in its own process, so ending it returns all of its GPU memory.
+- **Cancellation.** A GPU kernel cannot be interrupted. After a disconnect, Studio waits up to five seconds
+  for it to finish and keeps the warm model, then ends the process. It ends a load immediately.
+- **Failures.** A load that fails for any reason except memory or training is not retried until Studio restarts.
+
+The catalog adds `acceleration` when GPU placement is on. Its `status` is `ready` when a runtime was found, `loaded`
+after a complete GPU inference, `unavailable` with a reason, or `disabled`. Monitor lists the tagger under the GPU only
+while it is loaded there. Its memory is the driver's figure for that process, or PyTorch's reserved memory if the
+driver reports none. On an APU this overlaps host memory, so do not add it to the process size.
+
+### RAM++ on a GPU
+
+This path is unverified. Setting `UNSLOTH_RAM_PLUS_GPU_PYTHON` to an interpreter with a GPU build of ONNX Runtime
+opts in. Run the `check onnx` command below first and compare its tags with the CPU's.
+
+- **Radeon 8060S:** AMD lists gfx1151 for ROCm 10.1 and 10.2, not for 7.14 or 10.0. Its
+  [install guide](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/onnxruntime.html) uses Python 3.12
+  and the `onnxruntime-ep-migraphx` plugin, which Studio registers. This is a separate environment from WD's.
+- **NVIDIA:** `onnxruntime-gpu`, with the CUDA and cuDNN versions it requires.
+
+```sh
+"$UNSLOTH_RAM_PLUS_GPU_PYTHON" -I studio/backend/core/inference/tagging_gpu_worker.py \
+  check onnx "$UNSLOTH_RAM_PLUS_DIR/ram_plus.onnx"
+```
+
+ONNX Runtime normally runs unsupported operators, or a whole graph without a provider, on the CPU. The worker
+disables that, so a partly supported graph is refused. MIGraphX compiles on load and Studio allows 180 seconds.
+Built-in MIGraphX providers read `ORT_MIGRAPHX_MODEL_CACHE_PATH`. Whether AMD's plugin does is unconfirmed.
 
 ## Request
 
@@ -100,7 +200,7 @@ The catalog reports `model`, `available`, `recommended`, `categories` and
 The first inference validates the graph. Missing dependencies or incompatible
 artifacts return HTTP 503. Disabled or disallowed IDs return HTTP 404.
 
-The response contains `model`, `vocabulary_version` (SHA-256 of the vocabulary file),
+The response contains `model`, `device`, `vocabulary_version` (SHA-256 of the vocabulary file),
 `tags` with `label`, `category` and `score`, and `ratings` with `label` and `score`.
 Labels retain the original spelling. Scores are independent probabilities. Tags are
 ordered by descending score with vocabulary order breaking ties. Optional `top_k`
@@ -129,12 +229,12 @@ resizes to 448 × 448 with bicubic sampling and supplies NHWC float32 BGR values
 in the range 0–255.
 
 Each process accepts four simultaneous uploads and admits up to eight CPU vision
-jobs shared by tagging and Grounded SAM, including at most two per account. One CPU job runs at a time independently
-of GPU jobs. Upload and queue waits each have a 30-second limit. A full queue
+jobs shared by tagging and Grounded SAM, including at most two per account. GPU tagging has a separate queue
+with the same limits. One CPU job and one GPU tagging job can run at the same time. Upload and queue waits each have a 30-second limit. A full queue
 returns HTTP 429. After 60 seconds of inference Studio requests cooperative
 termination from ONNX Runtime and reports HTTP 504 on timeout. Disconnects
 also request termination. A worker keeps its slot until it exits. Initial session
-creation cannot be interrupted and is outside the inference timeout. Monitor shows **Image tagging** on the CPU and records terminal
+creation cannot be interrupted and is outside the inference timeout. The GPU instead follows the [rules above](#sharing-the-gpu). Monitor shows **Image tagging** on the device in use and records terminal
 outcomes without storing images or predictions.
 
 ## Offline verification
@@ -145,5 +245,9 @@ directory containing the paired artifacts and run
 `STUDIO_TEST_RAM_PLUS_DIR` and run `tests/test_ram_plus_tagging.py`. Optionally set
 `STUDIO_TEST_RAM_PLUS_PHOTO` to a photo and `STUDIO_TEST_RAM_PLUS_TAGS` to its expected
 labels separated by `|`, the format printed by the original project. Each opt-in
-test uses a generated PNG, an inference-only key and a temporary account database.
+inference test uses a generated PNG, an inference-only key and a temporary account database.
 It checks the catalog, two predictions and model reuse without downloading weights.
+
+`tests/test_tagging_gpu.py` covers GPU placement with real worker processes and a stand-in runtime, so it needs no GPU.
+If `STUDIO_TEST_WD_V3_DIR` also holds `model.safetensors` and PyTorch, timm and ONNX Runtime are installed, it compares
+the PyTorch model with the ONNX graph on the CPU.

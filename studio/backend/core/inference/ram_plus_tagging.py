@@ -23,14 +23,14 @@ class ArtifactMismatch(ValueError):
     """A provisioned file is not the pinned revision."""
 
 
-def verify(directory):
+def verify(directory, pins = SHA256):
     # Smallest first, so a wrong vocabulary fails before hashing the weights.
-    for name in (LABELS_FILE, THRESHOLDS_FILE, MODEL_FILE):
+    for name in sorted(pins, key = lambda name: (directory / name).stat().st_size):
         digest = hashlib.sha256()
         with open(directory / name, "rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != SHA256[name]:
+        if digest.hexdigest() != pins[name]:
             raise ArtifactMismatch(name)
 
 
