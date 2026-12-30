@@ -530,7 +530,7 @@ def test_desktop_manages_the_remote_password_through_the_account_dialog():
     assert "if (!(isTauri && status)) {" in row
     assert "initial={status.passwordPending}" in row
     assert "<RemotePasswordRow status={status} onDone={refreshStatus} />" in section
-    assert "{isTauri && isOwner ? null : (" in _ui_source(GENERAL_TAB)
+    assert "{tsidp || (isTauri && isOwner) ? null : (" in _ui_source(GENERAL_TAB)
     refresh = section.split("const refreshStatus = useCallback(", 1)[1].split("}, []);", 1)[0]
     assert "mutationEpoch.current += 1;" in refresh
     assert "setPollRevision(" in refresh

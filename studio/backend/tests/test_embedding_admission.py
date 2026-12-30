@@ -32,9 +32,9 @@ def test_dedicated_server_holds_one_claim_across_nested_batches(monkeypatch, que
         claims.append(queue.snapshot(current_account_id()))
         with pytest.raises(gpu_scheduler.Busy), queue.chat_swap():
             pytest.fail("swap admitted during encode")
-        return SimpleNamespace(raise_for_status = lambda: None, json = lambda: {
-            "data": [{"embedding": [0.1, 0.2]}]
-        })
+        return SimpleNamespace(
+            raise_for_status = lambda: None, json = lambda: {"data": [{"embedding": [0.1, 0.2]}]}
+        )
 
     monkeypatch.setattr(server._client, "post", post)
     server.encode(["a", "b"])
@@ -46,7 +46,9 @@ def test_busy_never_starts_server_or_changes_backend(monkeypatch, queue):
     server = LlamaServerBackend()
     monkeypatch.setattr(server, "_use_gpu", lambda: True)
     monkeypatch.setattr(server, "_spawn_once", lambda *args: pytest.fail("started"))
-    monkeypatch.setattr(embeddings, "_switch_to_llama_fallback", lambda *args: pytest.fail("fallback"))
+    monkeypatch.setattr(
+        embeddings, "_switch_to_llama_fallback", lambda *args: pytest.fail("fallback")
+    )
     model = SimpleNamespace(device = "cuda:0", encode = lambda *a, **kw: pytest.fail("encoded"))
     monkeypatch.setattr(embeddings, "_get", lambda name: model)
     with queue.chat_swap():
@@ -175,9 +177,11 @@ def test_hybrid_retains_keywords_only_for_typed_contention(monkeypatch, queue):
     from core.rag import retrieval
 
     monkeypatch.setattr(retrieval, "retrieve_lexical", lambda *a, **kw: [retrieval.Hit("id", 1)])
+
     def dense(*args, **kwargs):
         with queue.embedding():
             pytest.fail("admitted")
+
     monkeypatch.setattr(retrieval, "retrieve_dense", dense)
     with queue.chat_swap():
         assert retrieval.retrieve_hybrid(None, "scope", "term")[0].chunk_id == "id"
@@ -240,16 +244,19 @@ def test_indexing_waits_outside_backend_locks_and_never_replays(monkeypatch, que
     calls = []
     waiting = threading.Event()
     monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
+
     def encode(*args, **kwargs):
         calls.append(1)
         raise EmbeddingBusy()
 
     monkeypatch.setattr(embeddings, "_get_backend", lambda name: SimpleNamespace(encode = encode))
+
     def run():
         with wait_for_embeddings(waiting.set):
             embeddings.encode_with_identity(["a"], model_name = "org/model")
 
     from concurrent.futures import ThreadPoolExecutor
+
     with ThreadPoolExecutor(1) as pool:
         with queue.chat_swap():
             future = pool.submit(run)
@@ -268,9 +275,11 @@ def test_reembed_cancellation_interrupts_admission(monkeypatch, queue):
     job = reembed._Job()
     monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
     monkeypatch.setattr(embeddings, "_get_backend", lambda name: pytest.fail("backend reached"))
+
     def check():
         job.stop.set()
         reembed._check_running(job)
+
     with queue.chat_swap(), wait_for_embeddings(check), pytest.raises(reembed._Stopped):
         embeddings.token_counter("org/model")
 
@@ -280,7 +289,9 @@ def test_bounded_indexing_wait_and_cpu_bypass(monkeypatch, queue):
     from core.inference.gpu_scheduler import EmbeddingBusy
 
     monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: name == "gpu")
-    monkeypatch.setattr(embeddings, "_get_backend", lambda name: SimpleNamespace(max_tokens = lambda **kw: 4))
+    monkeypatch.setattr(
+        embeddings, "_get_backend", lambda name: SimpleNamespace(max_tokens = lambda **kw: 4)
+    )
     with queue.chat_swap(), wait_for_embeddings(lambda: None, timeout = 0.05):
         with pytest.raises(EmbeddingBusy):
             embeddings.max_tokens("gpu")
@@ -292,6 +303,7 @@ def test_concurrent_st_workers_share_admission_and_serialize_encode(monkeypatch,
     from contextlib import nullcontext
 
     lock = threading.Lock()
+
     def encode(texts, **kwargs):
         assert lock.acquire(blocking = False)
         try:
@@ -320,7 +332,9 @@ async def test_api_flood_leaves_capacity_for_rag_and_transitions(limits):
     def hold():
         release.wait(5)
 
-    tasks = [asyncio.create_task(queue.run("embedding", hold, embedding_limit = 4)) for _ in range(16)]
+    tasks = [
+        asyncio.create_task(queue.run("embedding", hold, embedding_limit = 4)) for _ in range(16)
+    ]
     try:
         await asyncio.sleep(0.1)
         assert len(queue.snapshot(account)) == 12
@@ -372,6 +386,7 @@ def test_indexing_can_outlast_an_api_deadline_without_replaying_work(monkeypatch
     from core.inference.gpu_scheduler import EmbeddingBusy
 
     elapsed = [0.0]
+
     def sleep(interval):
         assert interval <= 0.25
         elapsed[0] += interval
@@ -380,7 +395,9 @@ def test_indexing_can_outlast_an_api_deadline_without_replaying_work(monkeypatch
         if elapsed[0] < 32:
             raise EmbeddingBusy()
 
-    monkeypatch.setattr(admission, "time", SimpleNamespace(monotonic = lambda: elapsed[0], sleep = sleep))
+    monkeypatch.setattr(
+        admission, "time", SimpleNamespace(monotonic = lambda: elapsed[0], sleep = sleep)
+    )
     monkeypatch.setattr(admission, "claim_gpu", claim)
     monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
     calls = []
@@ -399,7 +416,9 @@ def test_cached_st_token_counts_do_not_probe_or_claim(monkeypatch, queue):
     monkeypatch.setattr(embeddings, "_get", lambda name: model)
     monkeypatch.setattr(embeddings, "_model", model)
     monkeypatch.setattr(embeddings, "_name", "org/model")
-    monkeypatch.setattr(embeddings, "_get_backend", lambda name: embeddings._SentenceTransformersBackend())
+    monkeypatch.setattr(
+        embeddings, "_get_backend", lambda name: embeddings._SentenceTransformersBackend()
+    )
     monkeypatch.setattr(embeddings, "_encoded_lengths", lambda tok, texts: [2] * len(texts))
     counter = embeddings.token_counter("org/model")
     assert counter("cached") == 2

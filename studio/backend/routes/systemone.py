@@ -175,7 +175,9 @@ def _requested_model(model: str, request: Request) -> catalog.Checkpoint | catal
         return default
     if request_admitted_without_credential(request):
         raise _error(
-            403, "permission_error", "Keyless requests can only use the configured Decision API model."
+            403,
+            "permission_error",
+            "Keyless requests can only use the configured Decision API model.",
         )
     if current_load_policy() is LoadPolicy.NEVER:
         raise _error(
@@ -192,7 +194,9 @@ def _requested_model(model: str, request: Request) -> catalog.Checkpoint | catal
     # BESIDE_ONLY may use isolated installed runtimes. Do not probe private names.
     if name in grants and selection.selectable(name):
         return catalog.CHECKPOINTS[name]
-    raise _error(403, "permission_error", "This Decision API model is not enabled for this request.")
+    raise _error(
+        403, "permission_error", "This Decision API model is not enabled for this request."
+    )
 
 
 def _require_enabled() -> None:
@@ -404,7 +408,9 @@ async def _decide(
             inputs = await asyncio.to_thread(laya_runtime.input_modalities, checkpoint)
             for kind, data in (("image", images), ("audio", audio)):
                 if data and kind not in inputs:
-                    raise _error(400, "api_usage_error", f"This model does not accept {kind} input.")
+                    raise _error(
+                        400, "api_usage_error", f"This model does not accept {kind} input."
+                    )
     try:
         asked = {name: q.model_dump() for name, q in questions.items()}
         async with _decision_call(usage_cap.LOCAL, state, asked, images, audio) as metered:
@@ -547,7 +553,8 @@ def decision_model_objects(request: Request | None = None) -> list[dict[str, Any
         if grants is None:
             no_torch = systemone_settings.runtime_unavailable_reason()
             models.update(
-                (name, entry) for name, entry in catalog.CHECKPOINTS.items()
+                (name, entry)
+                for name, entry in catalog.CHECKPOINTS.items()
                 if not no_torch or systemone_settings.llama_cpp_only(name)
             )
         elif grants:

@@ -35,7 +35,6 @@ def embedding_operation(*, admitted = False):
 def claim_gpu():
     """Only after the backend resolves its actual device, before work starts."""
     from core.inference.gpu_scheduler import scheduler
-
     if not _local.claimed:
         _local.stack.enter_context(scheduler.embedding())
         _local.claimed = True
@@ -57,7 +56,11 @@ async def schedule_embedding(work, *, timeout, check, limit, admission):
                 raise HTTPException(503, "Embedding interrupted.") from exc
 
     return await scheduler.run(
-        "embedding", admitted, timeout = timeout, check = check, embedding_limit = limit,
+        "embedding",
+        admitted,
+        timeout = timeout,
+        check = check,
+        embedding_limit = limit,
         admission = admission,
     )
 

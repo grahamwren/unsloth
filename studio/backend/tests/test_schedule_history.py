@@ -12,7 +12,12 @@ from fastapi.testclient import TestClient
 from core.inference import job_history
 from core.inference.gpu_scheduler import Busy, Scheduler
 from routes import inference
-from .test_inference_schedule import ALICE, PATH, client_for, drain_schedule_history as drain_schedule_history
+from .test_inference_schedule import (
+    ALICE,
+    PATH,
+    client_for,
+    drain_schedule_history as drain_schedule_history,
+)
 from utils.account_context import OWNER, arun_as, as_api_caller
 
 HISTORY = PATH + "/history"
@@ -92,7 +97,11 @@ async def test_retry_failure_cancellation_and_account_visibility():
     with pytest.raises(asyncio.CancelledError):
         await arun_as(ALICE, queue.run("chat", cancel))
 
-    with client_for(ALICE) as user, client_for(OWNER) as owner, client_for(as_api_caller(ALICE)) as api:
+    with (
+        client_for(ALICE) as user,
+        client_for(OWNER) as owner,
+        client_for(as_api_caller(ALICE)) as api,
+    ):
         response = user.get(HISTORY)
         assert response.headers["cache-control"] == "private, no-store"
         rows = response.json()["jobs"]
@@ -116,12 +125,16 @@ def cancel():
 async def test_chat_load_failure_after_nested_lease(monkeypatch):
     async def load(*args, **kwargs):
         await Scheduler().run("chat", lambda: True)
-        raise HTTPException(500, {"code": "managed_engine_load_failed", "log_path": "/private/secret"})
+        raise HTTPException(
+            500, {"code": "managed_engine_load_failed", "log_path": "/private/secret"}
+        )
 
     monkeypatch.setattr(inference, "load_model_gated", load)
     monkeypatch.setattr(inference, "_resolve_trained_run_request", lambda request: False)
     with pytest.raises(HTTPException):
-        await inference.load_model(inference.LoadRequest(model_path = "/private/secret.gguf"), None, "owner")
+        await inference.load_model(
+            inference.LoadRequest(model_path = "/private/secret.gguf"), None, "owner"
+        )
     rows = await job_history.recent(False, 50)
     assert len(rows) == 1 and rows[0]["kind"] == "model-load"
     assert rows[0]["state"] == "failed" and "engine" in rows[0]["reason"]
@@ -179,22 +192,30 @@ async def test_retention_reserves_failures_and_storage_errors_do_not_break_work(
 async def test_recheck_label_access_and_never_store_private_references(monkeypatch):
     from storage.studio_db import connection
 
-    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: True)
+    monkeypatch.setattr(
+        inference.account_access.policy, "installation_has_managed_accounts", lambda: True
+    )
 
     monkeypatch.setattr(inference.account_access, "model_allowed", lambda repo: True)
-    monkeypatch.setattr(inference.account_access, "repo_is_public", lambda repo, offline: repo == "org/public")
+    monkeypatch.setattr(
+        inference.account_access, "repo_is_public", lambda repo, offline: repo == "org/public"
+    )
     for model in ("org/public", "org/private", "/private/secret", "https://host?token=secret"):
         with job_history.track("model-load", model):
             pass
     assert [row.get("label") for row in await job_history.recent(False, 50)] == [
-        None, None, None, "org/public",
+        None,
+        None,
+        None,
+        "org/public",
     ]
     monkeypatch.setattr(inference.account_access, "model_allowed", lambda repo: False)
     assert all("label" not in row for row in await job_history.recent(False, 50))
     with connection() as db:
-        assert [row[0] for row in db.execute(
-            "SELECT label FROM schedule_history WHERE label IS NOT NULL"
-        )] == ["org/public"]
+        assert [
+            row[0]
+            for row in db.execute("SELECT label FROM schedule_history WHERE label IS NOT NULL")
+        ] == ["org/public"]
 
 
 @pytest.mark.anyio
@@ -210,7 +231,8 @@ async def test_superseded_media_worker_never_inherits_the_new_load_error():
         job_history.media_worker(engine, 2, lambda: None)()
     rows = await job_history.recent(False, 50)
     assert [(row["kind"], row["state"]) for row in rows] == [
-        ("image-load", "completed"), ("video-load", "cancelled"),
+        ("image-load", "completed"),
+        ("video-load", "cancelled"),
     ]
 
 
@@ -252,7 +274,9 @@ def reject_training():
 async def test_explicit_scheduler_owner_never_falls_back_to_dispatcher(monkeypatch):
     from auth import storage
 
-    monkeypatch.setattr(storage, "get_account_by_id", lambda key: ALICE if key == ALICE.account_id else None)
+    monkeypatch.setattr(
+        storage, "get_account_by_id", lambda key: ALICE if key == ALICE.account_id else None
+    )
     queue = Scheduler()
     await queue.run("chat", lambda: True, account = ALICE.account_id)
     await queue.run("chat", lambda: True, account = "deleted")
@@ -271,7 +295,9 @@ async def test_slow_chat_failure_is_recorded_only_after_the_padded_response_star
 
     monkeypatch.setattr(inference, "load_model_gated", fail)
     monkeypatch.setattr(inference, "_TUNNEL_KEEPALIVE_AFTER_S", 0)
-    response = await inference.load_model(inference.LoadRequest(model_path = "org/model"), None, "owner")
+    response = await inference.load_model(
+        inference.LoadRequest(model_path = "org/model"), None, "owner"
+    )
     assert await job_history.recent(False, 50) == []
     release.set()
     assert [chunk async for chunk in response.body_iterator]
@@ -286,17 +312,25 @@ async def test_auto_chat_gpu_loss_is_one_failed_load(monkeypatch):
 
     async def load(*args, **kwargs):
         await Scheduler().run("chat", lambda: True)
-        raise HTTPException(409, "An image or video model took the GPU while this model was loading, "
-                            "so the load was cancelled. /private/secret")
+        raise HTTPException(
+            409,
+            "An image or video model took the GPU while this model was loading, "
+            "so the load was cancelled. /private/secret",
+        )
 
     monkeypatch.setattr(npu_backend, "is_npu_model_path", lambda path: True)
     monkeypatch.setattr(inference, "_load_npu_model", load)
     with pytest.raises(HTTPException):
-        await inference._load_model_impl(inference.LoadRequest(model_path = "org/model"), None, "owner")
+        await inference._load_model_impl(
+            inference.LoadRequest(model_path = "org/model"), None, "owner"
+        )
     rows = await job_history.recent(False, 50)
     assert [(row["kind"], row["state"]) for row in rows] == [("model-load", "failed")]
     assert "Unload" in rows[0]["reason"] and "secret" not in repr(rows)
-    assert job_history._outcome(HTTPException(409, "Video load was cancelled.")) == ("cancelled", None)
+    assert job_history._outcome(HTTPException(409, "Video load was cancelled.")) == (
+        "cancelled",
+        None,
+    )
 
 
 @pytest.mark.anyio
@@ -311,7 +345,9 @@ async def test_auto_media_failure_after_gpu_claim(monkeypatch, kind):
 
     monkeypatch.setattr(inference, "_refuse_disabled_nvfp4_checkpoint", fail)
     monkeypatch.setattr(inference.account_access, "require_idle_other_accounts", lambda: None)
-    loader = video.load_video_model_gated if kind == "video" else inference.load_diffusion_model_gated
+    loader = (
+        video.load_video_model_gated if kind == "video" else inference.load_diffusion_model_gated
+    )
     request = video.VideoLoadRequest if kind == "video" else inference.DiffusionLoadRequest
     with pytest.raises(HTTPException):
         await loader(request(model_path = "org/model"), "owner")
@@ -336,7 +372,9 @@ async def test_auto_video_load_waits_for_worker(monkeypatch):
         return {"loaded": False, "repo_id": None}
 
     monkeypatch.setattr(engine, "begin_load", launch)
-    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", lambda: SimpleNamespace(device = "cpu"))
+    monkeypatch.setattr(
+        diffusion_device, "resolve_diffusion_device_target", lambda: SimpleNamespace(device = "cpu")
+    )
     request = VideoLoadRequest(model_path = "unsloth/Wan2.2-GGUF", gguf_filename = "wan-Q4_K_M.gguf")
     await load_video_model_gated(request, "owner")
     assert await job_history.recent(False, 50) == []
@@ -351,14 +389,24 @@ async def test_owner_only_labels_exclude_local_files_and_invalid_repos(monkeypat
     monkeypatch.chdir(tmp_path)
     (tmp_path / "local").mkdir()
     (tmp_path / "local" / "checkpoint").touch()
-    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: False)
+    monkeypatch.setattr(
+        inference.account_access.policy, "installation_has_managed_accounts", lambda: False
+    )
     monkeypatch.setattr(inference.account_access, "repo_is_public", lambda *a, **k: False)
-    for name in ("org/model", "local/checkpoint", "org/bad..name", "local/secret.gguf", "/private/file"):
+    for name in (
+        "org/model",
+        "local/checkpoint",
+        "org/bad..name",
+        "local/secret.gguf",
+        "/private/file",
+    ):
         with job_history.track("model-load", name):
             pass
     rows = await job_history.recent(False, 50)
     assert [r.get("label") for r in rows] == [None, None, None, None, "org/model"]
-    monkeypatch.setattr(inference.account_access.policy, "installation_has_managed_accounts", lambda: True)
+    monkeypatch.setattr(
+        inference.account_access.policy, "installation_has_managed_accounts", lambda: True
+    )
     assert all("label" not in r for r in await job_history.recent(False, 50))
 
 
@@ -393,9 +441,20 @@ async def test_video_queue_failure_and_cancellation_follow_submitter(monkeypatch
 
     def queued(key):
         return video._QueuedVideo(
-            id = key, account = ALICE, subject = "alice", hf_token = None, body = None,
-            reference = None, inputs = None, seed = None, created_at = 1, model = "private",
-            size = "", seconds = "", kind = "page", prompt = "secret",
+            id = key,
+            account = ALICE,
+            subject = "alice",
+            hf_token = None,
+            body = None,
+            reference = None,
+            inputs = None,
+            seed = None,
+            created_at = 1,
+            model = "private",
+            size = "",
+            seconds = "",
+            kind = "page",
+            prompt = "secret",
         )
 
     failed, stopped = queued("failed"), queued("stopped")
@@ -419,9 +478,15 @@ async def test_batch_rider_and_cancelled_leader_settle_once(monkeypatch):
     monkeypatch.setattr(video, "account_thread", lambda **kw: SimpleNamespace(start = lambda: None))
     backend.begin_generate(prompt = "secret", video_id = "leader")
     rider = video_batch.Rider(
-        video_id = "rider", account_id = ALICE.account_id, account = ALICE,
-        prompt = "private", negative_prompt = None, seed = 1, cancel = threading.Event(),
-        history = job_history.VideoAttempt(ALICE), record_outcome = False,
+        video_id = "rider",
+        account_id = ALICE.account_id,
+        account = ALICE,
+        prompt = "private",
+        negative_prompt = None,
+        seed = 1,
+        cancel = threading.Event(),
+        history = job_history.VideoAttempt(ALICE),
+        record_outcome = False,
     )
     backend._forming = SimpleNamespace(riders = [rider])
     with backend._lock:
@@ -429,7 +494,9 @@ async def test_batch_rider_and_cancelled_leader_settle_once(monkeypatch):
         backend._settle_rider_locked(rider, video = {"id": "rider"})
         backend._settle_rider_locked(rider, error = "duplicate")
     assert [row["state"] for row in await job_history.recent(False, 50)] == ["cancelled"]
-    backend._finish_generate_job(job_token = backend._generate_job_token, error = video.VIDEO_CANCELLED_MSG)
+    backend._finish_generate_job(
+        job_token = backend._generate_job_token, error = video.VIDEO_CANCELLED_MSG
+    )
     mine = await job_history.recent(False, 50)
     theirs = await arun_as(ALICE, job_history.recent(False, 50))
     assert [row["state"] for row in mine] == ["cancelled"]

@@ -205,7 +205,6 @@ def _release_async_settings_task(task: asyncio.Task, loop_ref: weakref.Reference
 
 def _local_sign_in_enabled():
     from auth.storage import login_state
-
     return login_state().local
 
 

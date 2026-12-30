@@ -4,7 +4,13 @@
 from dataclasses import replace
 
 from core.inference.compute_placement import (
-    Device, MemoryPool, Requirements, Resource, Status, Workload, place,
+    Device,
+    MemoryPool,
+    Requirements,
+    Resource,
+    Status,
+    Workload,
+    place,
 )
 
 

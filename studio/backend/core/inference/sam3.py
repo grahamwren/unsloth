@@ -13,7 +13,11 @@ from fastapi import HTTPException
 from core.inference import tagging_gpu
 from core.inference.gpu_scheduler import Busy
 from core.inference.grounded_sam import (
-    DEADLINE, MAX_DETECTIONS, MAX_LABELS, MAX_MASK_BYTES, encode_mask,
+    DEADLINE,
+    MAX_DETECTIONS,
+    MAX_LABELS,
+    MAX_MASK_BYTES,
+    encode_mask,
 )
 from core.inference.image_tagging import Cancellation, decode_image
 from core.inference.ram_plus_tagging import ArtifactMismatch, verify
@@ -37,8 +41,16 @@ def _open(directory, create):
 
 # Measured on a Radeon 8060S with ROCm 7.2: 2064 MiB held between requests, 6178 MiB at the peak.
 RUNTIME = tagging_gpu.Runtime(
-    "sam3", "UNSLOTH_SAM3_GPU_PYTHON", FILES, _open, "UNSLOTH_SAM3_GPU_MIB", 8192,
-    verified = True, scratch = True, work = "segmentation", aotriton_env = "UNSLOTH_SAM3_ROCM_AOTRITON",
+    "sam3",
+    "UNSLOTH_SAM3_GPU_PYTHON",
+    FILES,
+    _open,
+    "UNSLOTH_SAM3_GPU_MIB",
+    8192,
+    verified = True,
+    scratch = True,
+    work = "segmentation",
+    aotriton_env = "UNSLOTH_SAM3_ROCM_AOTRITON",
 )
 
 
@@ -57,16 +69,23 @@ def catalog():
     if directory is None:
         return []
     acceleration = tagging_gpu.status(MODEL, RUNTIME, provisioned(directory))
-    return [{
-        "model": MODEL,
-        "available": acceleration["status"] != "unavailable",
-        "components": [MODEL],
-        "capabilities": {
-            "device": "gpu", "text_labels": True, "boxes": "xyxy", "masks": "png", "mask_score": False,
-            "max_labels": MAX_LABELS, "max_detections": MAX_DETECTIONS,
-        },
-        "acceleration": acceleration,
-    }]
+    return [
+        {
+            "model": MODEL,
+            "available": acceleration["status"] != "unavailable",
+            "components": [MODEL],
+            "capabilities": {
+                "device": "gpu",
+                "text_labels": True,
+                "boxes": "xyxy",
+                "masks": "png",
+                "mask_score": False,
+                "max_labels": MAX_LABELS,
+                "max_detections": MAX_DETECTIONS,
+            },
+            "acceleration": acceleration,
+        }
+    ]
 
 
 def resolve():
@@ -109,9 +128,14 @@ def _detect(call, image, request):
         return None
     found, matches = [], 0
     for index, label in enumerate(request.labels):
-        reply, data = call({
-            "op": "find", "label": index, "threshold": request.box_threshold, "limit": request.max_detections,
-        })
+        reply, data = call(
+            {
+                "op": "find",
+                "label": index,
+                "threshold": request.box_threshold,
+                "limit": request.max_detections,
+            }
+        )
         matches += reply["matches"]
         height, width = reply["mask"]
         for row in np.frombuffer(data, np.float32).reshape(-1, 5 + height * width):
@@ -161,12 +185,18 @@ def predict(request, cancellation, target):
             raise HTTPException(422, "A label is too long for this model.")
         found, matches = result
         return {
-            "model": MODEL, "device": "gpu", "width": rgb.width, "height": rgb.height,
-            "segments": _segments(found, rgb.size, cancellation), "truncated": matches > len(found),
+            "model": MODEL,
+            "device": "gpu",
+            "width": rgb.width,
+            "height": rgb.height,
+            "segments": _segments(found, rgb.size, cancellation),
+            "truncated": matches > len(found),
         }
     except (HTTPException, Busy, tagging_gpu.GpuUnavailable):
         raise
     except Exception as exc:
-        logging.getLogger(__name__).error("Image segmentation failed for %s (%s)", MODEL, type(exc).__name__)
+        logging.getLogger(__name__).error(
+            "Image segmentation failed for %s (%s)", MODEL, type(exc).__name__
+        )
         # Runtime errors can contain the owner's local paths.
         raise HTTPException(503, "Segmenter inference failed. Check the model files.") from None

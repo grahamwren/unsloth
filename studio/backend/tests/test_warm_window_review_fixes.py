@@ -1109,9 +1109,11 @@ def test_the_mcp_status_tool_reads_hardware_off_the_event_loop():
             f"{path.name} reaches get_gpu_utilization() again; it blocks the event loop on the "
             "warm's torch import"
         )
-    status = (_BACKEND / "studio_mcp" / "tools" / "status.py").read_text(encoding = "utf-8")
-    routes = {node.value for node in ast.walk(ast.parse(status)) if isinstance(node, ast.Constant)}
-    assert "/api/train/hardware" in routes, "studio_status no longer reads the hardware route"
+    tools = _BACKEND / "studio_mcp" / "tools"
+    status = (tools / "status.py").read_text(encoding = "utf-8")
+    schedule = (tools / "schedule.py").read_text(encoding = "utf-8")
+    assert '"hardware": schedule.HARDWARE_ROUTE' in status
+    assert 'HARDWARE_ROUTE = "/api/train/hardware"' in schedule
     training = (_BACKEND / "routes" / "training.py").read_text(encoding = "utf-8")
     assert (
         "await asyncio.to_thread(get_gpu_utilization)" in training

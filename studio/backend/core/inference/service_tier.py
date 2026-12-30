@@ -20,7 +20,8 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from utils.lazy_model import BaseModel
+from pydantic import ConfigDict, Field, ValidationError
 
 from utils.account_context import current_account_id
 
@@ -45,7 +46,8 @@ class AdmissionFields(BaseModel):
         description = "Latency preference while queued. Omit or send auto for the server's normal order.",
     )
     max_queue_ms: Optional[int] = Field(
-        default = None, ge = 1,
+        default = None,
+        ge = 1,
         description = "Give up if work has not started in time. It can only shorten the server's own limit.",
     )
 
@@ -84,7 +86,9 @@ AUTO = Admission()
 
 def admission(fields: AdmissionFields):
     requested = fields.service_tier
-    return Admission(DEFAULT if requested in (None, "auto") else requested, requested, fields.max_queue_ms)
+    return Admission(
+        DEFAULT if requested in (None, "auto") else requested, requested, fields.max_queue_ms
+    )
 
 
 def parse(body):
@@ -92,9 +96,11 @@ def parse(body):
     if not isinstance(body, dict):
         return AUTO
     try:
-        return admission(AdmissionFields.model_validate(
-            {name: body[name] for name in AdmissionFields.model_fields if name in body}
-        ))
+        return admission(
+            AdmissionFields.model_validate(
+                {name: body[name] for name in AdmissionFields.model_fields if name in body}
+            )
+        )
     except ValidationError as exc:
         rule = {
             "service_tier": "must be auto, default, flex or priority",
@@ -152,9 +158,12 @@ def next_in_line(waiting, now):
     background work yields until it ages, then competes in order. Priority goes ahead
     unless that work is older and has already waited or been passed over long enough.
     """
+
     def deferred(item):
         age = now - item.submitted
-        return (item.background and age < BACKGROUND_AGING_S) or (item.tier == FLEX and age < AGING_S)
+        return (item.background and age < BACKGROUND_AGING_S) or (
+            item.tier == FLEX and age < AGING_S
+        )
 
     urgent = next((item for item in waiting if item.tier == PRIORITY), None)
     ordinary = min((item for item in waiting if item.tier != PRIORITY), key = deferred, default = None)
@@ -197,7 +206,13 @@ class _Waiter:
 class TierGate:
     """Concurrency gate for work without a scheduler lease. Use it from one event loop."""
 
-    def __init__(self, *, limit = 64, per_account = 16, clock = time.monotonic):
+    def __init__(
+        self,
+        *,
+        limit = 64,
+        per_account = 16,
+        clock = time.monotonic,
+    ):
         self._limit = limit
         self._per_account = per_account
         self._clock = clock
@@ -219,17 +234,31 @@ class TierGate:
             item.claimed_at = self._clock()
             item.granted.set_result(None)
 
-    async def acquire(self, admission, capacity, *, check, timeout = None, bounded = True):
+    async def acquire(
+        self,
+        admission,
+        capacity,
+        *,
+        check,
+        timeout = None,
+        bounded = True,
+    ):
         """Return a lease for ``release``. ``timeout`` ends only the wait, never granted work."""
         account = current_account_id()
         if admission.managed:
             queued = [item for item in self._waiting if item.admission.managed]
-            if len(queued) >= self._limit or sum(
-                item.account == account for item in queued
-            ) >= self._per_account:
+            if (
+                len(queued) >= self._limit
+                or sum(item.account == account for item in queued) >= self._per_account
+            ):
                 raise HTTPException(429, "Queue full. Retry later.", headers = {"Retry-After": "5"})
         item = _Waiter(
-            admission, account, capacity, bounded, self._clock(), asyncio.get_running_loop().create_future()
+            admission,
+            account,
+            capacity,
+            bounded,
+            self._clock(),
+            asyncio.get_running_loop().create_future(),
         )
         self._waiting.append(item)
         self._dispatch()
@@ -237,14 +266,20 @@ class TierGate:
             while not item.granted.done():
                 left = None if timeout is None else item.submitted + timeout - self._clock()
                 if left is not None and left <= 0:
-                    raise HTTPException(503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"})
-                await asyncio.wait({item.granted}, timeout = 0.25 if left is None else min(0.25, left))
+                    raise HTTPException(
+                        503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"}
+                    )
+                await asyncio.wait(
+                    {item.granted}, timeout = 0.25 if left is None else min(0.25, left)
+                )
                 if not item.granted.done():
                     await check()
             # A slot can become available after the deadline but before the
             # event loop wakes the timeout callback. Do not start stale work.
             if timeout is not None and item.claimed_at >= item.submitted + timeout:
-                raise HTTPException(503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"})
+                raise HTTPException(
+                    503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"}
+                )
             return item
         except BaseException:
             if item in self._waiting:
@@ -277,7 +312,9 @@ def schedule(account):
     from core.inference.schedule import job
 
     with _lock:
-        gates = [(kind, value) for loop in list(_gates.values()) for (kind, _), value in loop.items()]
+        gates = [
+            (kind, value) for loop in list(_gates.values()) for (kind, _), value in loop.items()
+        ]
     rows = []
     for kind, value in gates:
         # A running resident request already has a generation row.
@@ -285,7 +322,14 @@ def schedule(account):
         for item in items:
             if not item.admission.managed or (account is not None and item.account != account):
                 continue
-            row = job("tier", item.schedule_id, "embedding", value._clock(), item.submitted, item.claimed_at)
+            row = job(
+                "tier",
+                item.schedule_id,
+                "embedding",
+                value._clock(),
+                item.submitted,
+                item.claimed_at,
+            )
             if item.admission.reported:
                 row["service_tier"] = item.admission.reported
             if account is None and item.claimed_at is None:

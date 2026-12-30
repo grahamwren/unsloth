@@ -62,7 +62,9 @@ async def with_progress(
             if progress is not None and job is not None:
                 job.note(*progress)
             if progress is not None and ctx is not None:
-                await ctx.report_progress(progress[0] or 0.0, 1.0 if progress[0] is not None else None, progress[1])
+                await ctx.report_progress(
+                    progress[0] or 0.0, 1.0 if progress[0] is not None else None, progress[1]
+                )
     finally:
         if not task.done():
             task.cancel()
@@ -92,7 +94,9 @@ class LoadJob(job_store.Job):
         # Image transfer progress ends when construction starts, even for fully cached files.
         self.phase = phase
         self.fraction = self.fraction if fraction is None and self.slot != "image" else fraction
-        if (fraction is not None or self.slot == "image") and (not self.marks or self.marks[-1] != (fraction, phase)):
+        if (fraction is not None or self.slot == "image") and (
+            not self.marks or self.marks[-1] != (fraction, phase)
+        ):
             self.marks.append((fraction, phase))
 
     async def report_progress(
@@ -177,10 +181,12 @@ async def _await_image_cancel(caller: Caller, job: LoadJob) -> None:
     while True:
         await asyncio.sleep(POLL_INTERVAL_S)
         try:
-            progress = as_dict(await asyncio.wait_for(
-                route_json("GET", MEDIA_ROUTES["image"]["progress"], caller = caller),
-                timeout = 10,
-            ))
+            progress = as_dict(
+                await asyncio.wait_for(
+                    route_json("GET", MEDIA_ROUTES["image"]["progress"], caller = caller),
+                    timeout = 10,
+                )
+            )
         except (ToolError, OSError, asyncio.TimeoutError):
             failures += 1
             if failures >= 3:
@@ -236,7 +242,9 @@ async def wait_load(ctx: Optional[Context], job: LoadJob, deadline: float) -> Lo
     while True:
         if ctx is not None:
             for fraction, phase in job.marks[seen:]:
-                await ctx.report_progress(min(fraction or 0.0, 1.0), 1.0 if fraction is not None else None, phase)
+                await ctx.report_progress(
+                    min(fraction or 0.0, 1.0), 1.0 if fraction is not None else None, phase
+                )
         seen = len(job.marks)
         left = deadline - time.monotonic()
         if job.finished or job.task is None or left <= 0:
@@ -829,7 +837,9 @@ def _media_progress(kind: str, progress: dict, phase: str) -> tuple[Optional[flo
     return fraction, "Downloading" if phase == "downloading" else phase
 
 
-def _media_poll(caller: Caller, routes: dict[str, str], kind: str) -> Callable[[], Awaitable[Progress]]:
+def _media_poll(
+    caller: Caller, routes: dict[str, str], kind: str
+) -> Callable[[], Awaitable[Progress]]:
     # While the load POST waits (the arbiter freeing the GPU, a chat context being saved), its phase still shows.
     async def poll() -> Progress:
         progress = as_dict(await route_json("GET", routes["progress"], caller = caller))
@@ -938,7 +948,9 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
         # No load id means another account's model or a Studio without load tokens.
         after = await _media_unload_post(caller, kind)
         unloaded = unloaded or (
-            isinstance(after, dict) and after.get("outcome") != "cancelling" and after.get("loaded") is not True
+            isinstance(after, dict)
+            and after.get("outcome") != "cancelling"
+            and after.get("loaded") is not True
         )
     elif resident not in tokens:
         answer = as_dict(await _media_unload_post(caller, kind, {"expected_load_id": resident}))
@@ -1037,6 +1049,7 @@ def _unload_media_token(caller: Caller, kind: str, token: str) -> asyncio.Task:
     task = asyncio.ensure_future(unload())
     for job in LOADS.running(caller.account_id):
         if job.slot == kind and job.load_token == token and job.cancel_ack is not None:
+
             def acknowledge(done, ack = job.cancel_ack):
                 if not ack.done():
                     ack.set_result(None if done.cancelled() or done.exception() else done.result())

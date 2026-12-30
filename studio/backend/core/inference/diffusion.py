@@ -10147,7 +10147,8 @@ class DiffusionBackend:
             planned_total = sum(size for _r, _n, size in planned_files)
             baseline = (
                 self._incomplete_blob_sizes({repo for repo, _n, _s in planned_files})
-                if planned_total and planned_total == expected else {}
+                if planned_total and planned_total == expected
+                else {}
             )
             with self._load_cancel_lock:
                 if self._load_token == token and self._loading is not None:
@@ -10399,8 +10400,10 @@ class DiffusionBackend:
     def has_load_for_account(self, account_id: str) -> bool:
         """Lock-free snapshot, rechecked by unload's only_if under the cancellation lock."""
         loading = self._loading
-        return loading is not None and loading.account_id == account_id and (
-            loading.error is None or loading.error_code == "cleanup_failed"
+        return (
+            loading is not None
+            and loading.account_id == account_id
+            and (loading.error is None or loading.error_code == "cleanup_failed")
         )
 
     def load_cancelling(self) -> bool:
@@ -10410,7 +10413,11 @@ class DiffusionBackend:
     def load_progress(self) -> dict[str, Any]:
         loading = self._loading
         if loading is not None and loading.cancel_started is not None:
-            return {**_progress("cancelling"), **loading.cancellation(), **loading.stages.snapshot()}
+            return {
+                **_progress("cancelling"),
+                **loading.cancellation(),
+                **loading.stages.snapshot(),
+            }
         if loading is None:
             state = self._state
             if state is None:
@@ -10508,7 +10515,9 @@ class DiffusionBackend:
         if expected > 0 and downloaded >= expected * 0.999:
             if downloaded >= expected:
                 loading.finalized_scan = (expected, expected)
-            return _progress("finalizing", min(downloaded, expected), expected, min(downloaded / expected, 1.0))
+            return _progress(
+                "finalizing", min(downloaded, expected), expected, min(downloaded / expected, 1.0)
+            )
         if expected <= 0:
             return _progress("downloading")
         return _progress("downloading", downloaded, expected, min(downloaded / expected, 1.0))
@@ -25363,7 +25372,12 @@ class DiffusionBackend:
         finally:
             self._generate_lock.release()
 
-    def request_unload(self, *, after_drain = None, **kwargs):
+    def request_unload(
+        self,
+        *,
+        after_drain = None,
+        **kwargs,
+    ):
         """The HTTP caller must never wait for construction, worker exit or GPU cleanup."""
         return self.unload(_after_drain = after_drain or (lambda: None), **kwargs)
 
@@ -25428,8 +25442,10 @@ class DiffusionBackend:
                     # The arbiter claim can already name the replacement. Until publication,
                     # the displaced resident's loader also retains eject authority.
                     loading = self._loading
-                    if loading is not None and loading.error is None and (
-                        loading.worker is not None or self._resident_account is not None
+                    if (
+                        loading is not None
+                        and loading.error is None
+                        and (loading.worker is not None or self._resident_account is not None)
                     ):
                         foreign_load = (
                             loading.account_id != expected_account
@@ -25476,7 +25492,9 @@ class DiffusionBackend:
                     loading.stages.watchdog.before_cancel()
                 self._cancel_event.set()
                 self._load_token += 1
-                draining = loading is not None and loading.error is None and loading.worker is not None
+                draining = (
+                    loading is not None and loading.error is None and loading.worker is not None
+                )
                 if draining:
                     loading.cancel_epoch = cancelled_token
                     loading.cancel_started = time.monotonic()
@@ -25487,7 +25505,9 @@ class DiffusionBackend:
             if draining and _after_drain is not None:
                 # Transfer the fence to a single reaper. Never join under any engine lock.
                 account_thread(
-                    target = self._drain_load, args = (loading, cancelled_token, _after_drain), daemon = True
+                    target = self._drain_load,
+                    args = (loading, cancelled_token, _after_drain),
+                    daemon = True,
                 ).start()
                 fenced = False
                 return {"unloaded": False, "outcome": "cancelling"}
@@ -25519,7 +25539,9 @@ class DiffusionBackend:
             logger.exception("Image load cancellation cleanup failed")
             with self._load_cancel_lock:
                 if self._loading is loading:
-                    loading.error = "Image load cleanup failed. Restart Studio before loading again."
+                    loading.error = (
+                        "Image load cleanup failed. Restart Studio before loading again."
+                    )
                     loading.error_code = "cleanup_failed"
                     loading.cancel_epoch = None
                     loading.cancel_started = None

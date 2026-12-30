@@ -21,7 +21,13 @@ from fastapi import HTTPException
 
 from core.inference import tagging_gpu_worker as protocol
 from core.inference.compute_placement import (
-    Device, MemoryPool, Requirements, Resource, Status, Workload, place,
+    Device,
+    MemoryPool,
+    Requirements,
+    Resource,
+    Status,
+    Workload,
+    place,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,7 +43,9 @@ BACKENDS = ("rocm", "cuda")
 PROBE_TIMEOUT = 60
 LOAD_TIMEOUT = 180
 RUN_TIMEOUT = 60
-CANCEL_GRACE = 5  # A kernel cannot be interrupted. Let a short one finish and keep the warm program.
+CANCEL_GRACE = (
+    5  # A kernel cannot be interrupted. Let a short one finish and keep the warm program.
+)
 RECHECK_SECONDS = 5
 
 _REASONS = {
@@ -71,7 +79,9 @@ class Runtime:
     limit_mib: int  # Free memory required to load, and the most the worker may then hold.
     verified: bool = False
     flash: bool = False
-    scratch: bool = False  # Frees its working memory after each request, so the next must find room again.
+    scratch: bool = (
+        False  # Frees its working memory after each request, so the next must find room again.
+    )
     work: str = "tagging"
     # Owner setting for PyTorch's experimental ROCm attention kernels: auto (default), 1 or 0.
     aotriton_env: str = ""
@@ -79,7 +89,9 @@ class Runtime:
     @property
     def python(self):
         """An unverified engine has no default interpreter, so naming one is the owner's opt-in."""
-        return os.environ.get(self.python_env, "").strip() or (sys.executable if self.verified else None)
+        return os.environ.get(self.python_env, "").strip() or (
+            sys.executable if self.verified else None
+        )
 
     @property
     def attention_policy(self):
@@ -102,7 +114,8 @@ class GpuUnavailable(Exception):
 
     def as_http_exception(self, work = "tagging"):
         return HTTPException(
-            503, f"GPU {work} unavailable. {_REASONS[self.code]}",
+            503,
+            f"GPU {work} unavailable. {_REASONS[self.code]}",
             headers = {"Retry-After": "10"} if self.code in _TRANSIENT else None,
         )
 
@@ -130,13 +143,17 @@ def _number(name, default):
 
 def _device():
     """Return (inventory backend, physical index) of the one GPU this process may use."""
-    from utils.hardware.hardware import get_backend_visible_gpu_info, get_cross_vendor_inference_gpu_info
+    from utils.hardware.hardware import (
+        get_backend_visible_gpu_info,
+        get_cross_vendor_inference_gpu_info,
+    )
 
     info = get_backend_visible_gpu_info()
     if not info.get("devices"):
         info = get_cross_vendor_inference_gpu_info() or info
     cards = {
-        card["index"] for card in info.get("devices") or ()
+        card["index"]
+        for card in info.get("devices") or ()
         if card.get("index_kind", info.get("index_kind")) == "physical"
     }
     chosen = os.environ.get(GPU_ENV, "").strip()
@@ -147,15 +164,35 @@ def _device():
     return info["backend"], cards.pop()
 
 
-def _environment(backend, index, flash = False):
+def _environment(
+    backend,
+    index,
+    flash = False,
+):
     """Expose one GPU to the worker, which always addresses it as device 0."""
     # Pass runtime and cache locations only. Credentials and other device masks
     # from Studio must not leak into the standalone interpreter.
     names = (
-        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot",
-        "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "LD_LIBRARY_PATH", "XDG_CACHE_HOME",
-        "ROCM_PATH", "HIP_PATH", "CUDA_HOME", "CUDA_PATH", "TRITON_CACHE_DIR",
-        "USER", "TORCHINDUCTOR_CACHE_DIR",
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "SYSTEMROOT",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "LD_LIBRARY_PATH",
+        "XDG_CACHE_HOME",
+        "ROCM_PATH",
+        "HIP_PATH",
+        "CUDA_HOME",
+        "CUDA_PATH",
+        "TRITON_CACHE_DIR",
+        "USER",
+        "TORCHINDUCTOR_CACHE_DIR",
     )
     env = {name: os.environ[name] for name in names if name in os.environ}
     # TorchInductor calls getpass.getuser() during import. Containers may run
@@ -206,9 +243,13 @@ def _discover(runtime):
     try:
         backend, index = _device()
         done = subprocess.run(
-            _command(runtime, "probe", runtime.engine), env = _environment(backend, index),
-            stdin = subprocess.DEVNULL, stdout = subprocess.PIPE, stderr = subprocess.DEVNULL,
-            timeout = PROBE_TIMEOUT, **windows_hidden_subprocess_kwargs(),
+            _command(runtime, "probe", runtime.engine),
+            env = _environment(backend, index),
+            stdin = subprocess.DEVNULL,
+            stdout = subprocess.PIPE,
+            stderr = subprocess.DEVNULL,
+            timeout = PROBE_TIMEOUT,
+            **windows_hidden_subprocess_kwargs(),
         )
         report = json.loads(done.stdout or b"{}")
     except GpuUnavailable:
@@ -219,7 +260,13 @@ def _discover(runtime):
     if backend not in report.get("backends", ()):
         raise GpuUnavailable("provider-missing")
     key = f"gpu:{index}"
-    return Resource(Device("local", key), runtime.engine, backend, key, frozenset({KIND, *report.get("features", ())}))
+    return Resource(
+        Device("local", key),
+        runtime.engine,
+        backend,
+        key,
+        frozenset({KIND, *report.get("features", ())}),
+    )
 
 
 def gpu_index(resource):
@@ -243,9 +290,16 @@ def _admit(resource, need_mib):
     free = info.get("free_mib", {}).get(index)
     if free is None:
         raise GpuUnavailable("memory-unknown")
-    work = Workload(KIND, Requirements(
-        resource.device, resource.runtime, resource.backend, frozenset({KIND}), need_mib,
-    ))
+    work = Workload(
+        KIND,
+        Requirements(
+            resource.device,
+            resource.runtime,
+            resource.backend,
+            frozenset({KIND}),
+            need_mib,
+        ),
+    )
     pools = {("local", resource.pool): MemoryPool(None, free, gpu_residency.FIT_MARGIN_MIB)}
     if place(work, [resource], pools).status is not Status.READY:
         raise GpuUnavailable("memory")
@@ -256,18 +310,40 @@ def _held_mib(pid, backend):
     try:
         if backend == "cuda":
             rows = subprocess.run(
-                ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                capture_output = True, text = True, timeout = 5,
+                [
+                    "nvidia-smi",
+                    "--query-compute-apps=pid,used_memory",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                timeout = 5,
             ).stdout.splitlines()
-            return sum(int(used) for owner, used in (row.split(",") for row in rows) if int(owner) == pid) or None
-        kfd = sum(int(path.read_text()) for path in Path(f"/sys/class/kfd/kfd/proc/{pid}").glob("vram_*"))
+            return (
+                sum(
+                    int(used)
+                    for owner, used in (row.split(",") for row in rows)
+                    if int(owner) == pid
+                )
+                or None
+            )
+        kfd = sum(
+            int(path.read_text(encoding = "utf-8"))
+            for path in Path(f"/sys/class/kfd/kfd/proc/{pid}").glob("vram_*")
+        )
         clients = {}
         for path in Path(f"/proc/{pid}/fdinfo").iterdir():
-            fields = dict(line.split(":", 1) for line in path.read_text().splitlines() if ":" in line)
+            fields = dict(
+                line.split(":", 1)
+                for line in path.read_text(encoding = "utf-8").splitlines()
+                if ":" in line
+            )
             if "drm-client-id" in fields:
                 # Duplicate descriptors repeat a client. An APU allocates from GTT as well as VRAM.
                 clients[fields["drm-client-id"]] = 1024 * sum(
-                    int(fields.get(f"drm-memory-{pool}", "0").split()[0]) for pool in ("vram", "gtt")
+                    int(fields.get(f"drm-memory-{pool}", "0").split()[0])
+                    for pool in ("vram", "gtt")
                 )
         return max(kfd, sum(clients.values())) >> 20 or None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -277,9 +353,19 @@ def _held_mib(pid, backend):
 class Worker:
     """One model in one process. It stands in for an ONNX Runtime session."""
 
-    def __init__(self, runtime, resource, path, cancellation, flash = False):
+    def __init__(
+        self,
+        runtime,
+        resource,
+        path,
+        cancellation,
+        flash = False,
+    ):
         from utils.process_lifetime import (
-            adopt_pid, child_popen_kwargs, is_process_shutting_down, spawn_on_lifetime_thread,
+            adopt_pid,
+            child_popen_kwargs,
+            is_process_shutting_down,
+            spawn_on_lifetime_thread,
         )
         from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
@@ -291,11 +377,17 @@ class Worker:
         self.timer = None
         self.clean = False  # True between replies, when the process can take another request
         self._replies = queue.Queue()
-        self.process = spawn_on_lifetime_thread(lambda: subprocess.Popen(
-            _command(runtime, "serve"), env = _environment(resource.backend, gpu_index(resource), flash),
-            stdin = subprocess.PIPE, stdout = subprocess.PIPE, stderr = subprocess.DEVNULL,
-            **windows_hidden_subprocess_kwargs(), **child_popen_kwargs(),
-        ))
+        self.process = spawn_on_lifetime_thread(
+            lambda: subprocess.Popen(
+                _command(runtime, "serve"),
+                env = _environment(resource.backend, gpu_index(resource), flash),
+                stdin = subprocess.PIPE,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.DEVNULL,
+                **windows_hidden_subprocess_kwargs(),
+                **child_popen_kwargs(),
+            )
+        )
         try:
             adopt_pid(self.process.pid)
             if is_process_shutting_down():
@@ -303,18 +395,28 @@ class Worker:
             threading.Thread(target = self._read, daemon = True, name = "tagging-gpu-replies").start()
             details, _ = self._call(
                 {
-                    "op": "load", "engine": runtime.engine, "backend": resource.backend, "path": str(path),
-                    "flash": flash, "limit_mib": runtime.budget_mib,
+                    "op": "load",
+                    "engine": runtime.engine,
+                    "backend": resource.backend,
+                    "path": str(path),
+                    "flash": flash,
+                    "limit_mib": runtime.budget_mib,
                 },
-                b"", cancellation, LOAD_TIMEOUT, grace = 0,
+                b"",
+                cancellation,
+                LOAD_TIMEOUT,
+                grace = 0,
             )
             self._inputs, self._outputs = (
-                [SimpleNamespace(**port) for port in details[kind]] for kind in ("inputs", "outputs")
+                [SimpleNamespace(**port) for port in details[kind]]
+                for kind in ("inputs", "outputs")
             )
             self.attention = details.get("attention")
             self.precision = details.get("precision")
             # Without a driver reading, the allocator's own figure is a measured lower bound.
-            self.memory_mib = _held_mib(self.process.pid, resource.backend) or details.get("reserved_mib")
+            self.memory_mib = _held_mib(self.process.pid, resource.backend) or details.get(
+                "reserved_mib"
+            )
         except BaseException:
             self.close()
             raise
@@ -361,7 +463,9 @@ class Worker:
                     raise HTTPException(504, f"Image {self.work} timed out.") from None
         if reply is None or not reply[0].get("ok"):
             answer = reply[0] if reply else {"code": "failed", "type": "WorkerExit"}
-            logger.error("GPU tagging worker failed: %s (%s)", answer.get("code"), answer.get("type"))
+            logger.error(
+                "GPU tagging worker failed: %s (%s)", answer.get("code"), answer.get("type")
+            )
             raise GpuUnavailable(answer.get("code"))
         self.clean = True
         return reply
@@ -371,7 +475,11 @@ class Worker:
 
         (values,) = inputs.values()
         header, payload = self._call(
-            {"op": "run", "shape": values.shape}, values.tobytes(), cancellation, RUN_TIMEOUT, CANCEL_GRACE,
+            {"op": "run", "shape": values.shape},
+            values.tobytes(),
+            cancellation,
+            RUN_TIMEOUT,
+            CANCEL_GRACE,
         )
         return np.frombuffer(payload, dtype = np.float32).reshape(header["shape"])
 
@@ -437,7 +545,9 @@ def _load(model, runtime, resource, directory, cancellation):
             if not flash or exc.code not in fallbacks:
                 raise
             # Includes a crash inside the experimental kernel. A new process starts without it.
-            logger.warning("Accelerated attention failed for GPU %s. Using standard attention.", runtime.work)
+            logger.warning(
+                "Accelerated attention failed for GPU %s. Using standard attention.", runtime.work
+            )
             _standard.add(model)
             worker = Worker(runtime, resource, path, cancellation)
         _workers[model] = worker
@@ -516,15 +626,22 @@ def release(gpus = None, wait = 5.0):
 
     Raises StillRunning rather than killing work that another account may be waiting for."""
     if not _using.acquire(timeout = wait):
-        used = {gpu_index(found) for _, found in list(_discovered.values()) if isinstance(found, Resource)}
+        used = {
+            gpu_index(found)
+            for _, found in list(_discovered.values())
+            if isinstance(found, Resource)
+        }
         if gpus is not None and used and used.isdisjoint(gpus):
             return False
         raise StillRunning("Image analysis is running on the GPU.")
     try:
-        return any([
-            _close(model) for model, worker in list(_workers.items())
-            if gpus is None or gpu_index(worker.resource) in gpus
-        ])
+        return any(
+            [
+                _close(model)
+                for model, worker in list(_workers.items())
+                if gpus is None or gpu_index(worker.resource) in gpus
+            ]
+        )
     finally:
         _using.release()
 
@@ -539,12 +656,22 @@ def residents():
     """Yield (model, process, {resource ID: GiB or None}) for loaded taggers. Never loads one."""
     for model, worker in list(_workers.items()):
         if worker.loaded and worker.alive():
-            yield model, worker.process, {
-                worker.resource.device.key: worker.memory_mib / 1024 if worker.memory_mib else None
-            }
+            yield (
+                model,
+                worker.process,
+                {
+                    worker.resource.device.key: worker.memory_mib / 1024
+                    if worker.memory_mib
+                    else None
+                },
+            )
 
 
-def status(model, runtime, provisioned = True):
+def status(
+    model,
+    runtime,
+    provisioned = True,
+):
     """Public readiness. ``ready`` means a runtime was found, not that this model has run."""
     try:
         if not provisioned:
@@ -554,7 +681,12 @@ def status(model, runtime, provisioned = True):
             raise GpuUnavailable(_broken[model])
     except GpuUnavailable as exc:
         return {"status": "unavailable", "reason": _REASONS[exc.code]}
-    report = {"status": "ready", "backend": backend, "engine": runtime.engine, "verified": runtime.verified}
+    report = {
+        "status": "ready",
+        "backend": backend,
+        "engine": runtime.engine,
+        "verified": runtime.verified,
+    }
     if runtime.aotriton_env:
         report["attention_policy"] = runtime.attention_policy
         if model in _standard:

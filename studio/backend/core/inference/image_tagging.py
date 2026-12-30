@@ -18,12 +18,20 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from utils.lazy_model import BaseModel
+from pydantic import ConfigDict, Field
 
 from core.inference import tagging_gpu
 from core.inference.gpu_scheduler import Busy
 from core.inference.ram_plus_tagging import (
-    LABELS_FILE, MODEL_FILE, RAM_PLUS, THRESHOLDS_FILE, ram_input, ram_scores, ram_vocabulary, verify,
+    LABELS_FILE,
+    MODEL_FILE,
+    RAM_PLUS,
+    THRESHOLDS_FILE,
+    ram_input,
+    ram_scores,
+    ram_vocabulary,
+    verify,
 )
 from core.inference.service_tier import AdmissionFields
 from hub.services.models import account_access
@@ -42,7 +50,9 @@ class TagRequest(AdmissionFields):
     model: str = Field(min_length = 1, max_length = 128)
     image: str
     general_threshold: float = Field(
-        default = 0.35, ge = 0, le = 1,
+        default = 0.35,
+        ge = 0,
+        le = 1,
         # Generated clients must not turn an omitted cutoff into a global RAM++ override.
         json_schema_extra = lambda schema: schema.pop("default", None),
         description = "Omit for the model's own cutoffs: 0.35 for WD, calibrated per label for RAM++.",
@@ -67,7 +77,8 @@ class TagResult(BaseModel):
     ratings: list[ScoredLabel]
     device: Literal["cpu", "gpu", "npu"] = Field(description = "Where this inference ran.")
     fallback_reason: Optional[str] = Field(
-        default = None, description = "Why the GPU was not used, if the server prefers it.",
+        default = None,
+        description = "Why the GPU was not used, if the server prefers it.",
     )
 
 
@@ -113,9 +124,12 @@ def wd_vocabulary(path):
     rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
     labels = [(row["name"], categories[row["category"]]) for row in rows]
     names = {name for name, _ in labels}
-    if not all(names) or len(names) != len(labels) or {
-        name for name, category in labels if category == "rating"
-    } != {"general", "sensitive", "questionable", "explicit"}:
+    if (
+        not all(names)
+        or len(names) != len(labels)
+        or {name for name, category in labels if category == "rating"}
+        != {"general", "sensitive", "questionable", "explicit"}
+    ):
         raise ValueError("Invalid WD vocabulary")
     return labels, "sha256:" + hashlib.sha256(raw).hexdigest()
 
@@ -129,7 +143,11 @@ def cpu_session(path):
     return ort.InferenceSession(str(path), sess_options = options, providers = ["CPUExecutionProvider"])
 
 
-def open_wd(directory, create_session, weights = "model.onnx"):
+def open_wd(
+    directory,
+    create_session,
+    weights = "model.onnx",
+):
     labels, version = wd_vocabulary(directory / "selected_tags.csv")
     session = create_session(directory / weights)
     (source,) = session.get_inputs()
@@ -213,17 +231,21 @@ def wd_predict(loaded, image, request, run):
 
     session, name, labels, version = loaded
     scores = run(session, {name: wd_input(image)})
-    if scores.shape != (1, len(labels)) or not np.all(np.isfinite(scores) & (scores >= 0) & (scores <= 1)):
+    if scores.shape != (1, len(labels)) or not np.all(
+        np.isfinite(scores) & (scores >= 0) & (scores <= 1)
+    ):
         raise ValueError("Invalid WD probabilities")
     tags, ratings = [], []
     for (label, category), score in zip(labels, scores[0]):
         item = {"label": label, "score": float(score)}
         if category == "rating":
             ratings.append(item)
-        elif float(score) > (request.general_threshold if category == "general" else request.character_threshold):
+        elif float(score) > (
+            request.general_threshold if category == "general" else request.character_threshold
+        ):
             tags.append({**item, "category": category})
     tags.sort(key = lambda item: -item["score"])
-    return {"tags": tags[:request.top_k], "ratings": ratings, "vocabulary_version": version}
+    return {"tags": tags[: request.top_k], "ratings": ratings, "vocabulary_version": version}
 
 
 def ram_predict(loaded, image, request, run):
@@ -232,14 +254,16 @@ def ram_predict(loaded, image, request, run):
     if logits.shape != (1, len(labels)):
         raise ValueError("Invalid RAM++ logits")
     # WD's 0.35 default would pass hundreds of tags. Only an explicit value replaces the calibration.
-    override = request.general_threshold if "general_threshold" in request.model_fields_set else None
+    override = (
+        request.general_threshold if "general_threshold" in request.model_fields_set else None
+    )
     tags = [
         {"label": label, "score": score, "category": "general"}
         for (label, threshold), score in zip(labels, ram_scores(logits)[0].tolist())
         if score > (threshold if override is None else override)
     ]
     tags.sort(key = lambda item: -item["score"])
-    return {"tags": tags[:request.top_k], "ratings": [], "vocabulary_version": version}
+    return {"tags": tags[: request.top_k], "ratings": [], "vocabulary_version": version}
 
 
 @dataclass(frozen = True)
@@ -252,12 +276,19 @@ class Tagger:
     gpu: tagging_gpu.Runtime
     recommended: bool = False
 
-    def available(self, directory, *, gpu = False):
+    def available(
+        self,
+        directory,
+        *,
+        gpu = False,
+    ):
         if self.predict is wd_predict and uses_xdna(WD_V3):
             from core.inference import xdna_tagging
-
-            return (directory.is_absolute() and all((directory / name).is_file() for name in self.files)
-                    and xdna_tagging.runtime() is not None)
+            return (
+                directory.is_absolute()
+                and all((directory / name).is_file() for name in self.files)
+                and xdna_tagging.runtime() is not None
+            )
         files = self.gpu.files if gpu else self.files
         return (
             directory.is_absolute()
@@ -268,20 +299,37 @@ class Tagger:
 
 TAGGERS = {
     RAM_PLUS: Tagger(
-        "UNSLOTH_RAM_PLUS_DIR", (MODEL_FILE, LABELS_FILE, THRESHOLDS_FILE),
-        ("general",), ram_predict, load_ram, recommended = True,
+        "UNSLOTH_RAM_PLUS_DIR",
+        (MODEL_FILE, LABELS_FILE, THRESHOLDS_FILE),
+        ("general",),
+        ram_predict,
+        load_ram,
+        recommended = True,
         gpu = tagging_gpu.Runtime(
-            "onnx", "UNSLOTH_RAM_PLUS_GPU_PYTHON", (MODEL_FILE, LABELS_FILE, THRESHOLDS_FILE), open_ram,
-            "UNSLOTH_RAM_PLUS_GPU_MIB", 6144,
+            "onnx",
+            "UNSLOTH_RAM_PLUS_GPU_PYTHON",
+            (MODEL_FILE, LABELS_FILE, THRESHOLDS_FILE),
+            open_ram,
+            "UNSLOTH_RAM_PLUS_GPU_MIB",
+            6144,
         ),
     ),
     WD_V3: Tagger(
-        "UNSLOTH_WD_VIT_TAGGER_V3_DIR", ("model.onnx", "selected_tags.csv"),
-        ("general", "character", "rating"), wd_predict, load_wd,
+        "UNSLOTH_WD_VIT_TAGGER_V3_DIR",
+        ("model.onnx", "selected_tags.csv"),
+        ("general", "character", "rating"),
+        wd_predict,
+        load_wd,
         # Measured on a Radeon 8060S: 250 MiB reserved with Flash, 1.6 GiB RSS without it.
         gpu = tagging_gpu.Runtime(
-            "torch", "UNSLOTH_WD_VIT_TAGGER_V3_GPU_PYTHON", tuple(WD_GPU_SHA256), open_wd_gpu,
-            "UNSLOTH_WD_VIT_TAGGER_V3_GPU_MIB", 2048, verified = True, flash = True,
+            "torch",
+            "UNSLOTH_WD_VIT_TAGGER_V3_GPU_PYTHON",
+            tuple(WD_GPU_SHA256),
+            open_wd_gpu,
+            "UNSLOTH_WD_VIT_TAGGER_V3_GPU_MIB",
+            2048,
+            verified = True,
+            flash = True,
         ),
     ),
 }
@@ -310,12 +358,25 @@ def _placement(model, adapter, directory):
         return adapter.available(directory), "cpu", {}
     if adapter.gpu.python is None:
         # A placement choice, not a fallback: the owner has not opted this model in.
-        return adapter.available(directory), "cpu", {
-            "acceleration": {"mode": mode, "status": "disabled", "reason": "Not verified on a GPU."},
-        }
-    acceleration = {"mode": mode, **tagging_gpu.status(
-        model, adapter.gpu, adapter.available(directory, gpu = True),
-    )}
+        return (
+            adapter.available(directory),
+            "cpu",
+            {
+                "acceleration": {
+                    "mode": mode,
+                    "status": "disabled",
+                    "reason": "Not verified on a GPU.",
+                },
+            },
+        )
+    acceleration = {
+        "mode": mode,
+        **tagging_gpu.status(
+            model,
+            adapter.gpu,
+            adapter.available(directory, gpu = True),
+        ),
+    }
     usable = acceleration["status"] != "unavailable"
     if mode == "gpu" or usable:
         # In auto mode a CPU without its runtime can still serve from the GPU.
@@ -327,12 +388,20 @@ def catalog():
     rows = []
     for model, adapter, directory in enabled():
         available, device, extra = _placement(model, adapter, directory)
-        rows.append({
-            "model": model, "available": available,
-            "categories": adapter.categories, "recommended": adapter.recommended,
-            "capabilities": {"device": device, "multi_label": True, "ratings": "rating" in adapter.categories},
-            **extra,
-        })
+        rows.append(
+            {
+                "model": model,
+                "available": available,
+                "categories": adapter.categories,
+                "recommended": adapter.recommended,
+                "capabilities": {
+                    "device": device,
+                    "multi_label": True,
+                    "ratings": "rating" in adapter.categories,
+                },
+                **extra,
+            }
+        )
     return {"data": rows}
 
 
@@ -358,7 +427,9 @@ def _infer(model, adapter, directory, image, request, cancellation, target):
             try:
                 return xdna_tagging.predict(directory, inputs["pixels"], cancellation)
             except xdna_tagging.XdnaError as exc:
-                raise HTTPException(503, f"NPU-assisted tagging unavailable ({exc.code}).") from None
+                raise HTTPException(
+                    503, f"NPU-assisted tagging unavailable ({exc.code})."
+                ) from None
 
         return wd_predict((None, "pixels", labels, version), image, request, run_npu)
 
@@ -366,7 +437,10 @@ def _infer(model, adapter, directory, image, request, cancellation, target):
         cancellation.check()
         loaded = adapter.load(directory)
         return adapter.predict(
-            loaded, image, request, lambda session, inputs: run_session(session, inputs, cancellation),
+            loaded,
+            image,
+            request,
+            lambda session, inputs: run_session(session, inputs, cancellation),
         )
 
     def run(session, inputs):
@@ -378,7 +452,11 @@ def _infer(model, adapter, directory, image, request, cancellation, target):
         return adapter.predict(loaded, image, request, run)
 
 
-def predict(request, cancellation, target = None):
+def predict(
+    request,
+    cancellation,
+    target = None,
+):
     """Classify on the CPU, or on ``target`` from gpu_target. Never switch between them here."""
     for model, adapter, directory in enabled():
         if request.model != model:
@@ -389,11 +467,19 @@ def predict(request, cancellation, target = None):
         image = decode_image(request.image)
         try:
             result = _infer(model, adapter, directory, image, request, cancellation, target)
-            return {"model": model, "device": "npu" if uses_xdna(model) else "cpu" if target is None else "gpu", **result}
+            return {
+                "model": model,
+                "device": "npu" if uses_xdna(model) else "cpu" if target is None else "gpu",
+                **result,
+            }
         except (HTTPException, Busy, tagging_gpu.GpuUnavailable):
             raise
         except Exception as exc:
-            logging.getLogger(__name__).error("Image tagging failed for %s (%s)", model, type(exc).__name__)
+            logging.getLogger(__name__).error(
+                "Image tagging failed for %s (%s)", model, type(exc).__name__
+            )
             # Runtime errors can contain the owner's local paths.
-            raise HTTPException(503, "Tagger inference failed. Check the model and vocabulary.") from None
+            raise HTTPException(
+                503, "Tagger inference failed. Check the model and vocabulary."
+            ) from None
     raise HTTPException(404, "Unknown image tagger.")

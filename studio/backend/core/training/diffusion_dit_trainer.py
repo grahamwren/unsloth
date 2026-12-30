@@ -4358,7 +4358,6 @@ def _train_dit(
     adapter_path = None
     if cfg.zimage_training_adapter == "ostris-v2":
         from core.training.diffusion_zimage_adapter import download_adapter
-
         adapter_path = download_adapter(cfg.hf_token)
 
     # When every latent variant AND caption embedding is cached, the encoders never load.

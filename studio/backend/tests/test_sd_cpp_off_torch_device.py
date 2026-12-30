@@ -259,7 +259,7 @@ def test_the_load_route_skips_the_arbiter_only_once_native_is_active():
 def test_training_keeps_an_off_torch_images_model():
     import routes.training as training_routes
     source = inspect.getsource(training_routes)
-    assert 'getattr(diffusion, "runs_off_torch_device", False) is True' in source
+    assert 'getattr(engine, "runs_off_torch_device", False) is True' in source
 
 
 def _drive_load_route(

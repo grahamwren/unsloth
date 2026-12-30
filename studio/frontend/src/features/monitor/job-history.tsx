@@ -183,7 +183,7 @@ export function JobHistory({
               </span>
               {j.reason && (
                 <details className="col-span-full min-w-0 text-muted-foreground">
-                  <summary className="cursor-pointer truncate">
+                  <summary className="cursor-pointer truncate list-none [&::-webkit-details-marker]:hidden">
                     {j.reason.split("\n")[0]}
                   </summary>
                   <p className="whitespace-pre-wrap break-words py-2">

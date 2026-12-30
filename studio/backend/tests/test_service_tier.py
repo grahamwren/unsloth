@@ -20,10 +20,19 @@ from utils.account_context import OWNER
 from .test_image_tagging import client, image_url, provision  # noqa: F401
 from .mcp_harness import isolated_auth, owner_auth  # noqa: F401
 from .test_inference_schedule import (  # noqa: F401
-    ALICE, PATH, client_for, drain_schedule_history, inventory,
+    ALICE,
+    PATH,
+    client_for,
+    drain_schedule_history,
+    inventory,
 )
 from .test_openai_embeddings_studio_fallback import (  # noqa: F401
-    MODEL, _Request, _vectors, gpu_embedder, rag_embeddings, studio_embedder,
+    MODEL,
+    _Request,
+    _vectors,
+    gpu_embedder,
+    rag_embeddings,
+    studio_embedder,
 )
 
 FLEX, DEFAULT, PRIORITY = (Admission(tier, tier) for tier in ("flex", "default", "priority"))
@@ -39,6 +48,7 @@ async def until(predicate):
     async def wait():
         while not predicate():
             await asyncio.sleep(0.005)
+
     await asyncio.wait_for(wait(), 5)
 
 
@@ -58,12 +68,25 @@ class Contention:
         await until(lambda: self.queue._jobs[0].started)
         return self
 
-    async def submit(self, name, admission, *, work = None, **options):
+    async def submit(
+        self,
+        name,
+        admission,
+        *,
+        work = None,
+        **options,
+    ):
         count = len(self.queue._jobs)
-        self.tasks.append(asyncio.create_task(self.queue.run(
-            "image-tagging", work or (lambda: self.order.append(name)), admission = admission,
-            **{"account": name, **self.options, **options},
-        )))
+        self.tasks.append(
+            asyncio.create_task(
+                self.queue.run(
+                    "image-tagging",
+                    work or (lambda: self.order.append(name)),
+                    admission = admission,
+                    **{"account": name, **self.options, **options},
+                )
+            )
+        )
         await until(lambda: len(self.queue._jobs) > count)
 
     async def finish(self):
@@ -77,24 +100,39 @@ class Contention:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("resource", [{"cpu": True}, {"npu": True}, {"devices": [0], "beside_chat": True}, {"devices": [0]}, {}])
+@pytest.mark.parametrize(
+    "resource",
+    [{"cpu": True}, {"npu": True}, {"devices": [0], "beside_chat": True}, {"devices": [0]}, {}],
+)
 async def test_tiers_order_contention_and_keep_fifo_within_each(resource):
     async with Contention(Scheduler(), **resource) as work:
         for name, tier in [
-            ("flex 1", FLEX), ("auto", AUTO), ("flex 2", FLEX), ("default", DEFAULT),
-            ("priority 1", PRIORITY), ("priority 2", PRIORITY),
+            ("flex 1", FLEX),
+            ("auto", AUTO),
+            ("flex 2", FLEX),
+            ("default", DEFAULT),
+            ("priority 1", PRIORITY),
+            ("priority 2", PRIORITY),
         ]:
             await work.submit(name, tier)
         assert await work.finish() == [
-            "priority 1", "priority 2", "auto", "default", "flex 1", "flex 2",
+            "priority 1",
+            "priority 2",
+            "auto",
+            "default",
+            "flex 1",
+            "flex 2",
         ]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("age, expected", [
-    (9, ["priority", "default", "flex"]),
-    (11, ["flex", "priority", "default"]),
-])
+@pytest.mark.parametrize(
+    "age, expected",
+    [
+        (9, ["priority", "default", "flex"]),
+        (11, ["flex", "priority", "default"]),
+    ],
+)
 async def test_flex_is_promoted_after_waiting(age, expected):
     now = [0.0]
     async with Contention(Scheduler(clock = lambda: now[0]), cpu = True) as work:
@@ -117,11 +155,12 @@ async def test_priority_overtakes_an_older_waiter_a_bounded_number_of_times():
 def test_untiered_order_matches_the_previous_rule():
     """Every mix of foreground and background ages, without tiers in play."""
     import itertools
-
     for ages in itertools.product([0, 9, 11, 29, 31, 45], repeat = 3):
         ages = sorted(ages, reverse = True)
         for background in itertools.product([False, True], repeat = 3):
-            jobs = [gpu_scheduler._Job("x", "a", None, b, 100 - age) for b, age in zip(background, ages)]
+            jobs = [
+                gpu_scheduler._Job("x", "a", None, b, 100 - age) for b, age in zip(background, ages)
+            ]
             before = min(jobs, key = lambda j: j.background and 100 - j.submitted < 30)
             assert service_tier.next_in_line(jobs, 100) is before
 
@@ -140,9 +179,17 @@ async def test_tiers_never_preempt_or_cross_independent_resources():
 @pytest.mark.anyio
 async def test_compatible_embeddings_still_share_a_lease():
     queue, release = Scheduler(), threading.Event()
-    tasks = [asyncio.create_task(queue.run(
-        "embedding", lambda: release.wait(10), embedding_limit = 3, admission = tier,
-    )) for tier in (PRIORITY, FLEX, DEFAULT)]
+    tasks = [
+        asyncio.create_task(
+            queue.run(
+                "embedding",
+                lambda: release.wait(10),
+                embedding_limit = 3,
+                admission = tier,
+            )
+        )
+        for tier in (PRIORITY, FLEX, DEFAULT)
+    ]
     try:
         await until(lambda: sum(job.running for job in queue._jobs) == 3)
     finally:
@@ -156,7 +203,9 @@ async def test_steady_priority_embeddings_cannot_starve_an_exclusive_writer():
 
     async def stream():
         while not stop.is_set():
-            await queue.run("embedding", lambda: stop.wait(0.06), embedding_limit = 4, admission = PRIORITY)
+            await queue.run(
+                "embedding", lambda: stop.wait(0.06), embedding_limit = 4, admission = PRIORITY
+            )
 
     streams = [asyncio.create_task(stream()) for _ in range(3)]
     try:
@@ -175,7 +224,8 @@ async def test_max_queue_shortens_only_the_wait():
     async with Contention(queue, cpu = True) as work:
         with pytest.raises(HTTPException) as error:
             await asyncio.wait_for(
-                queue.run("image-tagging", lambda: pytest.fail("ran"), cpu = True, admission = limited), 2
+                queue.run("image-tagging", lambda: pytest.fail("ran"), cpu = True, admission = limited),
+                2,
             )
         assert error.value.status_code == 503 and error.value.headers["Retry-After"]
         assert len(queue._jobs) == 1
@@ -184,7 +234,7 @@ async def test_max_queue_shortens_only_the_wait():
     assert await queue.run("image-tagging", lambda: not ran.wait(0.4), cpu = True, admission = limited)
 
     assert limited.queue_limit(30) == 0.1
-    assert Admission(max_queue_ms = 10 ** 400).queue_limit(30) == 30
+    assert Admission(max_queue_ms = 10**400).queue_limit(30) == 30
     assert AUTO.queue_limit(1800) == 1800
 
 
@@ -192,9 +242,15 @@ async def test_max_queue_shortens_only_the_wait():
 async def test_cancelled_priority_leaves_the_queue_and_caps_still_apply():
     queue = Scheduler()
     async with Contention(queue, cpu = True) as work:
-        task = asyncio.create_task(queue.run(
-            "image-tagging", lambda: pytest.fail("ran"), cpu = True, account = "a", admission = PRIORITY,
-        ))
+        task = asyncio.create_task(
+            queue.run(
+                "image-tagging",
+                lambda: pytest.fail("ran"),
+                cpu = True,
+                account = "a",
+                admission = PRIORITY,
+            )
+        )
         await until(lambda: len(queue._jobs) == 2)
         task.cancel()
         await asyncio.gather(task, return_exceptions = True)
@@ -202,7 +258,9 @@ async def test_cancelled_priority_leaves_the_queue_and_caps_still_apply():
         await work.submit("first", PRIORITY, account = "a")
         await work.submit("second", PRIORITY, account = "a")
         with pytest.raises(HTTPException) as error:
-            await queue.run("image-tagging", lambda: None, cpu = True, account = "a", admission = PRIORITY)
+            await queue.run(
+                "image-tagging", lambda: None, cpu = True, account = "a", admission = PRIORITY
+            )
         assert error.value.status_code == 429
         assert await work.finish() == ["first", "second"]
 
@@ -219,7 +277,12 @@ def test_policy_downgrades_excess_priority_per_account(monkeypatch):
         assert run_as(ALICE, tier) == "priority"
         assert tier(FLEX) == "flex"
     assert tier() == "priority" and not service_tier._priority
-    for value, expected in [("0", "default"), ("-1", "default"), ("1", "priority"), ("junk", "priority")]:
+    for value, expected in [
+        ("0", "default"),
+        ("-1", "default"),
+        ("1", "priority"),
+        ("junk", "priority"),
+    ]:
         monkeypatch.setenv(service_tier.PRIORITY_LIMIT_ENV, value)
         assert tier() == expected
     with pytest.raises(HTTPException) as error, service_tier.admit(FLEX):
@@ -244,9 +307,13 @@ def test_invalid_fields_are_refused_everywhere(client, provision, change):
 
 
 REPORTED = [
-    ({}, None), ({"service_tier": None, "max_queue_ms": None}, None), ({"max_queue_ms": 5000}, None),
-    ({"service_tier": "auto"}, "default"), ({"service_tier": "default"}, "default"),
-    ({"service_tier": "flex", "max_queue_ms": 5000}, "flex"), ({"service_tier": "priority"}, "priority"),
+    ({}, None),
+    ({"service_tier": None, "max_queue_ms": None}, None),
+    ({"max_queue_ms": 5000}, None),
+    ({"service_tier": "auto"}, "default"),
+    ({"service_tier": "default"}, "default"),
+    ({"service_tier": "flex", "max_queue_ms": 5000}, "flex"),
+    ({"service_tier": "priority"}, "priority"),
 ]
 
 
@@ -308,16 +375,27 @@ def test_vision_endpoints_contend_in_tier_order_and_show_it_in_monitor(inventory
         try:
             replies = [pool.submit(alice.post, TAGS, json = body)]
             assert started.wait(5)
-            for count, (http, path, extra) in enumerate([
-                (alice, TAGS, {"service_tier": "flex"}),
-                (owner, TAGS, {"service_tier": "default"}),
-                (owner, SEGMENTS, {"service_tier": "priority", "labels": ["cat"]}),
-            ], 2):
+            for count, (http, path, extra) in enumerate(
+                [
+                    (alice, TAGS, {"service_tier": "flex"}),
+                    (owner, TAGS, {"service_tier": "default"}),
+                    (owner, SEGMENTS, {"service_tier": "priority", "labels": ["cat"]}),
+                ],
+                2,
+            ):
                 replies.append(pool.submit(http.post, path, json = {**body, **extra}))
                 wait(count)
             rows = owner.get(PATH).json()["jobs"]
-            assert [row.get("service_tier") for row in rows] == [None, "flex", "default", "priority"]
-            assert [row.get("service_tier") for row in alice.get(PATH).json()["jobs"]] == [None, "flex"]
+            assert [row.get("service_tier") for row in rows] == [
+                None,
+                "flex",
+                "default",
+                "priority",
+            ]
+            assert [row.get("service_tier") for row in alice.get(PATH).json()["jobs"]] == [
+                None,
+                "flex",
+            ]
             late = owner.post(TAGS, json = {**body, "service_tier": "priority"})
             assert late.status_code == 429 and late.headers[HEADER] == "priority"
         finally:
@@ -333,7 +411,10 @@ def embedder(request, gpu_embedder, monkeypatch):
         monkeypatch.setattr(rag_embeddings, "uses_gpu_for_request", lambda name: False)
     monkeypatch.setattr(inference, "_STUDIO_EMBED_CONCURRENCY", 1)
     state = SimpleNamespace(
-        order = [], started = threading.Event(), release = threading.Event(), queue = gpu_embedder,
+        order = [],
+        started = threading.Event(),
+        release = threading.Event(),
+        queue = gpu_embedder,
     )
 
     def encode(texts, **kwargs):
@@ -353,9 +434,15 @@ def embedder(request, gpu_embedder, monkeypatch):
     return state
 
 
-def embed(name, tier = None, **fields):
+def embed(
+    name,
+    tier = None,
+    **fields,
+):
     body = {"input": name, "model": MODEL, **fields}
-    return inference.openai_embeddings(_Request(body if tier is None else {**body, "service_tier": tier}), "t")
+    return inference.openai_embeddings(
+        _Request(body if tier is None else {**body, "service_tier": tier}), "t"
+    )
 
 
 @pytest.mark.anyio
@@ -368,7 +455,9 @@ async def test_studio_embeddings_contend_in_tier_order(embedder):
             await until(lambda: len(embedder.waiting()) == count)
         rows = embedder.queue.schedule(None) + service_tier.schedule(None)
         assert {row["service_tier"]: row["state"] for row in rows if "service_tier" in row} == {
-            "default": "running", "flex": "waiting", "priority": "waiting",
+            "default": "running",
+            "flex": "waiting",
+            "priority": "waiting",
         }
         assert not service_tier.schedule("someone else")
         with pytest.raises(HTTPException) as error:
@@ -402,14 +491,26 @@ async def test_max_queue_does_not_stop_a_running_embedding(embedder):
 @pytest.fixture
 def resident(monkeypatch):
     """A one-slot embedding llama-server behind a mock transport."""
+
     async def no_switch(request, current_subject, **kwargs):
         return await request.json()
 
-    state = SimpleNamespace(sent = [], release = asyncio.Event(), backend = SimpleNamespace(
-        is_loaded = True, is_embedding_gguf = True, effective_parallel_slots = 1, context_length = 512,
-        base_url = "http://127.0.0.1:9", model_identifier = "org/M-GGUF", gguf_path = None, hf_repo = None,
-        _api_key = None, _auth_headers = {},
-    ))
+    state = SimpleNamespace(
+        sent = [],
+        release = asyncio.Event(),
+        backend = SimpleNamespace(
+            is_loaded = True,
+            is_embedding_gguf = True,
+            effective_parallel_slots = 1,
+            context_length = 512,
+            base_url = "http://127.0.0.1:9",
+            model_identifier = "org/M-GGUF",
+            gguf_path = None,
+            hf_repo = None,
+            _api_key = None,
+            _auth_headers = {},
+        ),
+    )
 
     async def upstream(request):
         state.sent.append(json.loads(request.content))
@@ -421,7 +522,8 @@ def resident(monkeypatch):
     monkeypatch.setattr(inference, "_should_validate_before_switch", lambda: False)
     monkeypatch.setattr(inference, "_names_studio_embedder", lambda name: None)
     monkeypatch.setattr(
-        inference, "_cancelable_nonstreaming_client",
+        inference,
+        "_cancelable_nonstreaming_client",
         lambda: httpx.AsyncClient(transport = httpx.MockTransport(upstream)),
     )
     state.gate = lambda: service_tier.gate(service_tier.RESIDENT, state.backend.base_url)
@@ -440,7 +542,10 @@ async def test_resident_embeddings_rank_and_never_forward_the_tier(inventory, re
         assert resident.names() == ["holder"]
         rows = schedule.snapshot(None, [])["jobs"]
         assert sorted((row["state"], row["service_tier"]) for row in rows) == [
-            ("running", "default"), ("waiting", "default"), ("waiting", "flex"), ("waiting", "priority"),
+            ("running", "default"),
+            ("waiting", "default"),
+            ("waiting", "flex"),
+            ("waiting", "priority"),
         ]
     finally:
         resident.release.set()
@@ -453,7 +558,9 @@ async def test_resident_embeddings_rank_and_never_forward_the_tier(inventory, re
 @pytest.mark.anyio
 async def test_untiered_resident_requests_are_not_gated(resident):
     """llama-server keeps its own queue. Only an older or higher tier may hold these back."""
-    tasks = [asyncio.create_task(embed(str(i), tier)) for i, tier in enumerate([None, None, "auto"])]
+    tasks = [
+        asyncio.create_task(embed(str(i), tier)) for i, tier in enumerate([None, None, "auto"])
+    ]
     try:
         await until(lambda: len(resident.sent) == 3)
         tasks.append(asyncio.create_task(embed("flex", "flex")))
@@ -520,7 +627,9 @@ def test_embedding_errors_and_headers_through_studio(owner_auth, studio_embedder
     import main
 
     studio_embedder.setattr(rag_embeddings, "uses_gpu_for_request", lambda name: False)
-    studio_embedder.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False))
+    studio_embedder.setattr(
+        inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
     key, _ = storage.create_api_key(username = "unsloth", name = "tier", access = "inference")
     http = TestClient(main.app)
     body = {"input": "x", "model": MODEL, "service_tier": "flex"}

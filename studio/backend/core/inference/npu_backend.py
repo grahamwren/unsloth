@@ -535,7 +535,9 @@ class LemonadeNpuBackend:
         try:
             with self._decision_lock:
                 if tag in self._decision_users:
-                    raise NpuBusy(f"{tag} is in use. Wait for the download or unload the decision model.")
+                    raise NpuBusy(
+                        f"{tag} is in use. Wait for the download or unload the decision model."
+                    )
                 if serving and (self.is_loaded or self._loading):
                     raise NpuBusy("Unload the NPU chat model before starting FastFlowLM decisions.")
                 self._decision_users[tag] = serving
@@ -557,7 +559,9 @@ class LemonadeNpuBackend:
         with self._decision_lock:
             for tag in self._decision_users:
                 if name in (tag, model_id(tag)):
-                    raise NpuBusy(f"{tag} is in use. Cancel its download or unload it before deleting.")
+                    raise NpuBusy(
+                        f"{tag} is in use. Cancel its download or unload it before deleting."
+                    )
 
     def decision_runtime(self) -> tuple[Optional[Path], Path, Optional[str]]:
         """Discover the same binary and store as chat, without starting or upgrading Lemonade."""
@@ -1472,7 +1476,9 @@ class LemonadeNpuBackend:
         # A failed pull keeps its files to resume, but lemond calls that model not downloaded.
         with self._decision_lock:
             if self._decision_users:
-                return 0, ["Cancel the FastFlowLM download or unload the decision model before clearing NPU storage."]
+                return 0, [
+                    "Cancel the FastFlowLM download or unload the decision model before clearing NPU storage."
+                ]
         on_disk = {checkpoint for _, checkpoint in self.model_folders() if checkpoint is not None}
         # Staged conversions in any catalog layout, including share/flm ones model_folders misses.
         on_disk |= {

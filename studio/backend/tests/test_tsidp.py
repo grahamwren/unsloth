@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import secrets
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -22,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from auth import policy, storage, tsidp_routes
+from auth import policy, storage, tsidp, tsidp_routes
 from unsloth_cli.commands import studio as cli
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason = "tsidp requires POSIX file permissions")
@@ -40,6 +41,24 @@ def routes(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.router
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def oidc_jwt():
+    # Local-password startup intentionally imports PyJWT without asymmetric
+    # algorithms. Mirror an IdP boot even if a local-auth test ran first.
+    if jwt.algorithms.has_crypto:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as patch:
+        for name in list(sys.modules):
+            if name == "jwt" or name.startswith("jwt."):
+                patch.delitem(sys.modules, name)
+        import jwt as oidc
+
+        patch.setattr(sys.modules[__name__], "jwt", oidc)
+        patch.setattr(tsidp, "jwt", oidc)
+        yield
 
 
 @pytest.fixture
@@ -78,7 +97,7 @@ def config(**changes):
         client_secret = "mock-client",
     )
     path = storage.DB_PATH.with_name("tsidp.json")
-    path.write_text(json.dumps(values | changes))
+    path.write_text(json.dumps(values | changes), encoding = "utf-8")
     path.chmod(0o600)
     return path
 
@@ -121,7 +140,9 @@ class Provider:
         if request.url.path == "/.well-known/jwks.json":
             return httpx.Response(200, json = {"keys": [self.jwk]})
         if request.url.path == "/userinfo":
-            self.requests.append((request.method, str(request.url), request.headers.get("authorization")))
+            self.requests.append(
+                (request.method, str(request.url), request.headers.get("authorization"))
+            )
             return self.userinfo
         assert request.url.path == "/token"
         self.exchanges += 1
@@ -201,7 +222,9 @@ def test_owner_must_prove_identity_and_confirm_before_cutover(studio, provider):
     preview = provider.login(studio).json()
     assert "Before switch" not in str(preview)
     with closing(storage.get_connection()) as conn:
-        assert not conn.execute("SELECT 1 FROM app_secrets WHERE key LIKE 'tsidp.profile.%'").fetchone()
+        assert not conn.execute(
+            "SELECT 1 FROM app_secrets WHERE key LIKE 'tsidp.profile.%'"
+        ).fetchone()
     assert preview["legacy_keys"] == [{"name": "before", "key_prefix": key["key_prefix"]}]
     assert storage.get_user_and_secret("unsloth") == old
     assert storage.validate_api_key(raw)
@@ -228,7 +251,11 @@ def account(studio, session):
     return studio.get(AUTH + "/account", headers = bearer(session["access_token"]))
 
 
-def mint(studio, session, access = "full"):
+def mint(
+    studio,
+    session,
+    access = "full",
+):
     response = studio.post(
         AUTH + "/api-keys",
         headers = bearer(session["access_token"]),
@@ -333,7 +360,7 @@ def test_cutover_revokes_local_authority_and_blocks_direct_mints(studio, provide
     rotated = refresh(studio, session).json()
     before = storage.get_or_create_credential_encryption_key()
     for filename in (".desktop_secret", ".colab_notebook_login"):
-        storage.DB_PATH.with_name(filename).write_text("fixture")
+        storage.DB_PATH.with_name(filename).write_text("fixture", encoding = "utf-8")
     path = config()
     preview = provider.login(studio).json()
     token = post(studio, "/cutover", confirm = True, preview_id = preview["preview_id"]).json()
@@ -540,10 +567,10 @@ def test_non_private_oversize_duplicate_and_linked_configs_rejected(studio):
     path.chmod(0o644)
     assert mode(studio) == "unavailable"
     path.chmod(0o600)
-    original = path.read_text()
-    path.write_text(original[:-1] + ', "version": 1}')
+    original = path.read_text(encoding = "utf-8")
+    path.write_text(original[:-1] + ', "version": 1}', encoding = "utf-8")
     assert mode(studio) == "unavailable"
-    path.write_text(original + " " * 65536)
+    path.write_text(original + " " * 65536, encoding = "utf-8")
     assert mode(studio) == "unavailable"
     config()
     target = path.rename(path.with_suffix(".other"))
@@ -641,7 +668,7 @@ def test_verification_fences_writes_and_restart_preserves_lockout(studio, provid
     path.unlink()
     storage.close_auth_readers()
     monkeypatch.setattr(storage, "_auth_schema_ready", set())
-    storage.DB_PATH.with_name(".desktop_secret").write_text("stale")
+    storage.DB_PATH.with_name(".desktop_secret").write_text("stale", encoding = "utf-8")
     storage.ensure_default_admin()
     assert not storage.DB_PATH.with_name(".desktop_secret").exists()
     assert mode(studio) == "unavailable"
@@ -751,7 +778,9 @@ def test_short_clock_skew_does_not_lock_out_the_owner(studio, provider):
     assert callback(studio, provider.start(studio)) == "/login?oidc=error"
 
 
-def test_restart_replaces_the_old_challenge_and_throttles_before_discovery(studio, provider, monkeypatch):
+def test_restart_replaces_the_old_challenge_and_throttles_before_discovery(
+    studio, provider, monkeypatch
+):
     config()
     monkeypatch.setattr(tsidp_routes, "_STARTS_PER_MINUTE", 2)
     old = provider.start(studio)
@@ -763,7 +792,9 @@ def test_restart_replaces_the_old_challenge_and_throttles_before_discovery(studi
     assert post(studio, "/complete").is_success
 
 
-def test_another_clients_full_start_queue_does_not_block_verified_completion(studio, provider, monkeypatch):
+def test_another_clients_full_start_queue_does_not_block_verified_completion(
+    studio, provider, monkeypatch
+):
     config()
     monkeypatch.setattr(tsidp_routes, "_MAX_TICKETS", 1)
     assert callback(studio, provider.start(studio)) == "/login?oidc=complete"
@@ -773,7 +804,9 @@ def test_another_clients_full_start_queue_does_not_block_verified_completion(stu
 
 
 @pytest.mark.parametrize("fault", ["timeout", "redirect", "oversized"])
-def test_provider_failure_stops_login_without_leaking_response_data(studio, provider, monkeypatch, fault):
+def test_provider_failure_stops_login_without_leaking_response_data(
+    studio, provider, monkeypatch, fault
+):
     config()
     params = provider.start(studio)
     calls = []
@@ -802,7 +835,9 @@ def test_cutover_preview_covers_managed_keys_and_detects_changes(studio, provide
     assert preview["managed_accounts"][0]["mapped"] is True
     assert preview["managed_accounts"][0]["keys"][0]["name"] == "automation"
     storage.create_api_key("alice", "late")
-    assert post(studio, "/cutover", confirm = True, preview_id = preview["preview_id"]).status_code == 400
+    assert (
+        post(studio, "/cutover", confirm = True, preview_id = preview["preview_id"]).status_code == 400
+    )
     assert mode(studio) == "pending"
 
 
@@ -824,12 +859,18 @@ def test_parallel_cutover_confirmations_issue_one_owner_session(studio, provider
     with closing(storage.get_connection()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0] == 1
 
+
 def test_tailscale_profile_is_separate_from_studio_login(studio, provider):
     config()
     provider.claims.update(node = "mac", tailnet = "example.ts.net")
     provider.metadata["userinfo_endpoint"] = "https://other.example/userinfo"
-    profile = dict(sub = OWNER, name = "Fran", username = "fran", email = "f@example.org",
-                   picture = "https://avatars.githubusercontent.com/u/42")
+    profile = dict(
+        sub = OWNER,
+        name = "Fran",
+        username = "fran",
+        email = "f@example.org",
+        picture = "https://avatars.githubusercontent.com/u/42",
+    )
     provider.userinfo = httpx.Response(200, json = dict(profile, role = "user", node = "fake"))
     session = provider.login(studio).json()
     response = account(studio, session)
@@ -840,13 +881,18 @@ def test_tailscale_profile_is_separate_from_studio_login(studio, provider):
     assert provider.requests == [("GET", ISSUER + "/userinfo", "Bearer ignored")]
 
 
-@pytest.mark.parametrize("bad", [
-    httpx.Response(200, json = {"sub": "userid:456", "name": "Someone else"}),
-    httpx.Response(200, content = b" " * 131072 + json.dumps({"sub": OWNER, "name": "Large"}).encode()),
-    httpx.Response(302, headers = {"Location": ISSUER + "/userinfo"}),
-    httpx.Response(200, json = {"sub": OWNER, "name": ["bad"], "picture": "https://a:b@host/p"}),
-    httpx.Response(503),
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        httpx.Response(200, json = {"sub": "userid:456", "name": "Someone else"}),
+        httpx.Response(
+            200, content = b" " * 131072 + json.dumps({"sub": OWNER, "name": "Large"}).encode()
+        ),
+        httpx.Response(302, headers = {"Location": ISSUER + "/userinfo"}),
+        httpx.Response(200, json = {"sub": OWNER, "name": ["bad"], "picture": "https://a:b@host/p"}),
+        httpx.Response(503),
+    ],
+)
 def test_profile_retries_missing_fields_without_overwriting(studio, provider, bad):
     config()
     provider.claims.update(node = "original")
@@ -860,7 +906,11 @@ def test_profile_retries_missing_fields_without_overwriting(studio, provider, ba
     provider.userinfo = httpx.Response(200, json = dict(sub = OWNER, name = "Last", username = "two"))
     final = provider.login(studio).json()
     assert account(studio, final).json()["tailscale"] == dict(
-        sub = OWNER, name = "First", username = "two", node = "original", tailnet = "example.ts.net",
+        sub = OWNER,
+        name = "First",
+        username = "two",
+        node = "original",
+        tailnet = "example.ts.net",
     )
 
 
@@ -891,10 +941,16 @@ def test_existing_owner_backfills_once_and_reassignment_discards_profile(studio,
         # Existing installation from before profile import, with a verified binding.
         conn.execute("DELETE FROM app_secrets WHERE key = 'tsidp.profile.owner'")
     provider.requests.clear()
-    provider.userinfo = httpx.Response(200, json = dict(
-        sub = OWNER, name = "Original", username = "original", email = "original@example.org",
-        picture = "https://lh3.googleusercontent.com/a/photo",
-    ))
+    provider.userinfo = httpx.Response(
+        200,
+        json = dict(
+            sub = OWNER,
+            name = "Original",
+            username = "original",
+            email = "original@example.org",
+            picture = "https://lh3.googleusercontent.com/a/photo",
+        ),
+    )
     assert provider.login(studio).is_success
     assert provider.login(studio).is_success
     assert len(provider.requests) == 1

@@ -57,7 +57,16 @@ def _admit_start(peer):
         return True
 
 
-def _issue(response, cookie, cfg, mode, seconds, *, replace = None, **kwargs):
+def _issue(
+    response,
+    cookie,
+    cfg,
+    mode,
+    seconds,
+    *,
+    replace = None,
+    **kwargs,
+):
     key = secrets.token_urlsafe(32)
     now = time.monotonic()
     with _lock:
@@ -76,7 +85,12 @@ def _issue(response, cookie, cfg, mode, seconds, *, replace = None, **kwargs):
     return response
 
 
-def _take(request, cookie, state, preview_id = None):
+def _take(
+    request,
+    cookie,
+    state,
+    preview_id = None,
+):
     key = request.cookies.get(cookie)
     with _lock:
         ticket = _tickets.get(key)
@@ -134,15 +148,21 @@ async def start(request: Request):
         state = await run_in_threadpool(_state, request)
         if not _admit_start(client_ip(request)):
             return JSONResponse(
-                {"detail": "Too many sign-in attempts."}, status_code = 429,
+                {"detail": "Too many sign-in attempts."},
+                status_code = 429,
                 headers = {**_HEADERS, "Retry-After": "60"},
             )
         challenge = tsidp.Challenge()
         url = await tsidp.authorization_url(state.config, challenge)
         response = JSONResponse({"authorization_url": url}, headers = _HEADERS)
         return _issue(
-            response, _CALLBACK, state.config, state.mode, 300,
-            replace = request.cookies.get(_CALLBACK), challenge = challenge,
+            response,
+            _CALLBACK,
+            state.config,
+            state.mode,
+            300,
+            replace = request.cookies.get(_CALLBACK),
+            challenge = challenge,
         )
     except Exception:
         # Provider exceptions may contain credentials or authorization responses.
@@ -180,7 +200,10 @@ def _finish(request, preview_id = None):
     state = _state(request)
     ticket = _take(request, _COMPLETE, state, preview_id)
     result = tsidp_sessions.redeem(
-        ticket.mode, ticket.digest, ticket.profile, ticket.preview,
+        ticket.mode,
+        ticket.digest,
+        ticket.profile,
+        ticket.preview,
         user_agent = request.headers.get("user-agent"),
     )
     if isinstance(result, tuple):

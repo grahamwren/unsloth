@@ -49,7 +49,11 @@ SEGMENTS = "/v1/images/segments"
 SIZE = (40, 20)
 
 
-def _png(columns = 10, size = SIZE, mode = "1"):
+def _png(
+    columns = 10,
+    size = SIZE,
+    mode = "1",
+):
     """A mask whose left ``columns`` are white."""
     image = Image.new(mode, size, 0)
     image.paste(255 if mode == "L" else 1, (0, 0, columns, size[1]))
@@ -58,7 +62,11 @@ def _png(columns = 10, size = SIZE, mode = "1"):
     return buffer.getvalue()
 
 
-def _tag(label, score, category = "general"):
+def _tag(
+    label,
+    score,
+    category = "general",
+):
     return {"label": label, "score": score, "category": category}
 
 
@@ -73,7 +81,11 @@ def _tagged(*tags, **fields):
     }
 
 
-def _segment(label = "cat", mask = None, **fields):
+def _segment(
+    label = "cat",
+    mask = None,
+    **fields,
+):
     return {
         "label": label,
         "score": 0.91234567,
@@ -95,12 +107,22 @@ def _segmented(*segments, **fields):
     }
 
 
-def _tag_call(monkeypatch, answer, args = None, **client):
+def _tag_call(
+    monkeypatch,
+    answer,
+    args = None,
+    **client,
+):
     args = {"image": PNG_URL, **(args or {})}
     return run_tool(monkeypatch, {("POST", TAGS): answer}, "tag_image", args, **client)
 
 
-def _segment_call(monkeypatch, answer, args = None, **client):
+def _segment_call(
+    monkeypatch,
+    answer,
+    args = None,
+    **client,
+):
     args = {"image": PNG_URL, "labels": ["cat"], **(args or {})}
     return run_tool(monkeypatch, {("POST", SEGMENTS): answer}, "segment_image", args, **client)
 
@@ -153,7 +175,10 @@ def test_wd_options_tier_device_and_fallback(monkeypatch):
     result, studio = _tag_call(monkeypatch, answer, {**asked, "model": "wd", "top_k": 2})
     [body] = bodies(studio, TAGS)
     assert body == {
-        **asked, "model": image_tagging.WD_V3, "top_k": 3, "image": PNG_URL["data_url"],
+        **asked,
+        "model": image_tagging.WD_V3,
+        "top_k": 3,
+        "image": PNG_URL["data_url"],
     }
     found = result["structuredContent"]
     assert [tag["label"] for tag in found["tags"]] == ["1girl", "fate/stay_night"]
@@ -172,7 +197,7 @@ def test_segment_image_forwards_discovered_gpu_model(monkeypatch):
         _segmented(row, model = model, device = "gpu"),
         {"model": model, "service_tier": "flex"},
     )
-    body, = bodies(studio, SEGMENTS)
+    (body,) = bodies(studio, SEGMENTS)
     assert body["model"] == model and body["service_tier"] == "flex"
     segment = result["structuredContent"]
     assert segment["device"] == "gpu" and segment["model"] == model
@@ -197,7 +222,14 @@ def test_segments_return_geometry_in_json_and_masks_as_images(monkeypatch):
         headers = {HEADER: "flex"},
     )
     result, studio = _segment_call(
-        monkeypatch, answer, {"model": grounded_sam.MODEL, "labels": ["cat", "dog"], "service_tier": "flex", "max_queue_ms": 900}
+        monkeypatch,
+        answer,
+        {
+            "model": grounded_sam.MODEL,
+            "labels": ["cat", "dog"],
+            "service_tier": "flex",
+            "max_queue_ms": 900,
+        },
     )
     assert bodies(studio, SEGMENTS) == [
         {
@@ -353,9 +385,7 @@ def test_paths_are_for_local_agents_only(monkeypatch, tmp_path, file_spy, tool, 
         ({"video_id": "vid-1", "frame": 2}, "/api/inference/video/gallery/vid-1/frame"),
     ],
 )
-def test_studio_media_is_read_as_the_caller(
-    monkeypatch, tool, args, path, answer, source, route
-):
+def test_studio_media_is_read_as_the_caller(monkeypatch, tool, args, path, answer, source, route):
     routes = {("GET", route): Response(PNG, media_type = "image/png"), ("POST", path): answer}
     result, studio = run_tool(monkeypatch, routes, tool, {**args, "image": source}, **REMOTE)
     assert result["isError"] is False, result
@@ -431,7 +461,11 @@ def real_studio(owner_auth, monkeypatch):
     app.include_router(segments_router, prefix = "/v1")
     app.state.seen = []
 
-    def tag(request, cancellation, target = None):
+    def tag(
+        request,
+        cancellation,
+        target = None,
+    ):
         app.state.seen.append(request)
         tags = [_tag(f"t{i}", 0.9) for i in range(5)][: request.top_k]
         return _tagged(*tags, device = "cpu" if target is None else "gpu")
@@ -453,8 +487,11 @@ def real_studio(owner_auth, monkeypatch):
         validate = lambda token: (account, ""),
     )
     with TestClient(server) as http:
-        yield app, lambda name, token = key, **args: call_tool(
-            http, name, {"image": PNG_URL, **args}, token = token
+        yield (
+            app,
+            lambda name, token = key, **args: call_tool(
+                http, name, {"image": PNG_URL, **args}, token = token
+            ),
         )
 
 
@@ -494,7 +531,11 @@ def test_the_real_routes_accept_every_field_and_report_the_applied_tier(real_stu
     assert (found["service_tier"], found["device"]) == ("default", "cpu")
 
     segmented = call(
-        "segment_image", model = grounded_sam.MODEL, labels = ["Red  Fox", "dog"], box_threshold = 1, **tier
+        "segment_image",
+        model = grounded_sam.MODEL,
+        labels = ["Red  Fox", "dog"],
+        box_threshold = 1,
+        **tier,
     )
     found = segmented["structuredContent"]
     assert [row["label"] for row in found["segments"]] == ["red fox", "dog"]
@@ -544,7 +585,9 @@ def test_cancelling_the_call_cancels_the_inference(real_studio, monkeypatch):
 
     async def scenario():
         call = asyncio.create_task(
-            vision.segment_image(image = ImageInput(**PNG_URL), labels = ["cat"], model = grounded_sam.MODEL)
+            vision.segment_image(
+                image = ImageInput(**PNG_URL), labels = ["cat"], model = grounded_sam.MODEL
+            )
         )
         for _ in range(500):
             if state.get("started") or call.done():

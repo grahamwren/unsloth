@@ -546,6 +546,11 @@ def test_load_progress_is_unchanged_without_a_save(client, env, monkeypatch, cas
     assert env.saves == [] and kw._kv_resume is None
     assert client.get(f"{base}/load-progress").json() == {
         "phase": "ready",
+        "stage_elapsed_s": None,
+        "stage_timings_s": {},
+        "load_stage": None,
+        "cancel_elapsed_s": None,
+        "cancel_stuck": False,
         "bytes_downloaded": 0,
         "bytes_total": 0,
         "fraction": 1.0,

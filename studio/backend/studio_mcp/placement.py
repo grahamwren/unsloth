@@ -420,7 +420,11 @@ def predict(
     return upper + [s for s in off_set if s not in upper], False, False
 
 
-async def _bounded(caller: Caller, path: str, seconds: Optional[float] = None) -> Any:
+async def _bounded(
+    caller: Caller,
+    path: str,
+    seconds: Optional[float] = None,
+) -> Any:
     try:
         return await asyncio.wait_for(
             try_json(caller, path), READ_S if seconds is None else seconds

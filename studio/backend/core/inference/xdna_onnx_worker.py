@@ -247,7 +247,7 @@ def digest(path):
 
 def read_text(path):
     try:
-        return path.read_text().strip()
+        return path.read_text(encoding = "utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -272,7 +272,7 @@ def xrt_identity():
 
     try:
         ctypes.CDLL("libxrt_coreutil.so.2")
-        maps = Path("/proc/self/maps").read_text()
+        maps = Path("/proc/self/maps").read_text(encoding = "utf-8")
     except OSError:
         raise WorkerError("xrt") from None
     found = re.search(r"(/.*)/libxrt_coreutil\.so[^/\n]*$", maps, re.MULTILINE)
@@ -329,7 +329,7 @@ def check_root(root):
 def locked(root, key, exclusive):
     """Hold the artifact for this process's lifetime, so nothing rebuilds it underneath a reader."""
     import fcntl
-    with open(root / f"{key}.lock", "w") as handle:
+    with open(root / f"{key}.lock", "w", encoding = "utf-8") as handle:
         try:
             fcntl.flock(handle, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -344,7 +344,7 @@ def artifact_files(directory):
 
 def write_record(directory, name, record):
     temporary = directory / (name + ".tmp")
-    with open(temporary, "w") as handle:
+    with open(temporary, "w", encoding = "utf-8") as handle:
         json.dump(record, handle)
         handle.flush()
         os.fsync(handle.fileno())
@@ -353,7 +353,7 @@ def write_record(directory, name, record):
 
 def verify_record(directory, name, key):
     try:
-        record = json.loads((directory / name).read_text())
+        record = json.loads((directory / name).read_text(encoding = "utf-8"))
         files = record["files"]
         intact = (
             record["key"] == key

@@ -1101,7 +1101,6 @@ def _get_or_create_api_key_pbkdf2_salt(conn: sqlite3.Connection) -> bytes:
 
 def _cli_local_login(conn):
     from studio.backend.tsidp_config import state
-
     return state(conn, STUDIO_HOME / "auth").local
 
 
@@ -1384,7 +1383,9 @@ def _apply_supplied_password_before_launch(password_value: "str | None") -> None
         if not _cli_local_login(conn):
             os.environ.pop(_password_prompt.SUPPLIED_PASSWORD_ENV, None)
             if not password_value:
-                typer.echo("Ignoring the Studio password environment variable in Tailscale mode.", err = True)
+                typer.echo(
+                    "Ignoring the Studio password environment variable in Tailscale mode.", err = True
+                )
                 return
             typer.echo("Tailscale sign-in disables --password.", err = True)
             raise typer.Exit(1)

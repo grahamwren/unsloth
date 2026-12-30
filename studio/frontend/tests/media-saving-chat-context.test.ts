@@ -63,14 +63,20 @@ for (const [path, read] of [
 ] as const) {
   test(`${path} shows the save on its own load toast, only while the POST is pending`, () => {
     const source = readSrc(path);
-    for (const pin of [
-      'if (p.phase === "saving_chat_context") {',
-      'title: "Saving chat context…",',
-      `message: "Saving the chat model's context so it can resume after this load.",`,
-      "if (startSeq === cancelSeq.current && startLoad === loadSeq.current) {\n          loadToast.update(SAVING_PROGRESS);",
-    ]) {
-      assert.ok(source.includes(pin), `missing: ${pin}`);
+    if (path.includes("/images/")) {
+      const stages = readSrc("features/images/lib/load-stage.ts");
+      assert.match(stages, /p.phase === "saving_chat_context"\s*\? "Saving chat context"/);
+      assert.ok(stages.includes("Saving the chat model’s context so it can resume"));
+    } else {
+      for (const pin of [
+        'if (p.phase === "saving_chat_context") {',
+        'title: "Saving chat context…",',
+        `message: "Saving the chat model's context so it can resume after this load.",`,
+      ]) {
+        assert.ok(source.includes(pin), `missing: ${pin}`);
+      }
     }
+    assert.match(source, /if \(startSeq === cancelSeq.current && startLoad === loadSeq.current\) \{\s*loadToast.update\(SAVING_PROGRESS\);/);
     const load = source.slice(
       source.indexOf("const handleLoad = useCallback("),
     );

@@ -293,10 +293,10 @@ def test_image_tool_schedule_is_scoped_to_calling_account(
     generate = engine.generate
 
     def render(**kwargs):
-        waiting, = schedule._direct_jobs(ALICE.account_id)
+        (waiting,) = schedule._direct_jobs(ALICE.account_id)
         assert waiting["state"] == "waiting"
         with access.media_generation_slot("diffusion"):
-            active, = schedule._direct_jobs(ALICE.account_id)
+            (active,) = schedule._direct_jobs(ALICE.account_id)
             assert active["id"] == waiting["id"] and active["state"] == "running"
             assert not schedule._direct_jobs(OWNER.account_id)
             return generate(**kwargs)
@@ -553,6 +553,8 @@ def test_stop_and_timeout_stop_the_engine_too(
 ):
     _alice_loaded(monkeypatch)
     engine.block = True
+    work = tmp_path / "work"
+    work.mkdir()
     cancel = threading.Event()
     if how == "cancel":
         threading.Thread(target = lambda: engine.started.wait(20) and cancel.set()).start()
@@ -560,14 +562,14 @@ def test_stop_and_timeout_stop_the_engine_too(
         ALICE,
         tool.run_generate_image,
         {"prompt": "x"},
-        workdir = str(tmp_path),
+        workdir = str(work),
         cancel_event = cancel,
         timeout = 2 if how == "timeout" else 60,
     )
     assert result == (tool.ERR_STOPPED if how == "cancel" else tool.ERR_TIMEOUT)
     # The run unwound before the tool returned: the keep-warm count is already closed.
     assert keepwarm == {"begin": 1, "end": 1}
-    assert not os.listdir(tmp_path)
+    assert not os.listdir(work)
 
 
 def test_a_render_that_finishes_inside_the_stop_window_is_still_returned(

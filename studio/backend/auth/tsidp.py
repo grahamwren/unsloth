@@ -26,7 +26,13 @@ class Challenge:
     verifier: str = field(default_factory = lambda: secrets.token_urlsafe(48))
 
 
-async def _json(client, url, *, method = "GET", **kwargs):
+async def _json(
+    client,
+    url,
+    *,
+    method = "GET",
+    **kwargs,
+):
     # Do not follow a redirect with a client secret, accept cookies from discovery,
     # decompress unbounded responses, or take endpoint addresses from a token.
     client.cookies.clear()
@@ -154,12 +160,15 @@ async def exchange(cfg: Config, challenge: Challenge, code: str, has_userinfo) -
     access = reply.get("access_token")
     if isinstance(access, str) and re.fullmatch(r"[A-Za-z0-9._~+/-]{1,8192}={0,2}", access):
         try:
-            if await anyio.to_thread.run_sync(has_userinfo, uid, cfg.binding(uid), _USERINFO_FIELDS):
+            if await anyio.to_thread.run_sync(
+                has_userinfo, uid, cfg.binding(uid), _USERINFO_FIELDS
+            ):
                 return profile
             with anyio.fail_after(5):
                 async with _client() as client:
                     info = await _json(
-                        client, cfg.issuer + "/userinfo",
+                        client,
+                        cfg.issuer + "/userinfo",
                         headers = {"Authorization": "Bearer " + access},
                     )
             if info.get("sub") == subject:
@@ -179,9 +188,7 @@ def _fields(source, keys):
         value = value.strip()
         if not value or len(value) > (2048 if key == "picture" else 320):
             continue
-        if key == "picture" and not re.fullmatch(
-            r"https://[a-zA-Z0-9.-]+/[^\\\s#]*", value
-        ):
+        if key == "picture" and not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[^\\\s#]*", value):
             continue
         result[key] = value
     return result

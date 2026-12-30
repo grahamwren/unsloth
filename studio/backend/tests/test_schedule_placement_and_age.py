@@ -19,12 +19,14 @@ def test_training_tracks_resolved_physical_ids_through_retry(monkeypatch):
     alice = AccountContext("alice", "Alice")
     config = {"gpu_ids": [0], "resolved_gpu_ids": [7, 3]}
     run_as(alice, account_jobs.note_training_worker, service, "training", proc, config = config)
-    before, = account_jobs.training_schedule("alice")
+    (before,) = account_jobs.training_schedule("alice")
     assert before["resource_ids"] == ["gpu:7", "gpu:3"]
     config["resolved_gpu_ids"] = [3]
     service._proc = SimpleNamespace(is_alive = lambda: True)
-    account_jobs.note_training_worker(service, "training", service._proc, replacing = proc, config = config)
-    after, = account_jobs.training_schedule("alice")
+    account_jobs.note_training_worker(
+        service, "training", service._proc, replacing = proc, config = config
+    )
+    (after,) = account_jobs.training_schedule("alice")
     assert after["id"] == before["id"] and after["resource_ids"] == ["gpu:3"]
     assert not account_jobs.training_schedule(OWNER.account_id)
     # A visible ordinal with the same number cannot confirm physical placement.
@@ -45,8 +47,13 @@ def test_only_verified_training_devices_are_reported(monkeypatch, ids, expected)
 def test_clip_age_includes_its_own_queue_wait(monkeypatch, batch):
     backend = video.VideoBackend()
     backend._state = video._VideoLoadState(
-        pipe = object(), family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
-        repo_id = "test", base_repo = "test", device = "cpu", dtype = "float32", kind = "pipeline",
+        pipe = object(),
+        family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+        repo_id = "test",
+        base_repo = "test",
+        device = "cpu",
+        dtype = "float32",
+        kind = "pipeline",
     )
     monkeypatch.setattr(video, "_backend", backend)
     monkeypatch.setattr(video, "account_thread", lambda **kw: SimpleNamespace(start = lambda: None))
@@ -61,9 +68,11 @@ def test_clip_age_includes_its_own_queue_wait(monkeypatch, batch):
     monkeypatch.setattr(routes, "_time", video.time)
     entry = SimpleNamespace(account = OWNER, id = "leader", created_at = 60)
     monkeypatch.setattr(routes, "_VIDEO_QUEUE", [entry])
-    waiting, = routes.video_schedule(None)
+    (waiting,) = routes.video_schedule(None)
     shape = dict(prompt = "a cat", width = 1280, height = 704, num_frames = 81, steps = 20)
-    backend.begin_generate(video_id = entry.id, created_at = entry.created_at, batch_open = batch, **shape)
+    backend.begin_generate(
+        video_id = entry.id, created_at = entry.created_at, batch_open = batch, **shape
+    )
     routes._VIDEO_QUEUE.clear()
     now = 110
     if batch:
@@ -73,11 +82,13 @@ def test_clip_age_includes_its_own_queue_wait(monkeypatch, batch):
     assert leader["id"] == waiting["id"]
     assert (leader["age_s"], leader["running_s"]) == (60, 20)
     if batch:
-        rider, = others
+        (rider,) = others
         assert (rider["age_s"], rider["running_s"]) == (40, 10)
     else:
-        assert backend._hand_off_encode(backend._generate_job_token, backend._active_generate_cancel, 20)
+        assert backend._hand_off_encode(
+            backend._generate_job_token, backend._active_generate_cancel, 20
+        )
         now = 130
-        tail, = routes.video_schedule(None)
+        (tail,) = routes.video_schedule(None)
         assert tail["id"] == leader["id"] and tail["resource_ids"] == ["cpu"]
         assert (tail["age_s"], tail["running_s"]) == (70, 30)

@@ -359,7 +359,9 @@ def _measure_unsloth_compiled(occupancy: Optional["_OccupancyLedger"] = None) ->
     entries = 0
     for directory, dedicated in _cleanable_cache_dirs():
         size, count = _measure_root(
-            directory, patterns = None if dedicated else _GENERATED_MODULE_PATTERNS, occupancy = occupancy
+            directory,
+            patterns = None if dedicated else _GENERATED_MODULE_PATTERNS,
+            occupancy = occupancy,
         )
         total += size
         entries += count
@@ -1042,7 +1044,6 @@ def _nested_active_roots(definition: CacheDefinition, measured: list[Path]) -> l
 
 def _system_disk_device():
     from utils.system_disk import _device, system_disk_path
-
     try:
         return _device(Path(system_disk_path()))
     except OSError:
@@ -1235,7 +1236,9 @@ def describe_cache(definition: CacheDefinition) -> dict:
         clear_size = clear_ledger.freeable_bytes()
     else:
         if definition.custom_measure is not None:
-            total, entries = (0, 0) if blocked_reason is not None else definition.custom_measure(occupancy)
+            total, entries = (
+                (0, 0) if blocked_reason is not None else definition.custom_measure(occupancy)
+            )
         else:
             total = entries = 0
             for root in measurable:
@@ -1466,16 +1469,23 @@ def _storage_volumes(entries: list[dict]) -> list[dict]:
             usage = shutil.disk_usage(probe) if found == device else None
         except (OSError, ValueError):
             usage = None
-        row = next((
-            row for reading, row in pools
-            if usage and reading and same_storage_pool(usage, reading)
-        ), None)
+        row = next(
+            (
+                row
+                for reading, row in pools
+                if usage and reading and same_storage_pool(usage, reading)
+            ),
+            None,
+        )
         if row is None:
             row = {
-                "system": False, "downloads": False, "transfers": False,
+                "system": False,
+                "downloads": False,
+                "transfers": False,
                 "total_bytes": usage.total if usage else None,
                 "free_bytes": usage.free if usage else None,
-                "model_bytes": 0, "cache_bytes": 0,
+                "model_bytes": 0,
+                "cache_bytes": 0,
             }
             pools.append((usage, row))
         row["system"] |= device == system

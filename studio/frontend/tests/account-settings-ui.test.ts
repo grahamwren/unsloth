@@ -845,6 +845,7 @@ test("only local sessions offer a password change from Profile", () => {
         "react/jsx-runtime": stubJsxRuntime(),
         "@/features/auth": { useTsidpSession: () => tsidp },
         "@/features/profile": {},
+        "@/features/token-limit/token-limit-card": { TokenLimitCard: "TokenLimitCard" },
         "@/i18n": { useT: () => translate },
         "../components/settings-row": { SettingsRow: "SettingsRow" },
         "../components/change-password-dialog": { AccountPasswordDialog: "AccountPasswordDialog" },

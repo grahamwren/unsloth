@@ -29,7 +29,7 @@ def _has_tracker_enter_call(node: ast.AST) -> bool:
         fn = sub.func
         if (
             isinstance(fn, ast.Attribute)
-            and fn.attr == "__enter__"
+            and fn.attr in ("__enter__", "admit")
             and isinstance(fn.value, ast.Name)
             and fn.value.id.startswith("_tracker")
         ):
@@ -101,13 +101,13 @@ def test_tracker_enter_exists_in_sync_body_of_chat_completions():
         fn = sub.func
         if (
             isinstance(fn, ast.Attribute)
-            and fn.attr == "__enter__"
+            and fn.attr in ("__enter__", "admit")
             and isinstance(fn.value, ast.Name)
             and fn.value.id.startswith("_tracker")
         ):
             count += 1
     assert count >= 3, (
-        f"expected >=3 _tracker.__enter__() calls in produce_openai_chat_completions "
+        f"expected >=3 tracker admission calls in produce_openai_chat_completions "
         f"(one per streaming path), got {count}"
     )
 
@@ -309,7 +309,12 @@ def _registry_source():
 
 
 def _load_registry_module():
-    mod = {"active_generations": _load_active_generations()}
+    from types import SimpleNamespace
+
+    mod = {
+        "active_generations": _load_active_generations(),
+        "chat_job_history": SimpleNamespace(registered = lambda event: None),
+    }
     exec(
         'import contextvars\nrouted_slot = contextvars.ContextVar("routed_slot", default = None)\n'
         "import collections, threading, time\n_account_cancel_key = lambda key: key\n"

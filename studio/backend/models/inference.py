@@ -1638,7 +1638,8 @@ class EstimateMemoryResponse(BaseModel):
         "no readable tensor table, or a pattern Python cannot read. The GPU figure may be off.",
     )
     lookup_table_upper_bound: bool = Field(
-        False, description = "An uncached Engram file bounds the table size. No lazy discount applied."
+        False,
+        description = "An uncached Engram file bounds the table size. No lazy discount applied.",
     )
     lookup_table_bytes: int = Field(
         0,
@@ -2673,7 +2674,8 @@ class LoadProgressResponse(BaseModel):
         description = "Estimated bytes to load, excluding confirmed lazy tables, or bytes to download.",
     )
     disk_table_bytes: int = Field(
-        0, description = "Lookup table bytes read on demand outside the weight transfer.",
+        0,
+        description = "Lookup table bytes read on demand outside the weight transfer.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
     file: Optional[str] = Field(
@@ -6982,9 +6984,13 @@ class DiffusionLoadProgressResponse(BaseModel):
     ] = Field(None, description = "Load phase; null when idle")
     bytes_downloaded: int = Field(0, description = "Bytes present in the HF cache so far")
     bytes_total: int = Field(0, description = "Estimated total bytes to download (0 = unknown)")
-    fraction: float = Field(0.0, description = "Cached byte fraction only. Only phase ready signals readiness.")
+    fraction: float = Field(
+        0.0, description = "Cached byte fraction only. Only phase ready signals readiness."
+    )
     load_stage: Optional[str] = Field(None, description = "Current observed loader operation")
-    stage_elapsed_s: Optional[float] = Field(None, ge = 0, description = "Seconds in the current operation")
+    stage_elapsed_s: Optional[float] = Field(
+        None, ge = 0, description = "Seconds in the current operation"
+    )
     stage_timings_s: dict[str, float] = Field(
         default_factory = dict,
         max_length = len(IMAGE_LOAD_STAGES),

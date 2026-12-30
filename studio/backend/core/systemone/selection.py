@@ -14,8 +14,10 @@ ENABLED_MODELS_KEY = "systemone_enabled_models"
 
 
 def locked() -> bool:
-    return settings.enabled_locked() or settings.model_locked() or (
-        settings.device_locked() and settings.get_device() != "npu"
+    return (
+        settings.enabled_locked()
+        or settings.model_locked()
+        or (settings.device_locked() and settings.get_device() != "npu")
     )
 
 
@@ -47,10 +49,9 @@ def selectable(name: str) -> bool:
     if not _supported(name) or locked():
         return False
     checkpoint = catalog.CHECKPOINTS[name]
-    return (
-        laya_runtime.effective_backend(checkpoint)[0] == checkpoint.backend
-        and laya_runtime.is_cached(checkpoint)
-    )
+    return laya_runtime.effective_backend(checkpoint)[
+        0
+    ] == checkpoint.backend and laya_runtime.is_cached(checkpoint)
 
 
 def selectable_models() -> list[str]:

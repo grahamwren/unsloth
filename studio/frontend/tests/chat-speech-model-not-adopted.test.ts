@@ -143,9 +143,10 @@ test("the Hub does not pin a speech model as the chat checkpoint", () => {
     hub.indexOf("registerRefresh(", hub.indexOf("adoptResidentModelStatus(")),
   );
   assert.match(
-    adopt,
-    /checkpointId: isSpeechOnlyStatus\(status\)\s*\n?\s*\? null\s*\n?\s*: resolveInferenceCheckpointId\(status\),/,
+    hub,
+    /const checkpointId = isSpeechOnlyStatus\(status\)\s*\n?\s*\? null\s*\n?\s*: resolveInferenceCheckpointId\(status\);/,
   );
+  assert.match(adopt, /\bcheckpointId,/);
   // null, not an early return: the empty-slot branch must still clear the evicted pick.
   assert.doesNotMatch(adopt, /if \(isSpeechOnlyStatus\(status\)\) return/);
   assert.match(adopt, /speechOnly: isSpeechOnlyStatus\(status\),/);

@@ -86,8 +86,10 @@ class ActiveGeneration:
                         entry["kind"] = self.kind
                     # Supervisor refreshes carry no placement or admission information.
                     if (
-                        self.resource_ids or self.llama is not None
-                        or self.standard_load is not None or self.reservation is not None
+                        self.resource_ids
+                        or self.llama is not None
+                        or self.standard_load is not None
+                        or self.reservation is not None
                     ):
                         entry["resource_ids"] = self.resource_ids
                         entry["reservation"] = self.reservation
@@ -198,7 +200,11 @@ def end_messages(key):
         _MESSAGES.pop(key, None)
 
 
-def schedule(account_id, residents = None, standard = None):
+def schedule(
+    account_id,
+    residents = None,
+    standard = None,
+):
     from core.inference.schedule import job, llama_resources
 
     with _LOCK:
@@ -208,8 +214,16 @@ def schedule(account_id, residents = None, standard = None):
             if account_id is None or account == account_id
         }
         rows = [
-            (e["handle"], e["kind"], e["submitted"], e["resource_ids"], e["reservation"], e["llama"], e["standard_load"],
-             e["service_tier"])
+            (
+                e["handle"],
+                e["kind"],
+                e["submitted"],
+                e["resource_ids"],
+                e["reservation"],
+                e["llama"],
+                e["standard_load"],
+                e["service_tier"],
+            )
             for e in _matching(account_id, (), include_external = False)
             if (e["account_id"], e["event"]) not in messages
         ]
@@ -219,7 +233,11 @@ def schedule(account_id, residents = None, standard = None):
     holders, waiting = {}, []
     for key, kind, submitted, resources, reservation, llama, load, tier in rows:
         # Reading the timestamp must never consume a grant from the serving loop.
-        start = None if reservation is _COUNTING_PROMPT else getattr(reservation, "admitted_at", submitted)
+        start = (
+            None
+            if reservation is _COUNTING_PROMPT
+            else getattr(reservation, "admitted_at", submitted)
+        )
         if start is not None:
             start = max(start, submitted)
         if llama is not None:

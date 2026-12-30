@@ -1346,7 +1346,6 @@ class DiffusionLoraConfig:
         resolved_family = resolve_trainable_family(self.base_model, self.model_family)
         if self.zimage_training_adapter != "off":
             from core.training.diffusion_zimage_adapter import validate_adapter
-
             validate_adapter(self.zimage_training_adapter, self.base_model, resolved_family)
         if self.train_steps < 1:
             raise ValueError("train_steps must be >= 1")

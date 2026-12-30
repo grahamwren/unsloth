@@ -44,9 +44,7 @@ TAGGER_OFF_HINT = (
     "The Unsloth Studio server owner sets up each tagger and which accounts may use it; the other "
     "model may be available."
 )
-SEGMENTER_OFF_HINT = (
-    "The server owner sets up segmenters. Use list_models(kind='segmentation') to find a segmenter enabled for your account."
-)
+SEGMENTER_OFF_HINT = "The server owner sets up segmenters. Use list_models(kind='segmentation') to find a segmenter enabled for your account."
 
 ServiceTier = Annotated[
     Optional[Literal["auto", "default", "flex", "priority"]],
@@ -205,8 +203,7 @@ async def tag_image(
         **common,
         tags = [ImageTag.from_route(row, score = _score(row)) for row in tags[:top_k]],
         ratings = [
-            ImageRating.from_route(row, score = _score(row))
-            for row in _rows(payload, "ratings")
+            ImageRating.from_route(row, score = _score(row)) for row in _rows(payload, "ratings")
         ],
         truncated = len(tags) > top_k,
     )

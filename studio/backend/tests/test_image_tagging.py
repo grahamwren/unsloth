@@ -52,7 +52,9 @@ def provision(monkeypatch, tmp_path):
     monkeypatch.setattr(tagging, "find_spec", lambda name: True)
     session = SimpleNamespace(
         scores = np.array([[0.1, 0.8, 0.9, 0.2, 0.75, 0.35, 0.5, 0.75]]),
-        get_inputs = lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 448, 448, 3], name = "x")],
+        get_inputs = lambda: [
+            SimpleNamespace(type = "tensor(float)", shape = [1, 448, 448, 3], name = "x")
+        ],
         get_outputs = lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 8])],
     )
 
@@ -61,15 +63,22 @@ def provision(monkeypatch, tmp_path):
         return [session.scores]
 
     session.run = run
+
     def create_session(path, sess_options, providers):
         assert providers == ["CPUExecutionProvider"]
         assert sess_options.intra_op_num_threads == 2
         assert path == str(tmp_path / "model.onnx")
         return session
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
-        SessionOptions = SimpleNamespace, RunOptions = SimpleNamespace, InferenceSession = create_session,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(
+            SessionOptions = SimpleNamespace,
+            RunOptions = SimpleNamespace,
+            InferenceSession = create_session,
+        ),
+    )
     yield session
     tagging.load_wd.cache_clear()
 
@@ -102,7 +111,9 @@ def test_inference_key_and_wd_contract(client, provision):
     assert provision.input[0, 0, 0].tolist() == [255, 255, 255]
     assert provision.input[0, 0, -1].tolist() == [0, 0, 255]
     assert provision.input[0, -1, -1].tolist() == [255, 255, 255]
-    result = client.post(POST, json = dict(body, top_k = 1, general_threshold = 1, character_threshold = 0)).json()
+    result = client.post(
+        POST, json = dict(body, top_k = 1, general_threshold = 1, character_threshold = 0)
+    ).json()
     assert [t["label"] for t in result["tags"]] == ["second"]
     assert len(result["ratings"]) == 4
 
@@ -110,7 +121,10 @@ def test_inference_key_and_wd_contract(client, provision):
 def test_no_keyless_even_with_full_scope(client, monkeypatch):
     monkeypatch.setattr(keyless_api_access, "keyless_request_allowed", lambda request: True)
     client.headers.clear()
-    for headers in ({}, {"Authorization": "Bearer " + next(iter(keyless_api_access.APPROVED_DUMMY_BEARERS))}):
+    for headers in (
+        {},
+        {"Authorization": "Bearer " + next(iter(keyless_api_access.APPROVED_DUMMY_BEARERS))},
+    ):
         assert client.get(LIST, headers = headers).status_code in (401, 403)
         assert client.post(POST, headers = headers, json = {}).status_code in (401, 403)
 
@@ -133,9 +147,14 @@ def test_disabled_unavailable_and_hidden(client, provision, monkeypatch, tmp_pat
 def test_input_limits_and_errors_do_not_echo_data(client, provision, monkeypatch):
     body = {"model": MODEL, "image": image_url()}
     for change in [
-        {"image": "https://example.org"}, {"image": "data:image/png;base64,!!!"},
-        {"image": "data:image/png;base64,YQ=="}, {"general_threshold": -1},
-        {"top_k": True}, {"top_k": 0}, {"character_threshold": 2}, {"path": "/private"},
+        {"image": "https://example.org"},
+        {"image": "data:image/png;base64,!!!"},
+        {"image": "data:image/png;base64,YQ=="},
+        {"general_threshold": -1},
+        {"top_k": True},
+        {"top_k": 0},
+        {"character_threshold": 2},
+        {"path": "/private"},
     ]:
         response = client.post(POST, json = {**body, **change})
         assert response.status_code == 422 and body["image"] not in response.text
@@ -235,7 +254,9 @@ def test_decode_scales_grayscale_and_applies_orientation():
     def decode(image, fmt, **kwargs):
         buf = io.BytesIO()
         image.save(buf, format = fmt, **kwargs)
-        return tagging.decode_image(f"data:image/{fmt.lower()};base64," + base64.b64encode(buf.getvalue()).decode())
+        return tagging.decode_image(
+            f"data:image/{fmt.lower()};base64," + base64.b64encode(buf.getvalue()).decode()
+        )
 
     gradient = Image.fromarray(np.arange(256, dtype = np.uint16)[None, :] * 257)
     assert decode(gradient, "PNG").getchannel("R").tobytes() == bytes(range(256))
@@ -261,6 +282,7 @@ def test_disconnect_stops_running_inference_and_records_cancellation(provision, 
                 return await original.fget(request)()
             assert await asyncio.to_thread(started.wait, 3)
             return {"type": "http.disconnect"}
+
         return disconnect
 
     def run(outputs, feed, options):
@@ -292,6 +314,7 @@ def test_large_tagging_upload_through_studio_middleware(owner_auth, provision):
     client = TestClient(main.app)
     # Use valid JSON padding to exercise the large-body path without a big decode.
     import json
+
     body = b" " * (1024 * 1024) + json.dumps({"model": MODEL, "image": image_url()}).encode()
     headers = {"Content-Type": "application/json"}
     assert client.post(POST, content = body, headers = headers).status_code == 401

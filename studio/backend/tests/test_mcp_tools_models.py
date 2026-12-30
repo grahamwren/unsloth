@@ -474,7 +474,9 @@ def test_chat_models_never_pass_for_decision_models(monkeypatch):
     assert result["structuredContent"]["models"] == []
 
 
-@pytest.mark.parametrize("extra", [{"loaded_only": True}, {"workflow": "speak"}, {"source": "catalog"}])
+@pytest.mark.parametrize(
+    "extra", [{"loaded_only": True}, {"workflow": "speak"}, {"source": "catalog"}]
+)
 @pytest.mark.parametrize("kind", ["decision", "tagging", "segmentation"])
 def test_analysis_kinds_refuse_filters_they_cannot_answer(monkeypatch, kind, extra):
     result, studio = _list(monkeypatch, {"kind": kind, **extra}, routes = ANALYSIS)

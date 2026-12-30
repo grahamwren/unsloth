@@ -193,7 +193,6 @@ def _evict_diffusion() -> None:
     _cancel_prompt_upsampler_warm_start()
     if request_diffusion_unload(get_active_diffusion_engine()):
         from core.inference.gpu_scheduler import Busy
-
         raise Busy("The previous image load is still cancelling.")
     _stop_prompt_upsampler()
     _release_mask_segmenter("image model evicted", handover = True)
@@ -276,7 +275,6 @@ def release_tagger(gpu_ids: Optional[Iterable[int]] = None) -> bool:
         return module.release(gpu_ids)
     except module.StillRunning as exc:
         from core.inference.gpu_scheduler import Busy
-
         if _scheduled.get():
             raise Busy(str(exc)) from exc
         raise TaggingRunningError() from exc
@@ -638,7 +636,9 @@ class TaggingRunningError(GpuOwnerBusyError):
     def as_http_exception(self, path: Optional[str] = None):
         from fastapi import HTTPException
         return HTTPException(
-            409, "Image analysis is running on the GPU. Retry shortly.", headers = {"Retry-After": "2"}
+            409,
+            "Image analysis is running on the GPU. Retry shortly.",
+            headers = {"Retry-After": "2"},
         )
 
 
@@ -689,7 +689,8 @@ def generation(owner: str, *, continuation = False):
             owner = _OFF_TORCH_IMAGE
             tracked = True
         if tracked and (
-            owner in _draining or (owner == CHAT and not continuation and scheduler.chat_should_yield())
+            owner in _draining
+            or (owner == CHAT and not continuation and scheduler.chat_should_yield())
         ):
             from fastapi import HTTPException
             raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
@@ -735,10 +736,14 @@ def _check_loading(owner, *, training = False):
         loading = chat_load_active()
     elif owner in (DIFFUSION, VIDEO):
         from core.inference.media_keepwarm import engine_if_imported
-        engine = engine_if_imported(owner)
-        if training and owner == DIFFUSION and getattr(engine, "load_cancelling", lambda: False)() is True:
-            from fastapi import HTTPException
 
+        engine = engine_if_imported(owner)
+        if (
+            training
+            and owner == DIFFUSION
+            and getattr(engine, "load_cancelling", lambda: False)() is True
+        ):
+            from fastapi import HTTPException
             raise HTTPException(409, "The previous image load is still cancelling. Retry training.")
         loading = engine is not None and engine.loading_repo_ids()
     else:
@@ -781,7 +786,6 @@ def reserve_victims(owners):
 def evict_idle(owner, *, reserved = False):
     """Called under _lock after the existing account and placement checks."""
     from core.inference.gpu_scheduler import Busy
-
     with nullcontext() if reserved else reserve_victims([owner]):
         try:
             _EVICTORS[owner]()
@@ -793,7 +797,15 @@ def evict_idle(owner, *, reserved = False):
         _drop_resident(owner)
 
 
-async def schedule_load(owner, work, placement, *, check = None, kind = None, cleanup = None):
+async def schedule_load(
+    owner,
+    work,
+    placement,
+    *,
+    check = None,
+    kind = None,
+    cleanup = None,
+):
     """Queue before acquiring any training, registration or arbiter locks."""
     from core.inference.gpu_scheduler import scheduler
     from hub.services.models.account_access import require_live_account
@@ -817,7 +829,9 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
         except BaseException:
             if cleanup:
                 from contextvars import copy_context
-                await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, copy_context().run, cleanup))
+                await asyncio.shield(
+                    asyncio.get_running_loop().run_in_executor(None, copy_context().run, cleanup)
+                )
             raise
         devices = devices or placement.get("need_mib")
     return await scheduler.run(
@@ -826,7 +840,13 @@ async def schedule_load(owner, work, placement, *, check = None, kind = None, cl
 
 
 async def schedule_training(
-    kind, start, *, cleanup = None, check = None, keep_chat = None, queued_check = None,
+    kind,
+    start,
+    *,
+    cleanup = None,
+    check = None,
+    keep_chat = None,
+    queued_check = None,
 ):
     """Hold a short exclusive claim through teardown and spawn. Live training
     then uses Studio's existing placement and VRAM lending rules."""
@@ -842,6 +862,7 @@ async def schedule_training(
         if check:
             check()
         from core.export import get_export_backend
+
         if get_export_backend().is_export_active():
             raise Busy("Export in progress.")
         # Probe before fencing. A long download must not repeatedly refuse
@@ -864,9 +885,7 @@ async def schedule_training(
                     raise Busy("GPU placement changed.")
             return start()
 
-    return await scheduler.run(
-        kind, attempt, background = True, cleanup = cleanup, check = queued_check
-    )
+    return await scheduler.run(kind, attempt, background = True, cleanup = cleanup, check = queued_check)
 
 
 def acquire_for_request(
@@ -884,7 +903,10 @@ def acquire_for_request(
         from fastapi import HTTPException
         raise HTTPException(409, str(exc), headers = {"Retry-After": "2"}) from exc
     except (
-        GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError, TaggingRunningError,
+        GpuBusyForAnotherAccountError,
+        ChatLoadInFlightRefusal,
+        RestyleRunningError,
+        TaggingRunningError,
     ) as exc:
         raise exc.as_http_exception() from exc
 
@@ -919,7 +941,9 @@ def acquire_for(
     with (
         _lock,
         _handover_fence() if handover else nullcontext(),
-        (drain_image_engine() if owner == DIFFUSION else drain([owner])) if reload_media else nullcontext(),
+        (drain_image_engine() if owner == DIFFUSION else drain([owner]))
+        if reload_media
+        else nullcontext(),
     ):
         with _activity_lock:
             if DECISIONS in _draining:

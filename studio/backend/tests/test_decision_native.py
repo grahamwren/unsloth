@@ -1365,7 +1365,9 @@ def test_the_download_plan_pins_the_revision_and_main_with_the_same_blob_counts(
     companion = catalog.GGUF_COMPANIONS["openjev"]
     checkpoint = catalog.CHECKPOINTS["openjev"]
     assert laya_runtime.download_plan(checkpoint, preference = "pytorch")["error"]
-    assert laya_runtime.download_plan(checkpoint, preference = "auto")["revision"] == companion.revision
+    assert (
+        laya_runtime.download_plan(checkpoint, preference = "auto")["revision"] == companion.revision
+    )
     plan = client.get("/api/settings/systemone/resolve", params = {"model": "openjev"}).json()
     assert plan == {
         "repo": "ggml-org/OpenJev-GGUF",

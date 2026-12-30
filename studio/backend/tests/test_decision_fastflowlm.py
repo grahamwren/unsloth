@@ -334,7 +334,9 @@ def test_shared_omni_switches_without_replacing_the_configured_default(studio):
     saved = client.put(path, json = {"enabled_models": [OMNI.name]})
     assert saved.status_code == 200, saved.text
     listed = run_as(caller, client.get, "/v1/models?output_modalities=decisions")
-    assert {row["id"]: row["architecture"]["input_modalities"] for row in listed.json()["data"]} == {
+    assert {
+        row["id"]: row["architecture"]["input_modalities"] for row in listed.json()["data"]
+    } == {
         "default": ["text", "image"],
         D1.name: ["text", "image"],
         OMNI.name: ["text", "image", "audio"],
@@ -346,13 +348,22 @@ def test_shared_omni_switches_without_replacing_the_configured_default(studio):
 
     assert ask("default").json()["model"] == D1.name
     restricted = replace(caller, load_policy = "never")
-    assert run_as(restricted, client.post, "/v1/systemone", json = dict(
-        model = "default", state = "refund", questions = QUESTIONS
-    )).status_code == 200
+    assert (
+        run_as(
+            restricted,
+            client.post,
+            "/v1/systemone",
+            json = dict(model = "default", state = "refund", questions = QUESTIONS),
+        ).status_code
+        == 200
+    )
     assert ask(OMNI.name, images = [PNG], audio = [AUDIO]).json()["model"] == OMNI.name
-    cold = run_as(restricted, client.post, "/v1/systemone", json = dict(
-        model = "default", state = "refund", questions = QUESTIONS
-    ))
+    cold = run_as(
+        restricted,
+        client.post,
+        "/v1/systemone",
+        json = dict(model = "default", state = "refund", questions = QUESTIONS),
+    )
     assert cold.status_code == 503 and cold.headers["Retry-After"] == "5"
     assert ask(D1.name, audio = [AUDIO]).status_code == 400
     assert runtime.status()["loaded_model"] == OMNI.name
@@ -732,7 +743,9 @@ def test_hub_checks_each_decision_package_offline(studio, monkeypatch, npu_insta
     cache = studio.root / "hub"
     monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(cache))
     companion = catalog.GGUF_COMPANIONS["d1-omni-2b"]
-    folder = cache / f"models--{companion.repo.replace('/', '--')}" / "snapshots" / companion.revision
+    folder = (
+        cache / f"models--{companion.repo.replace('/', '--')}" / "snapshots" / companion.revision
+    )
     folder.mkdir(parents = True)
     (folder / companion.model).write_bytes(b"GGUF")
     # A repo hit without the required projector must not mark the GGUF installed.

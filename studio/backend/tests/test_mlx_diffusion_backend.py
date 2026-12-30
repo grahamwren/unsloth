@@ -1969,6 +1969,7 @@ def _mlx_route_stubs(monkeypatch, *, predicted = "mlx"):
     touched = []
     monkeypatch.setattr(router_module, "predict_engine", lambda *a, **k: predicted)
     monkeypatch.setattr(router_module, "active_engine_name", lambda: "diffusers")
+    monkeypatch.setattr(router_module, "get_active_diffusion_engine", lambda: None)
     monkeypatch.setattr(
         router_module, "engine_for", lambda name: touched.append(("engine_for", name))
     )

@@ -5405,7 +5405,9 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = job_history.media_worker(self, token, carry_load_budget(hub_replay.carry(self._run_load))),
+            target = job_history.media_worker(
+                self, token, carry_load_budget(hub_replay.carry(self._run_load))
+            ),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -6744,8 +6746,9 @@ class SdCppDiffusionBackend:
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with generation_lock(self._generate_lock), media_generation_slot(
-            "diffusion", render_backend = self
+        with (
+            generation_lock(self._generate_lock),
+            media_generation_slot("diffusion", render_backend = self),
         ):
             with self._lock:
                 state = self._state

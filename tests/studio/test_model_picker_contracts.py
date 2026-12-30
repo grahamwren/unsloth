@@ -1511,10 +1511,10 @@ def test_every_diffusion_planner_filters_the_cache_before_staging():
 
 
 def test_image_load_fallback_names_requirements_instead_of_only_the_model():
-    src = _read("features/images/images-page.tsx")
-    assert '"Downloading model requirements…"' in src
-    assert '"Downloading model…"' not in src
-    assert '"Downloading the files required to load this model."' in src
+    src = _read("features/images/lib/load-stage.ts")
+    assert '"Downloading model files"' in src
+    assert '"Model files available"' in src
+    assert '"Preparing the model"' in src
 
 
 def test_a_hidden_diffusion_page_does_not_load_when_its_download_lands():

@@ -1774,8 +1774,13 @@ def test_cached_image_bytes_do_not_report_a_ready_model(monkeypatch, fast_polls)
         "image",
         progress = [
             {"phase": "downloading", "bytes_downloaded": 1, "bytes_total": 2},
-            {"phase": "finalizing", "load_stage": "quantization", "bytes_downloaded": 2,
-             "bytes_total": 2, "fraction": 1},
+            {
+                "phase": "finalizing",
+                "load_stage": "quantization",
+                "bytes_downloaded": 2,
+                "bytes_total": 2,
+                "fraction": 1,
+            },
             READY,
         ],
         statuses = [{"loaded": True, "repo_id": "new/model"}],
@@ -1793,22 +1798,29 @@ def test_cached_image_bytes_do_not_report_a_ready_model(monkeypatch, fast_polls)
 @pytest.mark.usefixtures("fast_polls")
 def test_image_job_is_live_until_cancelled_worker_drains(action):
     progress = {"phase": "finalizing"}
-    studio = fake_studio({
-        ("POST", "/api/inference/images/download-plan"): {"entries": []},
-        ("POST", "/api/inference/images/load"): UNLOADED,
-        ("GET", "/api/inference/images/load-progress"): progress,
-        ("POST", "/api/inference/images/unload"): {"unloaded": False, "outcome": "cancelling"},
-        IMAGE_STATUS: UNLOADED,
-        VIDEO_STATUS: UNLOADED,
-    })
+    studio = fake_studio(
+        {
+            ("POST", "/api/inference/images/download-plan"): {"entries": []},
+            ("POST", "/api/inference/images/load"): UNLOADED,
+            ("GET", "/api/inference/images/load-progress"): progress,
+            ("POST", "/api/inference/images/unload"): {"unloaded": False, "outcome": "cancelling"},
+            IMAGE_STATUS: UNLOADED,
+            VIDEO_STATUS: UNLOADED,
+        }
+    )
     caller = make_caller(studio_app = studio)
 
     async def scenario():
         await loading.load_media(
-            caller, None, kind = "image", model = "org/model", variant = None,
-            hf_token = None, deadline = time.monotonic(),
+            caller,
+            None,
+            kind = "image",
+            model = "org/model",
+            variant = None,
+            hf_token = None,
+            deadline = time.monotonic(),
         )
-        job, = loading.LOADS.jobs_of(caller.account_id)
+        (job,) = loading.LOADS.jobs_of(caller.account_id)
         while job.post is None and not job.task.done():
             await asyncio.sleep(0.01)
         assert job.post is not None, job.error
@@ -1822,13 +1834,20 @@ def test_image_job_is_live_until_cancelled_worker_drains(action):
         assert job.status == "running" and job.phase == "cancelling"
         with pytest.raises(ToolError, match = "still cancelling"):
             await loading.load_media(
-                caller, None, kind = "image", model = "org/model", variant = None,
-                hf_token = None, deadline = time.monotonic(),
+                caller,
+                None,
+                kind = "image",
+                model = "org/model",
+                variant = None,
+                hf_token = None,
+                deadline = time.monotonic(),
             )
         progress["phase"] = None
         await asyncio.wait({job.task}, timeout = 3)
         assert job.status == "cancelled" and job.result is None
-        assert bodies(studio, "/api/inference/images/unload") == [{"expected_load_id": job.load_token}]
+        assert bodies(studio, "/api/inference/images/unload") == [
+            {"expected_load_id": job.load_token}
+        ]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout = 10))
 
@@ -1836,10 +1855,12 @@ def test_image_job_is_live_until_cancelled_worker_drains(action):
 @pytest.mark.usefixtures("fast_polls")
 def test_ui_cancellation_cannot_be_mistaken_for_a_later_success():
     routes = loading.MEDIA_ROUTES["image"]
-    studio = fake_studio({
-        ("GET", routes["progress"]): sequence({"phase": "cancelling"}, READY),
-        IMAGE_STATUS: FLUX_LOADED,
-    })
+    studio = fake_studio(
+        {
+            ("GET", routes["progress"]): sequence({"phase": "cancelling"}, READY),
+            IMAGE_STATUS: FLUX_LOADED,
+        }
+    )
     caller = make_caller(studio_app = studio)
     job = loading.LoadJob(job_id = "test", account_id = caller.account_id, slot = "image")
     with pytest.raises(asyncio.CancelledError):
@@ -1850,9 +1871,13 @@ def test_ui_cancellation_cannot_be_mistaken_for_a_later_success():
 def test_transient_cancel_poll_failure_does_not_finish_image_job(monkeypatch):
     from unittest.mock import AsyncMock
 
-    poll = AsyncMock(side_effect = [
-        ToolError("temporary failure"), {"phase": "cancelling"}, {"phase": None},
-    ])
+    poll = AsyncMock(
+        side_effect = [
+            ToolError("temporary failure"),
+            {"phase": "cancelling"},
+            {"phase": None},
+        ]
+    )
     monkeypatch.setattr(loading, "route_json", poll)
 
     async def scenario():

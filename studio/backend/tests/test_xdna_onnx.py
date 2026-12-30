@@ -493,9 +493,10 @@ def test_a_real_multi_tensor_graph_runs_end_to_end(rig, tmp_path):
     text_graph(directory / "model.onnx")
     # The isolated worker drops PYTHONPATH. Pass just the installed test
     # dependencies to its launcher, including installs outside the base venv.
-    rig.configure(real = True, runtime_paths = [
-        str(Path(module.__file__).parent.parent) for module in (ort, onnx)
-    ])
+    rig.configure(
+        real = True,
+        runtime_paths = [str(Path(module.__file__).parent.parent) for module in (ort, onnx)],
+    )
     ready = rig.host.prepare(TEXT, directory, Cancellation())
     assert ready["shapes"] == {"embedding": (2, 4), "length": (2, 1)}
     results = rig.host.run(TEXT, directory, TOKENS, Cancellation())

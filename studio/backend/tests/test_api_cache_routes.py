@@ -38,15 +38,17 @@ def test_the_inventory_reports_a_size_per_cache(monkeypatch, client):
                     "blocked_reason": None,
                 }
             ],
-            "volumes": [{
-                "system": False,
-                "downloads": True,
-                "transfers": True,
-                "total_bytes": 10000,
-                "free_bytes": 5000,
-                "model_bytes": 0,
-                "cache_bytes": 2048,
-            }],
+            "volumes": [
+                {
+                    "system": False,
+                    "downloads": True,
+                    "transfers": True,
+                    "total_bytes": 10000,
+                    "free_bytes": 5000,
+                    "model_bytes": 0,
+                    "cache_bytes": 2048,
+                }
+            ],
             "total_bytes": 2048,
             "reclaimable_bytes": 2048,
             "free_bytes": 100,

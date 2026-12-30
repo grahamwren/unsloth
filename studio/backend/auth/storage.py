@@ -773,7 +773,8 @@ def _login_allowed(row, *, refreshing = False):
     if state.local:
         return True
     return bool(
-        state.config and row["binding"]
+        state.config
+        and row["binding"]
         and row["binding"] == state.config.binding(row["account_id"])
     )
 
@@ -1032,7 +1033,8 @@ def create_managed_account(username: str, generation: Optional[str]):
     with account_mutation(), contextlib.closing(get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         if (
-            not generation or generation != _current_generation(conn, DEFAULT_ADMIN_USERNAME)
+            not generation
+            or generation != _current_generation(conn, DEFAULT_ADMIN_USERNAME)
             or _bound_account(conn, DEFAULT_ADMIN_USERNAME) != "owner"
         ):
             raise ValueError("A verified owner session is required.")
@@ -1042,8 +1044,13 @@ def create_managed_account(username: str, generation: Optional[str]):
             """INSERT INTO auth_user (username, account_id, role, created_at, password_salt,
                password_hash, jwt_secret, account_jwt_secret)
                VALUES (?, ?, 'user', ?, '', 'disabled', ?, ?)""",
-            (username, uid, datetime.now(timezone.utc).isoformat(),
-             secrets.token_urlsafe(64), secrets.token_urlsafe(64)),
+            (
+                username,
+                uid,
+                datetime.now(timezone.utc).isoformat(),
+                secrets.token_urlsafe(64),
+                secrets.token_urlsafe(64),
+            ),
         )
         return {"account": _public_account(_managed_account(conn, uid))}
 
@@ -1392,8 +1399,11 @@ def delete_account(account_id: str, retire) -> None:
                 )
                 conn.execute(
                     "DELETE FROM app_secrets WHERE key IN (?, ?, ?)",
-                    ("tsidp.pending." + account_id, "tsidp.verified." + account_id,
-                     "tsidp.profile." + account_id),
+                    (
+                        "tsidp.pending." + account_id,
+                        "tsidp.verified." + account_id,
+                        "tsidp.profile." + account_id,
+                    ),
                 )
                 conn.execute("DELETE FROM auth_user WHERE account_id = ?", (account_id,))
         except Exception:
@@ -1694,7 +1704,11 @@ def requires_password_change(username: str) -> bool:
             (username,),
         )
         row = cur.fetchone()
-        return bool(row and row["must_change_password"] and tsidp_config.read(DB_PATH.parent, row["marker"]).local)
+        return bool(
+            row
+            and row["must_change_password"]
+            and tsidp_config.read(DB_PATH.parent, row["marker"]).local
+        )
     finally:
         conn.close()
 
@@ -1744,7 +1758,10 @@ def initialize_login_mode():
                     "INSERT INTO app_secrets (key, value) VALUES (?, '1')", (tsidp_config.MARKER,)
                 )
                 conn.commit()
-        if not state.local and conn.execute(f"SELECT {tsidp_config.MARKER_SQL}").fetchone()[0] == "1":
+        if (
+            not state.local
+            and conn.execute(f"SELECT {tsidp_config.MARKER_SQL}").fetchone()[0] == "1"
+        ):
             clear_local_login_files()
         return state.local
 
@@ -2291,7 +2308,11 @@ def create_api_key(
             raise CredentialRotated("The credential this request authenticated with was revoked.")
         if not login_state(conn).local:
             bound = _bound_account(conn, username)
-            if not bound or (account_id and account_id != bound) or (not internal and not expect_gen):
+            if (
+                not bound
+                or (account_id and account_id != bound)
+                or (not internal and not expect_gen)
+            ):
                 raise CredentialRotated("A verified Studio account is required.")
             account_id = bound
         if account_id is None:
@@ -2502,12 +2523,20 @@ def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
                WHERE id = ? AND created_at = ? AND is_active = 1 AND is_internal = 0""",
             (key_id, created_at),
         ).fetchone()
-        return bool(row and (
-            login_state(conn).local or (
-                row["account_id"] == "owner" and _bound_account(conn, row["username"]) == "owner"
-                and (not row["expires_at"] or row["expires_at"] > datetime.now(timezone.utc).isoformat())
+        return bool(
+            row
+            and (
+                login_state(conn).local
+                or (
+                    row["account_id"] == "owner"
+                    and _bound_account(conn, row["username"]) == "owner"
+                    and (
+                        not row["expires_at"]
+                        or row["expires_at"] > datetime.now(timezone.utc).isoformat()
+                    )
+                )
             )
-        ))
+        )
     finally:
         conn.close()
 

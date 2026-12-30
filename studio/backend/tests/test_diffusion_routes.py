@@ -4231,9 +4231,15 @@ def test_token_cancel_exposes_drain_and_defers_ownership_release(token_client, m
     assert response.json() == {"unloaded": False, "outcome": "cancelling"}
     assert not releases and len(callbacks) == 1
     monkeypatch.setattr(backend, "load_cancelling", lambda: True, raising = False)
-    monkeypatch.setattr(backend, "load_progress", lambda: {
-        "phase": "cancelling", "cancel_elapsed_s": 121, "cancel_stuck": True,
-    })
+    monkeypatch.setattr(
+        backend,
+        "load_progress",
+        lambda: {
+            "phase": "cancelling",
+            "cancel_elapsed_s": 121,
+            "cancel_stuck": True,
+        },
+    )
     progress = client.get("/api/inference/images/load-progress").json()
     assert progress["phase"] == "cancelling" and progress["cancel_stuck"]
     assert progress["cancel_elapsed_s"] == 121

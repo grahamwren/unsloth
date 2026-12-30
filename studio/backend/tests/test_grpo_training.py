@@ -2060,7 +2060,7 @@ def _start(
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = SimpleNamespace(current_checkpoint = None),
+            return_value = SimpleNamespace(current_checkpoint = None, is_export_active = lambda: False),
         ),
     ):
         asyncio.run(route.start_training(request, current_subject = "test-user"))

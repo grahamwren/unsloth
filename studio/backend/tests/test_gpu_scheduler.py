@@ -14,6 +14,7 @@ async def until(predicate):
     async def poll():
         while not predicate():
             await asyncio.sleep(0.001)
+
     await asyncio.wait_for(poll(), 3)
 
 
@@ -84,7 +85,9 @@ async def test_fifo_with_bounded_interactive_preference(waited, first):
     leader = asyncio.create_task(queue.run("video", lambda: (started.set(), stop.wait(3))))
     await until(started.is_set)
     order = []
-    batch = asyncio.create_task(queue.run("training", lambda: order.append("training"), background = True))
+    batch = asyncio.create_task(
+        queue.run("training", lambda: order.append("training"), background = True)
+    )
     await asyncio.sleep(0)
     now[0] = waited
     interactive = asyncio.create_task(queue.run("chat", lambda: order.append("chat")))
@@ -150,6 +153,7 @@ async def test_active_resident_drains_before_off_handoff(arbiter, owner):
 def test_fit_only_fences_actual_victim(arbiter, monkeypatch):
     arb = arbiter
     from core.inference import gpu_residency as res
+
     monkeypatch.setattr(arb, "physical_gpu_ids", lambda ids: frozenset(ids) if ids else None)
     monkeypatch.setattr(res, "foreign_on", lambda *args: 0)
     arb.acquire_for(arb.DIFFUSION, gpu_ids = [0])
@@ -323,7 +327,6 @@ async def test_cpu_export_bypasses_gpu_queue(arbiter, monkeypatch):
 
 def test_executor_backlog_respects_admission_deadline():
     from concurrent.futures import ThreadPoolExecutor
-
     async def run():
         loop = asyncio.get_running_loop()
         loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
@@ -377,7 +380,9 @@ async def test_audio_worker_outliving_cancelled_route_protects_music(arbiter):
         _reserve_worker = lambda reason: nullcontext(),
         _wait_worker_idle = wait_worker,
     )
-    task = asyncio.create_task(asyncio.to_thread(InferenceOrchestrator.generate_audio_response, backend, ""))
+    task = asyncio.create_task(
+        asyncio.to_thread(InferenceOrchestrator.generate_audio_response, backend, "")
+    )
     await until(started.is_set)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -427,12 +432,17 @@ async def test_export_keeps_inference_independent(arbiter, monkeypatch):
 
     monkeypatch.setattr(hardware, "get_device", lambda: "cuda")
     started, release = threading.Event(), threading.Event()
-    job = asyncio.create_task(export._run_export_operation(lambda: (started.set(), release.wait(4))))
+    job = asyncio.create_task(
+        export._run_export_operation(lambda: (started.set(), release.wait(4)))
+    )
     await until(started.is_set)
     try:
-        await asyncio.wait_for(arbiter.schedule_load(
-            arbiter.CHAT, lambda: None, {"policy": "fit", "need_mib": {1: 128}}
-        ), 1)
+        await asyncio.wait_for(
+            arbiter.schedule_load(
+                arbiter.CHAT, lambda: None, {"policy": "fit", "need_mib": {1: 128}}
+            ),
+            1,
+        )
     finally:
         release.set()
         await job
@@ -462,9 +472,12 @@ async def test_swap_owns_handoff_through_restore(arbiter):
                 image_swap_owns_chat_load_gate.reset(token)
             await asyncio.sleep(0.15)
             assert not loaded.is_set()
-            await asyncio.wait_for(arbiter.schedule_load(
-                arbiter.CHAT, lambda: arbiter.acquire_for_request(arbiter.CHAT), {}
-            ), 1)
+            await asyncio.wait_for(
+                arbiter.schedule_load(
+                    arbiter.CHAT, lambda: arbiter.acquire_for_request(arbiter.CHAT), {}
+                ),
+                1,
+            )
             assert not loaded.is_set()
     await asyncio.wait_for(pending, 2)
     assert loaded.is_set()
@@ -512,9 +525,9 @@ async def test_continuous_chat_cannot_starve_transition(arbiter, training):
 async def test_training_can_keep_compatible_chat(arbiter):
     arbiter.acquire_for(arbiter.CHAT)
     with arbiter.generation(arbiter.CHAT):
-        await asyncio.wait_for(arbiter.schedule_training(
-            "training", lambda: None, keep_chat = lambda: True
-        ), 1)
+        await asyncio.wait_for(
+            arbiter.schedule_training("training", lambda: None, keep_chat = lambda: True), 1
+        )
 
 
 @pytest.mark.parametrize("policy", ["fit", "off", "priced"])
@@ -531,7 +544,9 @@ def test_busy_second_victim_leaves_idle_resident_alive(arbiter, monkeypatch, pol
     if policy == "priced":
         placement = dict(policy = "fit", need_mib = {0: 1000, 1: 1000})
         monkeypatch.setattr(gpu_residency, "can_load_alongside", lambda *a: (False, {}))
-        monkeypatch.setattr(gpu_residency, "_media_busy", lambda name: (False, name == arbiter.VIDEO))
+        monkeypatch.setattr(
+            gpu_residency, "_media_busy", lambda name: (False, name == arbiter.VIDEO)
+        )
         monkeypatch.setattr(gpu_residency, "_on_metal", lambda: False)
     with arbiter.generation(arbiter.VIDEO), pytest.raises(Busy):
         arbiter.acquire_for(arbiter.CHAT, **placement)
@@ -548,7 +563,9 @@ async def test_mlx_busy_settlement_rolls_back(arbiter, monkeypatch):
     monkeypatch.setattr(gpu_residency, "foreign_on", lambda *args: 0)
     arbiter.acquire_for(arbiter.DIFFUSION)
     calls = []
-    backend = SimpleNamespace(unload_model = calls.append, _shutdown_subprocess = lambda t: calls.append("stop"))
+    backend = SimpleNamespace(
+        unload_model = calls.append, _shutdown_subprocess = lambda t: calls.append("stop")
+    )
     with arbiter.generation(arbiter.DIFFUSION), pytest.raises(HTTPException) as refused:
         await inference._settle_unpriced_mlx_load(backend, "model", "fit", allow_evict = True)
     assert refused.value.status_code == 409
@@ -557,7 +574,9 @@ async def test_mlx_busy_settlement_rolls_back(arbiter, monkeypatch):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("disconnect", [True, False])
-async def test_queued_image_training_cancels_without_freeing_models(arbiter, monkeypatch, disconnect):
+async def test_queued_image_training_cancels_without_freeing_models(
+    arbiter, monkeypatch, disconnect
+):
     from core.training import diffusion_training_service as service
     from routes import training
 
@@ -646,7 +665,9 @@ async def test_chat_cannot_take_video_between_accepted_clips(arbiter, monkeypatc
     monkeypatch.setattr(video, "_VIDEO_QUEUE", clips)
 
     async def load():
-        return await arbiter.schedule_load(arbiter.CHAT, lambda: arbiter.acquire_for(arbiter.CHAT), {})
+        return await arbiter.schedule_load(
+            arbiter.CHAT, lambda: arbiter.acquire_for(arbiter.CHAT), {}
+        )
 
     async def gated_load():
         async with inference_lifecycle_gate():
@@ -677,9 +698,11 @@ def test_priced_idle_image_suffices_beside_busy_chat(arbiter, monkeypatch, forei
     monkeypatch.setattr(res, "chat_growth_unpriced", lambda: False)
     monkeypatch.setattr(res, "_media_busy", lambda n: (False, False))
     monkeypatch.setattr(res, "_media_records", lambda: {arb.DIFFUSION: {0: 8192}})
-    monkeypatch.setattr(res, "can_load_alongside", lambda *args: (
-        not arb.holds(arb.DIFFUSION), {"reason": "short", "short_mib": {0: 1024}}
-    ))
+    monkeypatch.setattr(
+        res,
+        "can_load_alongside",
+        lambda *args: (not arb.holds(arb.DIFFUSION), {"reason": "short", "short_mib": {0: 1024}}),
+    )
     with arb.generation(arb.CHAT):
         arb.acquire_for(arb.VIDEO, policy = "fit", need_mib = {0: 2048})
     assert set(arb.residents()) == {arb.CHAT, arb.VIDEO}
@@ -704,9 +727,9 @@ async def test_admitted_audio_continues_and_long_chat_allows_new_batches(arbiter
         _wait_worker_idle = lambda **kw: False,
     )
     with _TrackedCancel(threading.Event(), kind = "audio"):
-        task = asyncio.create_task(arbiter.schedule_load(
-            arbiter.VIDEO, lambda: arbiter.acquire_for(arbiter.VIDEO), {}
-        ))
+        task = asyncio.create_task(
+            arbiter.schedule_load(arbiter.VIDEO, lambda: arbiter.acquire_for(arbiter.VIDEO), {})
+        )
         try:
             await until(lambda: any(j.waiting_for_chat for j in scheduler._jobs))
             now[0] = 0.8
@@ -736,7 +759,11 @@ async def test_monitored_llama_refusal_finishes_monitor(arbiter, monkeypatch):
     with arbiter.drain([arbiter.CHAT]), pytest.raises(HTTPException):
         async with inference._monitored_llama_call(
             SimpleNamespace(base_url = "http://x", _api_key = None, _auth_headers = {}),
-            "/v1/embeddings", request = None, monitor_id = mid, model = "m", kind = "embeddings",
+            "/v1/embeddings",
+            request = None,
+            monitor_id = mid,
+            model = "m",
+            kind = "embeddings",
         ):
             pytest.fail("draining model reached")
     assert monitor.active_count() == 0
@@ -746,7 +773,9 @@ async def test_monitored_llama_refusal_finishes_monitor(arbiter, monkeypatch):
 @pytest.mark.parametrize("render", ["diffusion", "video"])
 async def test_queued_chat_releases_lifecycle_for_inference(arbiter, render):
     from core.inference.llama_keepwarm import (
-        inference_lifecycle_gate, inference_lifecycle_busy, LlamaKeepWarmMiddleware,
+        inference_lifecycle_gate,
+        inference_lifecycle_busy,
+        LlamaKeepWarmMiddleware,
     )
 
     served, tried = threading.Event(), threading.Event()
@@ -768,9 +797,12 @@ async def test_queued_chat_releases_lifecycle_for_inference(arbiter, render):
     with arbiter.generation(render):
         task = asyncio.create_task(load())
         await until(tried.is_set)
-        await asyncio.wait_for(LlamaKeepWarmMiddleware(app)(
-            {"type": "http", "method": "POST", "path": "/v1/chat/completions"}, None, None
-        ), 1)
+        await asyncio.wait_for(
+            LlamaKeepWarmMiddleware(app)(
+                {"type": "http", "method": "POST", "path": "/v1/chat/completions"}, None, None
+            ),
+            1,
+        )
         assert served.is_set() and not task.done()
     await asyncio.wait_for(task, 2)
     assert not inference_lifecycle_busy()
@@ -789,9 +821,9 @@ async def test_placement_cancel_cleanup_survives_second_cancel(arbiter, monkeypa
         release.wait(3)
 
     monkeypatch.setattr(arbiter, "physical_gpu_ids", probe)
-    task = asyncio.create_task(arbiter.schedule_load(
-        arbiter.CHAT, lambda: None, {"policy": "fit"}, cleanup = cleaned.set
-    ))
+    task = asyncio.create_task(
+        arbiter.schedule_load(arbiter.CHAT, lambda: None, {"policy": "fit"}, cleanup = cleaned.set)
+    )
     await until(entered.is_set)
     task.cancel()
     await asyncio.sleep(0.05)
@@ -833,9 +865,11 @@ async def test_training_reprices_only_after_residency_changes(arbiter):
     arbiter.acquire_for(arbiter.CHAT)
     prices = []
     with arbiter.generation(arbiter.CHAT):
-        task = asyncio.create_task(arbiter.schedule_training(
-            "training", lambda: None, keep_chat = lambda: prices.append(arbiter._owner_epoch)
-        ))
+        task = asyncio.create_task(
+            arbiter.schedule_training(
+                "training", lambda: None, keep_chat = lambda: prices.append(arbiter._owner_epoch)
+            )
+        )
         await until(lambda: prices)
         await asyncio.sleep(0.2)
         arbiter.acquire_for(arbiter.CHAT, alongside = True)
@@ -853,7 +887,9 @@ async def test_image_training_stop_during_teardown_prevents_spawn(arbiter, monke
     backend = service.DiffusionTrainingService()
     backend.reserve()
     freeing, resume, spawned = threading.Event(), threading.Event(), threading.Event()
-    monkeypatch.setattr(training, "_free_gpu_for_diffusion_training", lambda: (freeing.set(), resume.wait(3)))
+    monkeypatch.setattr(
+        training, "_free_gpu_for_diffusion_training", lambda: (freeing.set(), resume.wait(3))
+    )
     monkeypatch.setattr(backend, "start", lambda config: spawned.set())
     task = asyncio.create_task(training._launch_diffusion_training(backend, {}))
     await until(freeing.is_set)
@@ -901,7 +937,9 @@ async def test_training_rechecks_speech_when_compatible_chat_leaves_queue(arbite
         training_vram, "coordinate_models_for_training", lambda keep: coordinated.append("stt")
     )
     monkeypatch.setattr(
-        training_vram, "free_prompt_upsampler_for_training", lambda **kw: pytest.fail("stale decision")
+        training_vram,
+        "free_prompt_upsampler_for_training",
+        lambda **kw: pytest.fail("stale decision"),
     )
 
     def keep_chat():
@@ -913,7 +951,9 @@ async def test_training_rechecks_speech_when_compatible_chat_leaves_queue(arbite
 
     # Hold another victim until the first pricing decision becomes stale.
     with arbiter.drain([arbiter.VIDEO]):
-        task = asyncio.create_task(arbiter.schedule_training("training", start, keep_chat = keep_chat))
+        task = asyncio.create_task(
+            arbiter.schedule_training("training", start, keep_chat = keep_chat)
+        )
         await until(priced.is_set)
         arbiter.release(arbiter.CHAT)
     await asyncio.wait_for(task, 2)
@@ -1110,7 +1150,9 @@ async def test_cpu_queue_limits_leave_gpu_capacity():
     queue = Scheduler(limit = 8)
     release = threading.Event()
     jobs = [
-        asyncio.create_task(queue.run("image-tagging", lambda: release.wait(3), cpu = True, account = str(i // 2)))
+        asyncio.create_task(
+            queue.run("image-tagging", lambda: release.wait(3), cpu = True, account = str(i // 2))
+        )
         for i in range(8)
     ]
     try:
@@ -1138,15 +1180,34 @@ async def test_vision_jobs_share_cpu_and_explain_contention():
         started.set()
         release.wait(10)
 
-    tasks = [asyncio.create_task(queue.run(
-        "image-tagging", hold, cpu = True, model = image_tagging.RAM_PLUS, account = "one",
-    ))]
+    tasks = [
+        asyncio.create_task(
+            queue.run(
+                "image-tagging",
+                hold,
+                cpu = True,
+                model = image_tagging.RAM_PLUS,
+                account = "one",
+            )
+        )
+    ]
     try:
         await until(started.is_set)
-        for kind, model in [(grounded_sam.KIND, grounded_sam.MODEL), ("image-tagging", image_tagging.WD_V3)]:
-            tasks.append(asyncio.create_task(queue.run(
-                kind, lambda: True, cpu = True, model = model, account = "two",
-            )))
+        for kind, model in [
+            (grounded_sam.KIND, grounded_sam.MODEL),
+            ("image-tagging", image_tagging.WD_V3),
+        ]:
+            tasks.append(
+                asyncio.create_task(
+                    queue.run(
+                        kind,
+                        lambda: True,
+                        cpu = True,
+                        model = model,
+                        account = "two",
+                    )
+                )
+            )
         await until(lambda: len(queue.schedule(None)) == 3)
         running, *waiting = queue.schedule(None)
         assert running["model_label"] == image_tagging.RAM_PLUS

@@ -6148,7 +6148,14 @@ class _TrackedCancel:
     async def __aexit__(self, *exc):
         return self.__exit__(*exc)
 
-    async def admit(self, reservation = None, *, monitor_id = None, standard = None, llama = None):
+    async def admit(
+        self,
+        reservation = None,
+        *,
+        monitor_id = None,
+        standard = None,
+        llama = None,
+    ):
         """Release an already granted or queued llama slot on every entry failure."""
         from core.inference.gpu_scheduler import scheduler
         from core.inference.gpu_arbiter import CHAT, holds
@@ -6158,7 +6165,9 @@ class _TrackedCancel:
                 deadline = time.monotonic() + 30
                 while scheduler.chat_should_yield():
                     if self.event.is_set() or time.monotonic() >= deadline:
-                        raise HTTPException(409, "GPU handoff pending.", headers = {"Retry-After": "1"})
+                        raise HTTPException(
+                            409, "GPU handoff pending.", headers = {"Retry-After": "1"}
+                        )
                     await asyncio.sleep(0.05)
                 if not holds(CHAT):
                     raise HTTPException(409, "Chat model unloaded during GPU handoff.")
@@ -6167,7 +6176,6 @@ class _TrackedCancel:
                 self._active.llama = get_llama_cpp_backend()
             elif self._active is not None and standard is not None:
                 from core.inference.schedule import standard_load_key
-
                 self._active.standard_load = standard_load_key(standard)
             elif self._active is not None and llama is not None:
                 self._active.llama = llama
@@ -6185,6 +6193,7 @@ class _TrackedCancel:
     def __enter__(self):
         if self._gpu and self._active is not None and not self._active.external:
             from core.inference.gpu_arbiter import CHAT, generation
+
             lease = generation(CHAT)
             lease.__enter__()
             self._gpu_generation = lease
@@ -6703,7 +6712,14 @@ class _LlamaUpstream:
 
 @asynccontextmanager
 async def _monitored_llama_call(
-    llama_backend, path: str, *, request, monitor_id, model, kind, service_tier = None
+    llama_backend,
+    path: str,
+    *,
+    request,
+    monitor_id,
+    model,
+    kind,
+    service_tier = None,
 ):
     upstream = _LlamaUpstream(llama_backend, path, cancel_event = threading.Event(), request = request)
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
@@ -15787,6 +15803,7 @@ async def _settle_unpriced_mlx_load(
     )
     from core.inference.gpu_scheduler import Busy
     from core.inference.gpu_residency import settle_unpriced_chat_beside_media
+
     try:
         await asyncio.to_thread(settle_unpriced_chat_beside_media, policy, allow_evict = allow_evict)
     except (MultiModelAlwaysRefusal, GpuOwnerBusyError, Busy) as exc:
@@ -18534,7 +18551,8 @@ def _gguf_memory_breakdown(
         _lt_flag = "--lazy-mode"
     _lt_mode = _effective_lazy_mode(extras, os.environ, flag = _lt_flag)
     _lt_arch, _lt_bytes = local_lookup_info(
-        gguf_path, "on" if engram_table_bytes is not None or _lt_mode in ("on", "on-direct") else "auto"
+        gguf_path,
+        "on" if engram_table_bytes is not None or _lt_mode in ("on", "on-direct") else "auto",
     )
     lookup_table_bytes = min(main_bytes, _lt_bytes)
     lookup_table_on_disk = False
@@ -18555,8 +18573,10 @@ def _gguf_memory_breakdown(
         lookup_table_bytes = engram_table_bytes
         _lt_arch = _lt_arch or getattr(probe, "_architecture", None)
         # File overhead can put a listing above the lazy threshold even when its tensor is below.
-        lazy_table_bytes = 0 if engram_upper_bound else lazy_read_bytes(
-            _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
+        lazy_table_bytes = (
+            0
+            if engram_upper_bound
+            else lazy_read_bytes(_lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode)
         )
     _lt_paged = False
     if lazy_table_bytes:
@@ -21563,7 +21583,6 @@ def _unload_may_evict(model_path: str) -> bool:
 async def gpu_queue(current_subject: str = Depends(get_current_subject)):
     """Only this account's handoffs, without model, device, request or account identifiers."""
     from core.inference.gpu_scheduler import scheduler
-
     return {"jobs": scheduler.snapshot(current_account_id())}
 
 
@@ -23697,7 +23716,9 @@ def _recheck_queued_chat_load(on_reload_confirmed):
         if exc.status_code != 409 or reason not in ("active_generations", "gpu_busy"):
             raise
         # Foreign media can also cause gpu_busy. Do not fence chat for it.
-        chat = reason == "active_generations" or bool(active_generations.foreign_count(current_account_id()))
+        chat = reason == "active_generations" or bool(
+            active_generations.foreign_count(current_account_id())
+        )
         raise Busy("Generation in progress.", chat = chat) from exc
 
 
@@ -24585,7 +24606,9 @@ async def _load_model_impl(
 
                 try:
                     await schedule_load(
-                        CHAT, claim_chat, handoff_kwargs,
+                        CHAT,
+                        claim_chat,
+                        handoff_kwargs,
                         kind = "audio" if getattr(config, "audio_type", None) else CHAT,
                     )
                 finally:
@@ -26663,8 +26686,10 @@ async def estimate_memory(
             moe_offload_unmodelled = breakdown.placement_unmodelled,
         )
         return EstimateMemoryResponse(
-            **project_estimate_memory_response(estimate),
-            lookup_table_upper_bound = bool(table_estimate and table_estimate.upper_bound),
+            **project_estimate_memory_response(
+                estimate,
+                lookup_table_upper_bound = bool(table_estimate and table_estimate.upper_bound),
+            ),
         )
 
     return await asyncio.to_thread(_estimate)
@@ -48725,11 +48750,14 @@ async def _studio_embeddings(
             provider_model = provider_model,
             generates_text = False,
         )
+
     async def before_deadline(operation):
         try:
             return await asyncio.wait_for(operation, timeout = deadline - time.monotonic())
         except asyncio.TimeoutError as exc:
-            raise HTTPException(503, "Embedding admission timed out.", headers = {"Retry-After": "5"}) from exc
+            raise HTTPException(
+                503, "Embedding admission timed out.", headers = {"Retry-After": "5"}
+            ) from exc
 
     async def check_connected():
         if await before_deadline(_embeddings_client_gone(request)):
@@ -48741,12 +48769,17 @@ async def _studio_embeddings(
         from core.rag.embedding_admission import schedule_embedding
 
         deadline = time.monotonic() + _STUDIO_EMBED_WAIT_S
-        if await before_deadline(asyncio.to_thread(rag_embeddings.uses_gpu_for_request, model_name)):
+        if await before_deadline(
+            asyncio.to_thread(rag_embeddings.uses_gpu_for_request, model_name)
+        ):
             # The device probe is not queueing. Start the client's limit after it.
             deadline = min(deadline, time.monotonic() + admission.queue_limit(_STUDIO_EMBED_WAIT_S))
             result = await schedule_embedding(
-                _embed, timeout = deadline - time.monotonic(), check = check_connected,
-                limit = _STUDIO_EMBED_CONCURRENCY, admission = admission,
+                _embed,
+                timeout = deadline - time.monotonic(),
+                check = check_connected,
+                limit = _STUDIO_EMBED_CONCURRENCY,
+                admission = admission,
             )
         else:
             result = await _run_non_gpu_embedding(request, _embed, admission)
@@ -49061,6 +49094,7 @@ async def _openai_embeddings(request, current_subject, admission):
 @asynccontextmanager
 async def _resident_embedding_turn(request, llama_backend, admission, monitor_id):
     """Rank tiered requests before llama-server's own FIFO, which cannot be reordered."""
+
     def loaded():
         return [
             getattr(llama_backend, name, None)
@@ -49097,9 +49131,7 @@ async def _resident_embedding_turn(request, llama_backend, admission, monitor_id
         gate.release(lease)
 
 
-async def _resident_embeddings(
-    request, current_subject, llama_backend, body, metered, admission
-):
+async def _resident_embeddings(request, current_subject, llama_backend, body, metered, admission):
     dimensions = body.pop("dimensions", None)
     shorter_qwen_width = (
         type(dimensions) is int
@@ -49125,17 +49157,18 @@ async def _resident_embeddings(
         )
 
     hf_repo = gguf_path = None
-    async with _resident_embedding_turn(
-        request, llama_backend, admission, monitor_id
-    ), _monitored_llama_call(
-        llama_backend,
-        "/v1/embeddings",
-        request = request,
-        monitor_id = monitor_id,
-        model = monitor_model,
-        kind = "embeddings",
-        service_tier = admission.reported,
-    ) as upstream:
+    async with (
+        _resident_embedding_turn(request, llama_backend, admission, monitor_id),
+        _monitored_llama_call(
+            llama_backend,
+            "/v1/embeddings",
+            request = request,
+            monitor_id = monitor_id,
+            model = monitor_model,
+            kind = "embeddings",
+            service_tier = admission.reported,
+        ) as upstream,
+    ):
         resp = await upstream.post(body, timeout = _DEFAULT_FIRST_TOKEN_TIMEOUT_S)
         original, cache, limit = body.get("input"), {}, None
         for _ in range(2):
@@ -56093,6 +56126,7 @@ async def _anthropic_tool_stream(
             await _tracker.admit()
         except HTTPException as exc:
             from core.inference.llama_keepwarm import mark_response_failed
+
             mark_response_failed(getattr(request, "scope", None))
             yield _anthropic_stream_error_event(exc, force = True)
             return
@@ -56201,6 +56235,7 @@ async def _anthropic_plain_stream(
             await _tracker.admit()
         except HTTPException as exc:
             from core.inference.llama_keepwarm import mark_response_failed
+
             mark_response_failed(getattr(request, "scope", None))
             yield _anthropic_stream_error_event(exc, force = True)
             return
@@ -57069,6 +57104,7 @@ async def _anthropic_passthrough_stream(
             await _tracker.admit()
         except HTTPException as exc:
             from core.inference.llama_keepwarm import mark_response_failed
+
             mark_response_failed(getattr(request, "scope", None))
             yield _anthropic_stream_error_event(exc, force = True)
             return
@@ -60921,7 +60957,9 @@ async def load_diffusion_model_gated(
                 swap.close()
                 raise
             status_dict = await schedule_load(
-                DIFFUSION, _acquire_and_begin, fit_kwargs,
+                DIFFUSION,
+                _acquire_and_begin,
+                fit_kwargs,
                 check = lambda: raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED),
                 cleanup = swap.close,
             )
@@ -60929,7 +60967,6 @@ async def load_diffusion_model_gated(
             # A CPU-only native load never touches the GPU, but switching FROM a previous GPU load leaves DIFFUSION marked as owner, so release (owner-guarded).
             def begin_native():
                 from core.inference.gpu_arbiter import drain_image_engine
-
                 with drain_image_engine():
                     if refuse_if_busy is not None:
                         refuse_if_busy()
@@ -61899,7 +61936,7 @@ async def _generate_direct_image(
 
         load, checkpoint = expected or (None, None)
         # A model swapped in while the prompt is enhanced, or between the cells of a grid, is refused as well.
-        with image_request(), (pin_checkpoint(checkpoint) if expected else nullcontext()):
+        with image_request(), pin_checkpoint(checkpoint) if expected else nullcontext():
             if request.xy is not None:
                 response = await _generate_xy_grid(request, load)
             else:
@@ -63660,6 +63697,7 @@ async def unload_diffusion_model(
         # Load POSTs still in preflight for this account (all, when the unload is not account scoped).
         # A token unload ends only the load it names, and refuses that one if it has not started.
         from core.inference.chat_swap_kv import cancel_preparing_loads
+
         await asyncio.to_thread(
             cancel_preparing_loads,
             "image",
@@ -63681,9 +63719,10 @@ async def unload_diffusion_model(
     def after_drain():
         # The backend still holds its admission fence through sidecar and ownership cleanup.
         from core.inference import flux3_prompt_upsampler as pup
-
         pup.stop_for_handover()
-        release_if(DIFFUSION, lambda: get_active_diffusion_engine() is active and not active.is_loaded)
+        release_if(
+            DIFFUSION, lambda: get_active_diffusion_engine() is active and not active.is_loaded
+        )
 
     unload = active.unload
     if hasattr(active, "request_unload"):
@@ -65459,7 +65498,6 @@ async def openai_image_generations(
         subject = current_subject,
     ) as monitor_id:
         from core.inference.schedule import image_request
-
         with image_request():
             return await _generate_openai_images(
                 body, request, current_subject, hf_token, monitor_id, width, height

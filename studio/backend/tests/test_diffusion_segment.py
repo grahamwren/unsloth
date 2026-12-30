@@ -1600,8 +1600,10 @@ def test_training_beside_an_off_torch_image_model_releases_the_segmenter(monkeyp
     training_routes._free_gpu_for_diffusion_training()
     assert ("diffusion training start", True) in recorder.calls
     source = inspect.getsource(training_routes.start_training)
-    release = source.index('gpu_arbiter.release_mask_segmenter("training start")')
-    assert release < source.index('if getattr(diffusion, "runs_off_torch_device", False) is True:')
+    assert '_free_images_for_training("training start")' in source
+    source = inspect.getsource(training_routes._free_images_for_training)
+    release = source.index("gpu_arbiter.release_mask_segmenter(reason)")
+    assert release < source.index('if getattr(engine, "runs_off_torch_device", False) is True:')
 
 
 def test_training_start_refuses_while_a_mask_call_holds_the_gpu(monkeypatch):
@@ -1646,7 +1648,7 @@ def test_training_start_refuses_while_a_mask_call_holds_the_gpu(monkeypatch):
             training_routes._free_gpu_for_diffusion_training()
     assert unloaded == []
     source = inspect.getsource(training_routes.start_training)
-    assert "except gpu_arbiter.SegmenterStillRunningError:\n                raise" in source
+    assert '_free_images_for_training("training start")' in source
     assert source.count("SegmenterStillRunningError,") == 2
 
 

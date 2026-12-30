@@ -37,7 +37,12 @@ def _writer_window(age):
 class Busy(RuntimeError):
     """A transient conflict before work started. Only this signal permits a retry."""
 
-    def __init__(self, message = "GPU busy", *, chat = False):
+    def __init__(
+        self,
+        message = "GPU busy",
+        *,
+        chat = False,
+    ):
         self.chat = chat
         super().__init__(message)
 
@@ -94,14 +99,21 @@ class _Job:
         if "export" in (self.kind, other.kind):
             return {self.kind, other.kind} <= {"export", "training", "image-training"}
         return (
-            self.devices is None or other.devices is None or not self.devices.isdisjoint(other.devices)
+            self.devices is None
+            or other.devices is None
+            or not self.devices.isdisjoint(other.devices)
         )
 
 
 class Scheduler:
     """Async waiters across event loops. Never call a backend or await under the queue lock."""
 
-    def __init__(self, limit = 64, per_account = 16, clock = time.monotonic):
+    def __init__(
+        self,
+        limit = 64,
+        per_account = 16,
+        clock = time.monotonic,
+    ):
         self._limit = limit
         self._per_account = per_account
         self._clock = clock
@@ -109,7 +121,15 @@ class Scheduler:
         self._jobs: list[_Job] = []
         self._swap = None
 
-    def _has_capacity(self, account, *, api_embedding = False, cpu = False, npu = False, beside_chat = False):
+    def _has_capacity(
+        self,
+        account,
+        *,
+        api_embedding = False,
+        cpu = False,
+        npu = False,
+        beside_chat = False,
+    ):
         # CPU and guest submissions cannot exhaust the GPU transition queue, or vice versa.
         jobs = [j for j in self._jobs if (j.cpu, j.npu, j.beside_chat) == (cpu, npu, beside_chat)]
         if cpu or npu or beside_chat:
@@ -121,9 +141,9 @@ class Scheduler:
         def budget(limit):
             return max(1, limit * 3 // 4) if api_embedding and limit else limit
 
-        return len(jobs) < budget(self._limit) and sum(
-            j.account == account for j in jobs
-        ) < budget(self._per_account)
+        return len(jobs) < budget(self._limit) and sum(j.account == account for j in jobs) < budget(
+            self._per_account
+        )
 
     @contextmanager
     def embedding(self):
@@ -208,18 +228,26 @@ class Scheduler:
         with self._lock:
             return [
                 {"kind": job.kind, "state": "running" if job.running else "waiting"}
-                for job in self._jobs if job.account == account and not job.cpu and not job.npu
+                for job in self._jobs
+                if job.account == account and not job.cpu and not job.npu
             ]
 
     def schedule(self, account):
         from core.inference.schedule import job
-
         with self._lock:
             now = self._clock()
             rows = {
-                j: job("lease", j.schedule_id, j.kind, now, j.submitted,
-                       j.claimed_at if j.running else None, (f"gpu:{i}" for i in sorted(j.devices or ())))
-                for j in self._jobs if account is None or j.account == account
+                j: job(
+                    "lease",
+                    j.schedule_id,
+                    j.kind,
+                    now,
+                    j.submitted,
+                    j.claimed_at if j.running else None,
+                    (f"gpu:{i}" for i in sorted(j.devices or ())),
+                )
+                for j in self._jobs
+                if account is None or j.account == account
             }
             for item, row in rows.items():
                 # None overlaps every card, but does not identify an execution device.
@@ -234,9 +262,11 @@ class Scheduler:
                 if account is None:
                     if item.running:
                         row["reason"] = (
-                            "Running on the NPU." if item.npu else
-                            "Running on the CPU independently of GPU work."
-                            if item.cpu else "Resource lease granted."
+                            "Running on the NPU."
+                            if item.npu
+                            else "Running on the CPU independently of GPU work."
+                            if item.cpu
+                            else "Resource lease granted."
                         )
                         continue
                     reason, blockers = self._conflict(item, item.embedding_limit, now)
@@ -252,10 +282,12 @@ class Scheduler:
         # A blocked transition yields until its next probe. Work that
         # finishes a suspended chat or frees a resident can run meanwhile.
         contenders = [
-            other for other in self._jobs
+            other
+            for other in self._jobs
             if job.overlaps(other)
             and (
-                other.running or other.retry_at <= now
+                other.running
+                or other.retry_at <= now
                 # Keep promoted writers ahead of fresh API traffic between
                 # probes. A live chat's synchronous RAG uses embedding().
                 or (job.gpu_embedding and now - other.submitted >= 30)
@@ -287,7 +319,11 @@ class Scheduler:
             return "Another queued job has priority.", [first]
         return None, []
 
-    def _claim(self, job, embedding_limit = None):
+    def _claim(
+        self,
+        job,
+        embedding_limit = None,
+    ):
         with self._lock:
             now = self._clock()
             reason, _ = self._conflict(job, embedding_limit, now)
@@ -330,18 +366,29 @@ class Scheduler:
             raise ValueError("A CPU job cannot reserve GPU devices.")
         timeout = admission.queue_limit(timeout)
         job = _Job(
-            kind, account, devices, background, self._clock(), admission = admission,
-            cpu = cpu, npu = npu, model = model, beside_chat = beside_chat,
+            kind,
+            account,
+            devices,
+            background,
+            self._clock(),
+            admission = admission,
+            cpu = cpu,
+            npu = npu,
+            model = model,
+            beside_chat = beside_chat,
         )
 
         job.embedding_limit = embedding_limit
         job.swap = None if cpu or npu or kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
+
         gate = None if job.cpu or job.npu else current_load_gate()
         resource = "NPU" if npu else "CPU" if job.cpu else "GPU"
 
         def expired():
-            return HTTPException(503, f"{resource} busy. Retry later.", headers = {"Retry-After": "5"})
+            return HTTPException(
+                503, f"{resource} busy. Retry later.", headers = {"Retry-After": "5"}
+            )
 
         def attempt():
             # Release from the thread itself. During loop shutdown even a
@@ -377,11 +424,19 @@ class Scheduler:
         admitted = False
         try:
             with self._lock:
-                admitted = self._has_capacity(account, api_embedding = kind == "embedding", cpu = job.cpu, npu = job.npu, beside_chat = job.beside_chat)
+                admitted = self._has_capacity(
+                    account,
+                    api_embedding = kind == "embedding",
+                    cpu = job.cpu,
+                    npu = job.npu,
+                    beside_chat = job.beside_chat,
+                )
                 if admitted:
                     self._jobs.append(job)
             if not admitted:
-                raise HTTPException(429, f"{resource} queue full. Retry later.", headers = {"Retry-After": "5"})
+                raise HTTPException(
+                    429, f"{resource} queue full. Retry later.", headers = {"Retry-After": "5"}
+                )
             while True:
                 if check is not None:
                     result = check()
@@ -417,7 +472,9 @@ class Scheduler:
                     # A tool swap already suspended its chat and cannot
                     # reopen the gate until restore. Never queue under it.
                     if job.swap is not None:
-                        raise HTTPException(409, "GPU busy during chat swap.", headers = {"Retry-After": "2"})
+                        raise HTTPException(
+                            409, "GPU busy during chat swap.", headers = {"Retry-After": "2"}
+                        )
                     gate.release()
                 await asyncio.sleep(min(0.05, remaining))
         finally:

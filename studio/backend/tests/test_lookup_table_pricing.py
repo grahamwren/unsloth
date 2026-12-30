@@ -893,7 +893,9 @@ class TestEstimate:
         _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
         config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/engram-gguf")
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
-        sizes = {(config.gguf_cache_repo, "BF16"): engram_tables.TableEstimate(2 * FLASH_NEXT_TABLE)}
+        sizes = {
+            (config.gguf_cache_repo, "BF16"): engram_tables.TableEstimate(2 * FLASH_NEXT_TABLE)
+        }
         monkeypatch.setattr(engram_tables, "estimate_table", lambda *key: sizes.get(key))
 
         def estimate(precision, *overrides):
@@ -926,7 +928,9 @@ class TestEstimate:
         monkeypatch.setattr(et, "remembered_listing", lambda _: ([table], {}))
         monkeypatch.setattr(et, "repo_snapshots", lambda _: [tmp_path])
         request = EstimateMemoryRequest(
-            model_path = "org/model", engram_precision = "BF16", n_ctx = 4096,
+            model_path = "org/model",
+            engram_precision = "BF16",
+            n_ctx = 4096,
             llama_extra_args = ["--lazy-mode", mode],
         )
         quote = asyncio.run(ri.estimate_memory(request, current_subject = "test"))
@@ -937,7 +941,7 @@ class TestEstimate:
         path = tmp_path / table.filename
         path.parent.mkdir()
         with path.open("wb") as f:
-            f.truncate(table.size_bytes)
+            extend_sparse(f, table.size_bytes)
         unreadable = asyncio.run(ri.estimate_memory(request, current_subject = "test"))
         assert not unreadable.available and not unreadable.lookup_table_on_disk
 

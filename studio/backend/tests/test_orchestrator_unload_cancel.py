@@ -3410,6 +3410,9 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
 
     backend = Path(__file__).resolve().parent.parent
     guarded = {
+        "core/systemone/fastflowlm.py",
+        "core/inference/tagging_gpu.py",
+        "core/inference/xdna_onnx.py",
         "core/data_recipe/packages.py",
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",

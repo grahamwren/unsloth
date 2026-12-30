@@ -404,6 +404,7 @@ async def _gated_start_load(
                 openai_errors = openai_errors,
                 hf_token = hf_token,
             )
+
             # Own task with a cap: a first-run native install can hold the gates for minutes
             async def start():
                 # The bounded gate entry, setup and exit can all run in

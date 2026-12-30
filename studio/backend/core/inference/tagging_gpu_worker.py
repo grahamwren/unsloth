@@ -37,7 +37,11 @@ class Unavailable(Exception):
     """A fixed code. Runtime messages can contain the owner's paths."""
 
 
-def send(stream, header, payload = b""):
+def send(
+    stream,
+    header,
+    payload = b"",
+):
     raw = json.dumps({**header, "bytes": len(payload)}).encode()
     stream.write(struct.pack("<I", len(raw)) + raw)
     stream.write(payload)
@@ -96,12 +100,15 @@ def onnx_session(ort, backend, path):
         settings = {"device_id": "0"}
         if backend == "cuda":
             # The defaults double the arena and tune convolutions with large scratch buffers.
-            settings.update(arena_extend_strategy = "kSameAsRequested", cudnn_conv_algo_search = "HEURISTIC")
+            settings.update(
+                arena_extend_strategy = "kSameAsRequested", cudnn_conv_algo_search = "HEURISTIC"
+            )
             getattr(ort, "preload_dlls", lambda: None)()
         providers = [(provider, settings)]
     else:
         devices = [
-            device for device in ort.get_ep_devices()
+            device
+            for device in ort.get_ep_devices()
             if device.ep_name in {provider, *plugin}
             and device.device.type == ort.OrtHardwareDeviceType.GPU
         ]
@@ -110,7 +117,9 @@ def onnx_session(ort, backend, path):
         options.add_provider_for_devices(devices[:1], {})
         providers = None
     # enable_fallback covers a second path that retries on the CPU in Python.
-    session = ort.InferenceSession(path, sess_options = options, providers = providers, enable_fallback = 0)
+    session = ort.InferenceSession(
+        path, sess_options = options, providers = providers, enable_fallback = 0
+    )
     session.disable_fallback()
     accepted = {provider, *(plugin or ())}
     if not accepted.intersection(session.get_providers()):
@@ -139,7 +148,12 @@ def open_onnx(header):
         return scores
 
     # Compile and allocate now, so readiness and the memory reading describe real inference.
-    run(np.zeros([size if isinstance(size, int) else 1 for size in ports["inputs"][0]["shape"]], np.float32))
+    run(
+        np.zeros(
+            [size if isinstance(size, int) else 1 for size in ports["inputs"][0]["shape"]],
+            np.float32,
+        )
+    )
     return run, {**ports, "runtime": ort.__version__}
 
 
@@ -164,8 +178,13 @@ def wd_model(torch, path, device, dtype):
     weights = load_file(path)
     with torch.device("meta"):
         model = timm.create_model(
-            "vit_base_patch16_224", num_classes = weights["head.weight"].shape[0], img_size = 448,
-            class_token = False, global_pool = "avg", fc_norm = False, act_layer = "gelu_tanh",
+            "vit_base_patch16_224",
+            num_classes = weights["head.weight"].shape[0],
+            img_size = 448,
+            class_token = False,
+            global_pool = "avg",
+            fc_norm = False,
+            act_layer = "gelu_tanh",
         )
     model.load_state_dict(weights, strict = True, assign = True)
     model = model.eval().to(device = device, dtype = dtype)
@@ -204,9 +223,14 @@ def open_torch(header):
 
     def infer(values, *kernels):
         # A named kernel fails if it is unavailable. PyTorch would otherwise pick another.
-        with sdpa_kernel(list(kernels) or [
-            SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH,
-        ]):
+        with sdpa_kernel(
+            list(kernels)
+            or [
+                SDPBackend.FLASH_ATTENTION,
+                SDPBackend.EFFICIENT_ATTENTION,
+                SDPBackend.MATH,
+            ]
+        ):
             return logits(values)
 
     chosen = (SDPBackend.FLASH_ATTENTION,) if header["flash"] else ()
@@ -229,7 +253,8 @@ def open_torch(header):
     return run, {
         "inputs": [{"name": "input", "type": "tensor(float)", "shape": [1, 448, 448, 3]}],
         "outputs": [{"name": "output", "type": "tensor(float)", "shape": shape}],
-        "runtime": torch.__version__, "device": torch.cuda.get_device_name(0),
+        "runtime": torch.__version__,
+        "device": torch.cuda.get_device_name(0),
         "attention": "flash" if chosen else "standard",
         "reserved_mib": torch.cuda.memory_reserved() >> 20,
     }
@@ -243,7 +268,6 @@ def torch_backends(torch):
 
 def probe_torch():
     import torch
-
     if find_spec("timm") is None or find_spec("safetensors") is None:
         return []
     return torch_backends(torch)
@@ -272,7 +296,11 @@ def sam3_features():
         return tuple(int(part) for part in re.findall(r"\d+", text or "")[:2])
 
     oldest = AOTRITON_TESTED.get(device_architecture(torch)) if torch.version.hip else None
-    if oldest and version(torch.version.hip) >= oldest[0] and version(torch.__version__) >= oldest[1]:
+    if (
+        oldest
+        and version(torch.version.hip) >= oldest[0]
+        and version(torch.__version__) >= oldest[1]
+    ):
         return [AOTRITON]
     return []
 
@@ -298,7 +326,11 @@ def open_sam3(header):
     local = {"local_files_only": True, "trust_remote_code": False}
     processor = Sam3Processor.from_pretrained(header["path"], **local)
     model, info = Sam3Model.from_pretrained(
-        header["path"], use_safetensors = True, dtype = dtype, output_loading_info = True, **local,
+        header["path"],
+        use_safetensors = True,
+        dtype = dtype,
+        output_loading_info = True,
+        **local,
     )
     # Transformers otherwise fills absent weights with random values and only warns.
     if info["missing_keys"] or info["mismatched_keys"]:
@@ -310,10 +342,14 @@ def open_sam3(header):
 
     def begin(header, payload):
         current.clear()
-        if any(len(ids) > SAM3_TOKENS for ids in processor.tokenizer(header["labels"])["input_ids"]):
+        if any(
+            len(ids) > SAM3_TOKENS for ids in processor.tokenizer(header["labels"])["input_ids"]
+        ):
             return {"fits": False}, b""
         image = Image.frombytes("RGB", header["size"], payload)
-        pixels = processor(images = image, return_tensors = "pt")["pixel_values"].to(TORCH_DEVICE, dtype)
+        pixels = processor(images = image, return_tensors = "pt")["pixel_values"].to(
+            TORCH_DEVICE, dtype
+        )
         text = processor(text = header["labels"], return_tensors = "pt").to(TORCH_DEVICE)
         current.update(vision = model.get_vision_features(pixel_values = pixels), text = text)
         torch.cuda.synchronize()  # Kernels run asynchronously. Reply only once the GPU is idle.
@@ -341,7 +377,10 @@ def open_sam3(header):
             raise Unavailable("failed")
         # One row per match: score, box as fractions of the image, then mask probabilities.
         rows = torch.cat([scores[best, None], boxes[best], masks.sigmoid().flatten(1)], dim = 1)
-        return {"matches": len(matches), "mask": list(masks.shape[1:])}, rows.cpu().numpy().tobytes()
+        return {
+            "matches": len(matches),
+            "mask": list(masks.shape[1:]),
+        }, rows.cpu().numpy().tobytes()
 
     def end(header, payload):
         current.clear()
@@ -372,7 +411,8 @@ def open_sam3(header):
         with sdpa_kernel(SDPBackend.MATH):
             reference = encode()
         if any(
-            not torch.isfinite(ours).all() or torch.nn.functional.cosine_similarity(ours, plain, dim = 0) < 0.99
+            not torch.isfinite(ours).all()
+            or torch.nn.functional.cosine_similarity(ours, plain, dim = 0) < 0.99
             for ours, plain in zip(accelerated, reference)
         ):
             raise Unavailable("flash")
@@ -380,15 +420,19 @@ def open_sam3(header):
     run({"op": "find", "label": 0, "threshold": 0.0, "limit": 50}, b"")
     run({"op": "end"}, b"")
     return run, {
-        "inputs": [], "outputs": [], "runtime": torch.__version__, "device": torch.cuda.get_device_name(0),
+        "inputs": [],
+        "outputs": [],
+        "runtime": torch.__version__,
+        "device": torch.cuda.get_device_name(0),
         # What this process may use. PyTorch still picks the kernel for each call.
-        "attention": AOTRITON if header["flash"] else "standard", "precision": str(dtype).removeprefix("torch."), "reserved_mib": torch.cuda.memory_reserved() >> 20,
+        "attention": AOTRITON if header["flash"] else "standard",
+        "precision": str(dtype).removeprefix("torch."),
+        "reserved_mib": torch.cuda.memory_reserved() >> 20,
     }
 
 
 def probe_sam3():
     import torch
-
     if any(find_spec(name) is None for name in ("torchvision", "safetensors", "transformers")):
         return []
     # Releases before SAM 3 lack this module.
@@ -396,7 +440,9 @@ def probe_sam3():
 
 
 ENGINES = {
-    "torch": (probe_torch, open_torch), "onnx": (probe_onnx, open_onnx), "sam3": (probe_sam3, open_sam3),
+    "torch": (probe_torch, open_torch),
+    "onnx": (probe_onnx, open_onnx),
+    "sam3": (probe_sam3, open_sam3),
 }
 FEATURES = {"sam3": sam3_features}
 
@@ -416,7 +462,6 @@ def failure(exc):
 
 def serve(requests, replies):
     import numpy as np
-
     run = None
     while (message := receive(requests)) is not None:
         header, payload = message
@@ -459,12 +504,20 @@ def check(engine, path, *options):
         run(values)
         times.append((time.monotonic() - start) * 1000)
     return {
-        **details, "backend": backend, "load_s": round(loaded, 2),
-        "median_ms": round(float(np.median(times)), 2), "p95_ms": round(float(np.percentile(times, 95)), 2),
+        **details,
+        "backend": backend,
+        "load_s": round(loaded, 2),
+        "median_ms": round(float(np.median(times)), 2),
+        "p95_ms": round(float(np.percentile(times, 95)), 2),
     }
 
 
-def check_sam3(path, image, *labels, repeat = 10):
+def check_sam3(
+    path,
+    image,
+    *labels,
+    repeat = 10,
+):
     """Load SAM 3, segment one image and time it. Images are read as stored, ignoring EXIF rotation."""
     import numpy as np
     import torch
@@ -475,7 +528,9 @@ def check_sam3(path, image, *labels, repeat = 10):
         raise Unavailable("provider-missing")
     start = time.monotonic()
     flash = backend == "rocm" and os.environ.get(FLASH_ENV) == "1"
-    run, details = open_sam3({"backend": backend, "path": path, "flash": flash, "limit_mib": 1 << 20})
+    run, details = open_sam3(
+        {"backend": backend, "path": path, "flash": flash, "limit_mib": 1 << 20}
+    )
     loaded = time.monotonic() - start
     torch.cuda.reset_peak_memory_stats()
     image, times = Image.open(image).convert("RGB"), {"image": [], "label": []}
@@ -492,15 +547,24 @@ def check_sam3(path, image, *labels, repeat = 10):
             times["label"].append((time.monotonic() - start) * 1000)
             height, width = reply["mask"]
             for row in np.frombuffer(data, np.float32).reshape(-1, 5 + height * width):
-                found.append({
-                    "label": label, "score": round(float(row[0]), 4),
-                    "box": [round(float(edge * side), 1) for edge, side in zip(row[1:5], image.size * 2)],
-                    "mask_area": round(float((row[5:] > 0.5).mean()), 6),
-                })
+                found.append(
+                    {
+                        "label": label,
+                        "score": round(float(row[0]), 4),
+                        "box": [
+                            round(float(edge * side), 1)
+                            for edge, side in zip(row[1:5], image.size * 2)
+                        ],
+                        "mask_area": round(float((row[5:] > 0.5).mean()), 6),
+                    }
+                )
     return {
-        **details, "backend": backend, "load_s": round(loaded, 2),
+        **details,
+        "backend": backend,
+        "load_s": round(loaded, 2),
         **{f"{name}_median_ms": round(float(np.median(taken)), 1) for name, taken in times.items()},
-        "peak_reserved_mib": torch.cuda.max_memory_reserved() >> 20, "segments": found,
+        "peak_reserved_mib": torch.cuda.max_memory_reserved() >> 20,
+        "segments": found,
     }
 
 

@@ -749,12 +749,14 @@ def test_monitor_tracks_the_server_that_acquired_each_render(monkeypatch, tmp_pa
 
     if pinned:
         monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
-    backend, rig = _auto_load(monkeypatch, tmp_path, sizes = SPILLS_ENCODER if pinned else FITS_ONE_CARD)
+    backend, rig = _auto_load(
+        monkeypatch, tmp_path, sizes = SPILLS_ENCODER if pinned else FITS_ONE_CARD
+    )
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": {0, 1}})
     monkeypatch.setattr(bk, "_sd_cpp_backend", backend)
-    monkeypatch.setattr(schedule, "inventory", lambda *_: [
-        {"id": f"gpu:{i}", "_ordinal": i} for i in (0, 1)
-    ])
+    monkeypatch.setattr(
+        schedule, "inventory", lambda *_: [{"id": f"gpu:{i}", "_ordinal": i} for i in (0, 1)]
+    )
 
     def render(prompt):
         with schedule.image_request():
@@ -767,8 +769,9 @@ def test_monitor_tracks_the_server_that_acquired_each_render(monkeypatch, tmp_pa
             second = workers.submit(render, "second")
             rig.wait(lambda: len(rig.entered) == 2)
             a, b = schedule.snapshot(None, [])["jobs"]
-            # The automatic primary has neither a mask nor a committed --backend pin.
-            assert a["resource_ids"] == (["gpu:0"] if pinned else [])
+            # Automatic replication also pins the primary through CUDA_VISIBLE_DEVICES.
+            assert rig.servers[0].env["CUDA_VISIBLE_DEVICES"] == "0"
+            assert a["resource_ids"] == ["gpu:0"]
             assert b["resource_ids"] == ["gpu:1"]
             assert a["model_id"] != b["model_id"]
             assert "separate" in a["reason"] and "separate" in b["reason"]

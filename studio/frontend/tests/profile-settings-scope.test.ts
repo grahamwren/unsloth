@@ -33,21 +33,21 @@ test("Settings and the sidebar share one profile after credential bootstrap", ()
   let providers = 0;
   const Gate = new Function(
     "React", "useState", "useRef", "useEffect", "RouteFallback",
-    "SettingsDialogMount", "TailscaleProfileProvider",
+    "SettingsDialogMount", "UsageDialogMount", "TailscaleProfileProvider",
     outputText + "\nreturn CredentialBootstrapGate;",
   )(
     { createElement, Fragment: jsx.Fragment }, () => [ready], () => ({}), () => {},
-    () => "loading", SettingsDialogMount,
+    () => "loading", SettingsDialogMount, () => null,
     ({ children }: { children: ReactNode }) =>
       createElement(Profile.Provider, { value: String(++providers) }, children),
   );
   const render = (active: boolean) =>
     renderToStaticMarkup(createElement(Gate, { active }, createElement(Sidebar)));
   assert.equal(render(true), "loading");
-  assert.equal(providers, 0);
-  ready = true;
-  assert.equal(render(true), "settings:1sidebar:1");
   assert.equal(providers, 1);
+  ready = true;
+  assert.equal(render(true), "settings:2sidebar:2");
+  assert.equal(providers, 2);
   assert.doesNotMatch(render(false), /settings:|loading/);
   assert.equal(root.match(/<TailscaleProfileProvider>/g)?.length, 1);
 });

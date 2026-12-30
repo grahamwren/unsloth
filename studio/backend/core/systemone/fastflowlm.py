@@ -141,9 +141,24 @@ def has_media_reference(value) -> bool:
     if not isinstance(value, dict):
         return False
     if value.get("type") in (
-        "audio", "image", "video", "audio_url", "image_url", "video_url", "input_image", "input_audio"
+        "audio",
+        "image",
+        "video",
+        "audio_url",
+        "image_url",
+        "video_url",
+        "input_image",
+        "input_audio",
     ) and value.keys() & {
-        "path", "url", "data", "audio", "image", "image_url", "audio_url", "input_audio", "video_url"
+        "path",
+        "url",
+        "data",
+        "audio",
+        "image",
+        "image_url",
+        "audio_url",
+        "input_audio",
+        "video_url",
     }:
         return True
     return any(has_media_reference(item) for item in value.values())
@@ -202,6 +217,8 @@ class DecisionAgent:
                 )
             )
             adopt_pid(self.process.pid)
+            if is_process_shutting_down():
+                raise NativeError("FastFlowLM load cancelled.")
             self._ready(checkpoint, cancelled)
         except BaseException:
             self.close()

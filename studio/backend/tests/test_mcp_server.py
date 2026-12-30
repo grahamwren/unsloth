@@ -77,7 +77,11 @@ SCHEMA_FACTS = [
     ("system_one", "parameters/properties/model/default", "default"),
     ("system_one", "parameters/properties/images/maxItems", 4),
     ("system_one", "parameters/properties/audio/maxItems", 8),
-    ("embed", "parameters/properties", lambda props: {"service_tier", "max_queue_ms"} <= props.keys()),
+    (
+        "embed",
+        "parameters/properties",
+        lambda props: {"service_tier", "max_queue_ms"} <= props.keys(),
+    ),
     ("generate_image", "output_schema/properties/images/type", "array"),
     ("generate_image", "output_schema/additionalProperties", False),
     ("generate_audio", "output_schema/additionalProperties", False),

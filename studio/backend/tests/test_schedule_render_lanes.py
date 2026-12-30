@@ -12,13 +12,16 @@ from hub.services.models.account_access import media_generation_slot
 
 @pytest.fixture
 def lanes(monkeypatch):
-    monkeypatch.setattr(schedule, "inventory", lambda *_: [
-        {"id": "gpu:7", "_ordinal": 0}, {"id": "gpu:3", "_ordinal": 1},
-    ])
+    monkeypatch.setattr(
+        schedule,
+        "inventory",
+        lambda *_: [
+            {"id": "gpu:7", "_ordinal": 0},
+            {"id": "gpu:3", "_ordinal": 1},
+        ],
+    )
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": {7}})
-    primary, replica = [
-        SimpleNamespace(repo_id = "org/secret", physical_gpu_id = i) for i in (7, 3)
-    ]
+    primary, replica = [SimpleNamespace(repo_id = "org/secret", physical_gpu_id = i) for i in (7, 3)]
     engine = SimpleNamespace(_state = primary)
     pool = sd_cpp_replicas.ReplicaPool(engine, primary, SimpleNamespace(cards = [1, 2]), 1)
     engine._replicas = pool
@@ -45,7 +48,8 @@ def test_distinct_servers_and_coalesced_riders(lanes, monkeypatch):
                     assert a["model_id"] != b["model_id"] == c["model_id"]
                     assert "shared" not in a["reason"] and "shared" in b["reason"]
                     assert [r["residents"][0]["id"] for r in full["resources"]] == [
-                        a["model_id"], b["model_id"],
+                        a["model_id"],
+                        b["model_id"],
                     ]
                     private = schedule.snapshot("alice", [])
                     assert private["jobs"][1]["resource_ids"] == ["gpu:3"]
@@ -59,7 +63,10 @@ def test_distinct_servers_and_coalesced_riders(lanes, monkeypatch):
 def test_split_parts_finish_independently(lanes):
     primary, replica, _ = lanes
     gallery = schedule.job("image", "private", "diffusion", 1, 1, 1)
-    with schedule.image_request(), schedule.image_batch((gallery["id"], *schedule.image_keys.get())):
+    with (
+        schedule.image_request(),
+        schedule.image_batch((gallery["id"], *schedule.image_keys.get())),
+    ):
         with schedule.render_slot(replica):
             with schedule.render_slot(primary):
                 both = schedule.snapshot(None, [gallery])["jobs"]
@@ -83,11 +90,14 @@ def test_committed_split_overrides_primary_only(native_video, monkeypatch):
     else:
         state.multi_gpu = split
     ordinals = {0: "gpu:7", 1: "gpu:3"}
-    monkeypatch.setattr(schedule, "inventory", lambda *_: [
-        {"id": key, "_ordinal": ordinal} for ordinal, key in ordinals.items()
-    ])
+    monkeypatch.setattr(
+        schedule,
+        "inventory",
+        lambda *_: [{"id": key, "_ordinal": ordinal} for ordinal, key in ordinals.items()],
+    )
     if native_video:
         from core.inference import video
+
         monkeypatch.setattr(video, "_backend", SimpleNamespace(_state = state))
         monkeypatch.setattr(video, "scheduled_clips", lambda: [("alice", "secret", 1, 1, False)])
         full = schedule.snapshot(None, [])
@@ -95,7 +105,7 @@ def test_committed_split_overrides_primary_only(native_video, monkeypatch):
         monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_backend", SimpleNamespace(_state = state))
         with schedule.image_request(), schedule.render_slot():
             full = schedule.snapshot(None, [])
-    row, = full["jobs"]
+    (row,) = full["jobs"]
     assert row["resource_ids"] == ["gpu:7", "gpu:3"]
     assert all(r["residents"][0]["id"] == row["model_id"] for r in full["resources"])
     assert "private" not in repr(full)
@@ -119,9 +129,9 @@ def test_applied_diffusers_split_includes_block_and_companion_cards(monkeypatch)
 def test_waiting_image_can_use_either_ready_replica_without_claiming_weights(lanes):
     _, _, lane = lanes
     pending = schedule.job("image", "queued", "diffusion", 2, 1)
-    row, = schedule.snapshot(None, [pending])["jobs"]
+    (row,) = schedule.snapshot(None, [pending])["jobs"]
     assert set(row["resource_ids"]) == {"gpu:7", "gpu:3"}
     assert "model_id" not in row
     lane.status = "dead"
-    row, = schedule.snapshot(None, [pending])["jobs"]
+    (row,) = schedule.snapshot(None, [pending])["jobs"]
     assert row["resource_ids"] == ["gpu:7"]

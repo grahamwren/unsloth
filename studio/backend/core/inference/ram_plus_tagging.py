@@ -61,7 +61,6 @@ def ram_input(image):
 
 def ram_scores(logits):
     import numpy as np
-
     if not np.all(np.isfinite(logits)):
         raise ValueError("Invalid RAM++ logits")
     return 1 / (1 + np.exp(-logits))

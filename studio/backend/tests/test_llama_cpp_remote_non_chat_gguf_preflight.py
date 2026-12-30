@@ -626,7 +626,7 @@ def test_the_route_asks_before_it_takes_the_gpu():
 
     src = _inspect.getsource(inference_routes)
     refusal = src.index("non_chat_gguf_refusal_for_intent")
-    acquire = src.index("lambda: gguf_load_stack.enter_context(chat_load_in_flight())")
+    acquire = src.index("gguf_load_stack.enter_context(chat_load_in_flight())")
     assert refusal < acquire
 
 

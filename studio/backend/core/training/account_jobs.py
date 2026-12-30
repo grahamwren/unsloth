@@ -258,7 +258,14 @@ def init_job_owner(
         _services.add(service)
 
 
-def note_training_worker(service, kind, proc, *, config = None, replacing = None):
+def note_training_worker(
+    service,
+    kind,
+    proc,
+    *,
+    config = None,
+    replacing = None,
+):
     # prepare_gpu_selection already resolved the parent's physical ids. Never
     # remap through child ordinals. The schedule filters against physical inventory.
     config = config or {}

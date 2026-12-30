@@ -1916,7 +1916,6 @@ class DiffusionTrainingStartRequest(BaseModel):
     def _check_zimage_adapter(self):
         if self.zimage_training_adapter != "off":
             from core.training.diffusion_zimage_adapter import validate_adapter
-
             validate_adapter(self.zimage_training_adapter, self.base_model, self.model_family)
         return self
 

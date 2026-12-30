@@ -48,13 +48,23 @@ def inventory(monkeypatch):
     from routes import system_live
 
     monkeypatch.setattr(system_live, "cpu_name", lambda: "Test CPU")
-    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
-        "index_kind": "physical",
-        "devices": [{"index": 3, "name": "Test GPU", "memory_total_gb": 24, "uuid": "secret"}],
-    })
-    monkeypatch.setattr(npu, "detect_amd_npu", lambda: {
-        "present": True, "name": "Test NPU", "device_node": "secret",
-    })
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {
+            "index_kind": "physical",
+            "devices": [{"index": 3, "name": "Test GPU", "memory_total_gb": 24, "uuid": "secret"}],
+        },
+    )
+    monkeypatch.setattr(
+        npu,
+        "detect_amd_npu",
+        lambda: {
+            "present": True,
+            "name": "Test NPU",
+            "device_node": "secret",
+        },
+    )
     schedule.inventory.cache_clear()
     yield
     schedule.inventory.cache_clear()
@@ -66,8 +76,11 @@ def test_route_visibility_redaction_and_stable_ids(inventory, monkeypatch):
     queue._jobs.append(gpu_scheduler._Job("video", ALICE.account_id, frozenset({3, 4}), False, 10))
     with (
         active_generations.ActiveGeneration(
-            threading.Event(), account_id = ALICE.account_id, model = "secret-model",
-            thread_id = "secret-thread", run_id = "secret-run",
+            threading.Event(),
+            account_id = ALICE.account_id,
+            model = "secret-model",
+            thread_id = "secret-thread",
+            run_id = "secret-run",
         ) as chat,
         active_generations.ActiveGeneration(threading.Event(), external = True, kind = "external"),
         inference._TrackedCancel(threading.Event(), gpu = False),
@@ -82,8 +95,14 @@ def test_route_visibility_redaction_and_stable_ids(inventory, monkeypatch):
         assert [row["kind"] for row in full["resources"]] == ["cpu", "gpu", "npu"]
         assert "secret" not in repr(full) and chat._handle not in repr(full)
         lease, local, npu = full["jobs"]
-        assert lease == dict(id = lease["id"], kind = "video", state = "waiting", age_s = 10,
-                             running_s = None, resource_ids = ["gpu:3"])
+        assert lease == dict(
+            id = lease["id"],
+            kind = "video",
+            state = "waiting",
+            age_s = 10,
+            running_s = None,
+            resource_ids = ["gpu:3"],
+        )
         assert local["resource_ids"] == [] and local["running_s"] == local["age_s"]
         assert npu["resource_ids"] == ["npu"]
         assert len({row["id"] for row in full["jobs"]}) == 3
@@ -92,7 +111,10 @@ def test_route_visibility_redaction_and_stable_ids(inventory, monkeypatch):
         assert mine["scope"] == "account"
         assert [j["kind"] for j in mine["jobs"]] == ["video", "chat"]
         assert [r["kind"] for r in mine["resources"]] == ["cpu", "gpu"]
-        for response in (api.get(PATH), owner.get(PATH, headers = {"authorization": "Bearer sk-unsloth-test"})):
+        for response in (
+            api.get(PATH),
+            owner.get(PATH, headers = {"authorization": "Bearer sk-unsloth-test"}),
+        ):
             assert response.json()["scope"] == "account"
             assert len(response.json()["jobs"]) == 1
         assert user.get("/api/inference/gpu-queue").json() == {
@@ -128,9 +150,13 @@ def test_media_and_workers(inventory, monkeypatch):
         ImageJob("secret3", "owner", OWNER, None, status = "done"),
     ]
     monkeypatch.setattr(inference, "_image_queue", queue)
-    monkeypatch.setattr(video, "_VIDEO_QUEUE", [
-        SimpleNamespace(id = "secret4", account = ALICE, created_at = time.time()),
-    ])
+    monkeypatch.setattr(
+        video,
+        "_VIDEO_QUEUE",
+        [
+            SimpleNamespace(id = "secret4", account = ALICE, created_at = time.time()),
+        ],
+    )
     proc = SimpleNamespace(is_alive = lambda: True)
     service = SimpleNamespace(_proc = proc)
     monkeypatch.setattr(account_jobs, "_services", [service])
@@ -140,8 +166,11 @@ def test_media_and_workers(inventory, monkeypatch):
             jobs = owner.get(PATH).json()["jobs"]
             assert "secret" not in repr(jobs)
             assert [(j["kind"], j["state"]) for j in jobs] == [
-                ("export", "running"), ("video", "waiting"),
-                ("diffusion", "running"), ("diffusion", "waiting"), ("training", "running"),
+                ("export", "running"),
+                ("video", "waiting"),
+                ("diffusion", "running"),
+                ("diffusion", "waiting"),
+                ("training", "running"),
             ]
             assert jobs[0]["resource_ids"] == ["cpu"]
             assert jobs[2]["resource_ids"] == jobs[3]["resource_ids"] == ["gpu:3"]
@@ -168,12 +197,12 @@ async def test_chat_reservation_stays_waiting_until_lease_taken(monkeypatch, off
     tracker = inference._TrackedCancel(threading.Event())
     await tracker.admit(second)
     try:
-        waiting, = active_generations.schedule(None)
+        (waiting,) = active_generations.schedule(None)
         assert waiting["state"] == "waiting" and waiting["running_s"] is None
         assert queue.snapshot().queued == 1
         first.cancel()
         lease = await second.wait(1)
-        active, = active_generations.schedule(None)
+        (active,) = active_generations.schedule(None)
         assert active["id"] == waiting["id"] and active["state"] == "running"
         assert active["resource_ids"] == resources
         assert active["age_s"] >= active["running_s"] >= 0
@@ -189,19 +218,25 @@ def test_video_handoff_and_cpu_encode(monkeypatch):
     entry = SimpleNamespace(id = "secret", account = ALICE, created_at = now - 5)
     monkeypatch.setattr(video, "_VIDEO_QUEUE", [entry])
     backend = SimpleNamespace(
-        _lock = threading.Lock(), _generate_job_active = False, _encode_tail = None,
-        _generate_job_account = ALICE.account_id, _gen_video_id = entry.id,
-        _schedule_started_at = now, _job_riders_locked = lambda: [],
+        _lock = threading.Lock(),
+        _generate_job_active = False,
+        _encode_tail = None,
+        _generate_job_account = ALICE.account_id,
+        _gen_video_id = entry.id,
+        _schedule_started_at = now,
+        _job_riders_locked = lambda: [],
     )
     monkeypatch.setattr(engine, "_backend", backend)
-    waiting, = video.video_schedule(None)
+    (waiting,) = video.video_schedule(None)
     backend._generate_job_active = True
-    active, = video.video_schedule(ALICE.account_id)
+    (active,) = video.video_schedule(ALICE.account_id)
     assert active["state"] == "running" and active["id"] == waiting["id"]
     assert video.video_schedule("owner") == []
     backend._generate_job_active = False
-    backend._encode_tail = SimpleNamespace(account = ALICE.account_id, video_id = entry.id, started_at = now)
-    tail, = video.video_schedule(None)
+    backend._encode_tail = SimpleNamespace(
+        account = ALICE.account_id, video_id = entry.id, started_at = now
+    )
+    (tail,) = video.video_schedule(None)
     assert tail["id"] == active["id"] and tail["resource_ids"] == ["cpu"]
 
 
@@ -223,10 +258,10 @@ def test_unknown_placement_and_unavailable_hardware(inventory, monkeypatch):
 def test_supervisor_refresh_keeps_npu_placement_and_single_identity():
     event = threading.Event()
     with active_generations.ActiveGeneration(event, run_id = "secret"):
-        before, = active_generations.schedule(None)
+        (before,) = active_generations.schedule(None)
         with inference._TrackedCancel(event, run_id = "secret", gpu = False):
             with active_generations.ActiveGeneration(event, run_id = "secret"):
-                after, = active_generations.schedule(None)
+                (after,) = active_generations.schedule(None)
                 assert after["id"] == before["id"] and after["resource_ids"] == ["npu"]
     assert not active_generations.schedule(None)
 
@@ -240,10 +275,10 @@ def test_training_retry_preserves_identity_and_original_account(monkeypatch):
         account_jobs.note_training_worker(service, "training", proc)
     finally:
         reset_account(token)
-    before, = account_jobs.training_schedule(ALICE.account_id)
+    (before,) = account_jobs.training_schedule(ALICE.account_id)
     service._proc = SimpleNamespace(is_alive = lambda: True)
     account_jobs.note_training_worker(service, "training", service._proc, replacing = proc)
-    after, = account_jobs.training_schedule(ALICE.account_id)
+    (after,) = account_jobs.training_schedule(ALICE.account_id)
     assert after["id"] == before["id"] and not account_jobs.training_schedule("owner")
 
 
@@ -259,17 +294,17 @@ async def test_stream_reserves_after_registration_and_messages_before_registrati
         with active_generations.ActiveGeneration(event, run_id = "session"):
             with active_generations.ActiveGeneration(event, run_id = "session") as borrowed:
                 borrowed.attach_reservation(second, llama)
-                waiting, = active_generations.schedule(None)
+                (waiting,) = active_generations.schedule(None)
                 assert waiting["state"] == "waiting"
         key = active_generations.begin_messages(event, second, llama)
         try:
-            waiting, = active_generations.schedule(None)
+            (waiting,) = active_generations.schedule(None)
             assert waiting["state"] == "waiting"
             assert not active_generations.snapshot()
             first.cancel()
             lease = await second.wait(1)
             with active_generations.ActiveGeneration(event, kind = "messages"):
-                row, = active_generations.schedule(None)
+                (row,) = active_generations.schedule(None)
                 assert row["id"] == waiting["id"] and row["state"] == "running"
                 assert row["resource_ids"] == ["cpu"]
             lease.release()
@@ -283,7 +318,6 @@ async def test_stream_reserves_after_registration_and_messages_before_registrati
 
 def test_image_requests_wait_for_render_and_batch_members_share_the_slot():
     from hub.services.models.account_access import media_generation_slot
-
     with schedule.image_request():
         first = schedule.image_keys.get()
         with schedule.image_request():
@@ -302,14 +336,25 @@ def test_image_requests_wait_for_render_and_batch_members_share_the_slot():
 def test_single_apple_gpu_placement(inventory, monkeypatch, backend):
     from utils.hardware import hardware
 
-    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
-        "backend": backend, "devices": [{"index": 0, "index_kind": "relative", "name": "Apple"}],
-    })
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {
+            "backend": backend,
+            "devices": [{"index": 0, "index_kind": "relative", "name": "Apple"}],
+        },
+    )
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": {0}})
-    llama = SimpleNamespace(_gpu_offload_active = True, gpu_footprint_gb = lambda: None,
-                            vulkan_gpu_footprint_gb = lambda: None)
-    with active_generations.ActiveGeneration(threading.Event()) as chat, schedule.running("diffusion"):
+    llama = SimpleNamespace(
+        _gpu_offload_active = True,
+        gpu_footprint_gb = lambda: None,
+        vulkan_gpu_footprint_gb = lambda: None,
+    )
+    with (
+        active_generations.ActiveGeneration(threading.Event()) as chat,
+        schedule.running("diffusion"),
+    ):
         chat.attach_reservation(None, llama)
         result = schedule.snapshot(None, [])
-        gpu, = [r for r in result["resources"] if r["kind"] == "gpu"]
+        (gpu,) = [r for r in result["resources"] if r["kind"] == "gpu"]
         assert [row["resource_ids"] for row in result["jobs"]] == [[gpu["id"]], [gpu["id"]]]

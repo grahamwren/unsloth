@@ -4642,7 +4642,11 @@ def _rocm_linux_sysfs_vram_by_pci_gb() -> dict[str, tuple[float, float]]:
 
 
 def rocm_linux_memory_heap(
-    hip: float, vram: float, gtt: float, *, allow_combined: bool = False
+    hip: float,
+    vram: float,
+    gtt: float,
+    *,
+    allow_combined: bool = False,
 ) -> Optional[str]:
     """Closest measured amdgpu heap to the HIP total, in matching units. VRAM wins ties."""
     if hip <= 0:
@@ -6137,7 +6141,9 @@ def _rocm_linux_sysfs_vram_by_index(
     if not pci_by_index:
         return {}
     vram_by_pci = _rocm_linux_sysfs_vram_by_pci_gb()
-    return {index: (bdf, *vram_by_pci[bdf]) for index, bdf in pci_by_index.items() if bdf in vram_by_pci}
+    return {
+        index: (bdf, *vram_by_pci[bdf]) for index, bdf in pci_by_index.items() if bdf in vram_by_pci
+    }
 
 
 def _lone_intel_xpu_pci_id(root: str = "/sys/class/drm") -> Optional[str]:
@@ -6232,7 +6238,10 @@ def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> D
         gtt = 0
         if bdf in paths:
             try:
-                gtt = int(Path(paths[bdf], "mem_info_gtt_total").read_text()) / 1024**3
+                gtt = (
+                    int(Path(paths[bdf], "mem_info_gtt_total").read_text(encoding = "utf-8"))
+                    / 1024**3
+                )
             except (OSError, ValueError):
                 pass
         pool = rocm_linux_memory_heap(hip, sysfs_total, gtt, allow_combined = True)

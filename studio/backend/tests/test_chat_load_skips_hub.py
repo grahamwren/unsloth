@@ -547,7 +547,9 @@ def test_a_load_that_gave_up_reads_no_projector_header(hub):
 
 
 def test_the_load_route_is_covered():
-    route = inf._load_model_impl.__wrapped__
+    route = inf._load_model_impl
+    while hasattr(route, "__wrapped__") and route.__globals__["__name__"] != hub_replay.__name__:
+        route = route.__wrapped__
     assert route.__globals__["__name__"] == hub_replay.__name__
 
 

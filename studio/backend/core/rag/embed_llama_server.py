@@ -629,7 +629,13 @@ class LlamaServerBackend:
         if LlamaCppBackend._is_sycl_only_backend():
             return True
         from core.inference.compute_placement import (
-            Device, MemoryPool, Requirements, Resource, Status, Workload, place,
+            Device,
+            MemoryPool,
+            Requirements,
+            Resource,
+            Status,
+            Workload,
+            place,
         )
 
         # Backend-visible indices are local to this probe. The child controls
@@ -1389,7 +1395,6 @@ class LlamaServerBackend:
 
     def _drop_idle_projector(self) -> None:
         from core.inference.gpu_scheduler import EmbeddingBusy
-
         idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
         while True:
             wait = self._media_last_used + idle - time.monotonic()
