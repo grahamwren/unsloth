@@ -16,7 +16,7 @@ async def require_credential(
     keyless: bool = Depends(authenticated_without_credential),
 ):
     if keyless:
-        raise HTTPException(401, "Image tagging requires authentication.")
+        raise HTTPException(401, "Image analysis requires authentication.")
 
 
 router = APIRouter(prefix = "/images", dependencies = [Depends(require_credential), Depends(get_current_subject)])
@@ -29,33 +29,32 @@ def taggers():
     return image_tagging.catalog()
 
 
-async def read_body(request):
+async def _parse_body(request, schema):
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > image_tagging.MAX_BODY:
-            raise HTTPException(413, "Image tagging request exceeds 8 MiB.")
+            raise HTTPException(413, "Image analysis request exceeds 8 MiB.")
         body.extend(chunk)
     try:
-        return image_tagging.TagRequest.model_validate_json(body)
+        return schema.model_validate_json(body)
     except ValidationError:
         # Pydantic error details may include the entire data URL.
-        raise HTTPException(422, "Invalid image tagging request.") from None
+        raise HTTPException(422, "Invalid image analysis request.") from None
 
 
-@router.post("/tags", response_model = image_tagging.TagResult, openapi_extra = {"requestBody": {
-    "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
-}})
-async def tags(request: Request):
-    """Classify a PNG or JPEG data URL, returning independent tags and all rating scores."""
+async def read_body(request: Request, schema):
     if not _readers.acquire(blocking = False):
-        raise HTTPException(429, "Too many tagging uploads. Retry later.")
+        raise HTTPException(429, "Too many image uploads. Retry later.")
     try:
-        body = await asyncio.wait_for(read_body(request), timeout = 30)
+        return await asyncio.wait_for(_parse_body(request, schema), timeout = 30)
     except asyncio.TimeoutError:
         raise HTTPException(408, "Image upload timed out.") from None
     finally:
         _readers.release()
 
+
+async def run_vision(request: Request, kind: str, model, work):
+    """Schedule local image analysis and retain the CPU slot until the worker exits."""
     cancellation = image_tagging.Cancellation()
 
     async def watch_disconnect():
@@ -65,12 +64,16 @@ async def tags(request: Request):
                 cancellation.cancel()
                 return
 
+    def execute():
+        cancellation.check()
+        result = work(cancellation)
+        cancellation.check()
+        return result
+
     watcher = asyncio.create_task(watch_disconnect())
     try:
         return await scheduler.run(
-            "image-tagging", lambda: image_tagging.predict(body, cancellation),
-            cpu = True, timeout = 30, check = cancellation.check,
-            model = body.model if body.model in image_tagging.TAGGERS else None,
+            kind, execute, model = model, cpu = True, timeout = 30, check = cancellation.check,
         )
     except asyncio.CancelledError:
         cancellation.cancel()
@@ -78,3 +81,15 @@ async def tags(request: Request):
     finally:
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions = True)
+
+
+@router.post("/tags", response_model = image_tagging.TagResult, openapi_extra = {"requestBody": {
+    "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
+}})
+async def tags(request: Request):
+    """Classify a PNG or JPEG data URL, returning independent tags and any supported ratings."""
+    body = await read_body(request, image_tagging.TagRequest)
+    return await run_vision(
+        request, "image-tagging", body.model if body.model in image_tagging.TAGGERS else None,
+        lambda cancellation: image_tagging.predict(body, cancellation),
+    )

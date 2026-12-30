@@ -225,6 +225,18 @@ class TestMaxBodyMiddleware:
         assert accepted.status_code == 200
         assert accepted.json()["total"] == 128
 
+    @pytest.mark.parametrize("endpoint", ["tags", "segments"])
+    def test_vision_upload_limits(self, main_module, endpoint):
+        from core.inference.image_tagging import MAX_BODY
+
+        path = f"/v1/images/{endpoint}"
+        assert path in main_module._CHUNKED_UPLOAD_EXACT_PATHS
+        assert path in main_module._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS
+        for url in (path, path + "/"):
+            assert main_module._get_request_body_max_bytes(url) == MAX_BODY
+            assert main_module._get_upload_passthrough_request_max_bytes(url) == MAX_BODY
+        assert path + "/extra" not in main_module._CHUNKED_UPLOAD_EXACT_PATHS
+
     def test_stt_routes_use_audio_specific_caps(self, main_module):
         from utils.upload_limits import (
             STT_AUDIO_JSON_MAX_BYTES,

@@ -30,7 +30,7 @@ _active = ContextVar("schedule_history", default = None)
 _logger = logging.getLogger(__name__)
 _KINDS = {
     "audio", "chat", "decision", "decisions", "diffusion", "embedding", "export", "training",
-    "image-training", "image-tagging", "video", "model-load", "image-load", "video-load", "stt-load",
+    "image-training", "image-tagging", "image-segmentation", "video", "model-load", "image-load", "video-load", "stt-load",
 }
 _MEMORY = "Insufficient memory. Free memory or try a smaller model."
 _REASONS = {

@@ -1858,9 +1858,10 @@ _BODY_UPLOAD_PASSTHROUGH_PREFIXES = (
     *_DATASET_UPLOAD_PASSTHROUGH_PREFIXES,
     _DATA_RECIPE_UNSTRUCTURED_UPLOAD_PASSTHROUGH_PREFIX,
 )
+_VISION_UPLOAD_PATHS = ("/v1/images/tags", "/v1/images/segments")
 # Exact match keeps sibling JSON routes capped.
 _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
-    "/v1/images/tags",
+    *_VISION_UPLOAD_PATHS,
     _DIFFUSION_DATASET_UPLOAD_PATH,
     *_AUDIO_INPUT_UPLOAD_PATHS,
     *_STT_MULTIPART_UPLOAD_PATHS,
@@ -1871,11 +1872,11 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     _OPENAI_FILES_UPLOAD_PATH,
 )
 # Pre-auth: only small capped uploads may omit Content-Length.
-_CHUNKED_UPLOAD_EXACT_PATHS = (*_VIDEO_MULTIPART_UPLOAD_PATHS, "/v1/images/tags")
+_CHUNKED_UPLOAD_EXACT_PATHS = (*_VIDEO_MULTIPART_UPLOAD_PATHS, *_VISION_UPLOAD_PATHS)
 
 
 def _get_upload_passthrough_request_max_bytes(path: str) -> int:
-    if path.rstrip("/") == "/v1/images/tags":
+    if path.rstrip("/") in _VISION_UPLOAD_PATHS:
         from core.inference.image_tagging import MAX_BODY
         return MAX_BODY
     if path.startswith(_DATA_RECIPE_UNSTRUCTURED_UPLOAD_PASSTHROUGH_PREFIX):
@@ -1911,7 +1912,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
-    if path.rstrip("/") == "/v1/images/tags":
+    if path.rstrip("/") in _VISION_UPLOAD_PATHS:
         from core.inference.image_tagging import MAX_BODY
         return MAX_BODY
     if FRAME_UPLOAD_PATH.fullmatch(path):
