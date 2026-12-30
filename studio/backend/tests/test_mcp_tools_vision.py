@@ -458,6 +458,30 @@ def real_studio(owner_auth, monkeypatch):
         )
 
 
+def test_mcp_uses_the_owner_enabled_gpu_segmenter_by_default(real_studio, monkeypatch, tmp_path):
+    from core.inference import sam3
+    from core.inference.compute_placement import Device, Resource
+
+    _, call = real_studio
+    gpu = Resource(Device("local", "gpu:0"), "sam3", "rocm", "gpu:0")
+    monkeypatch.setattr(sam3, "enabled", lambda: tmp_path)
+    monkeypatch.setattr(sam3, "gpu_target", lambda: gpu)
+
+    def predict(request, cancellation, target):
+        assert request.model == sam3.MODEL and target is gpu
+        row = _segment()
+        del row["mask_score"]
+        return _segmented(row, model = sam3.MODEL, device = "gpu")
+
+    monkeypatch.setattr(sam3, "predict", predict)
+    result = call("segment_image", labels = ["cat"], service_tier = "flex")
+    assert not result["isError"], result
+    found = result["structuredContent"]
+    assert (found["model"], found["device"], found["service_tier"]) == (sam3.MODEL, "gpu", "flex")
+    assert found["segments"][0]["mask_score"] is None
+    assert result["content"][1]["mimeType"] == "image/png"
+
+
 def test_the_real_routes_accept_every_field_and_report_the_applied_tier(real_studio, monkeypatch):
     app, call = real_studio
     monkeypatch.setenv(PRIORITY_LIMIT_ENV, "0")
