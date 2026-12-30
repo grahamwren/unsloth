@@ -25,7 +25,9 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
+import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
 import {
@@ -53,7 +55,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { BulbIcon } from "@/lib/bulb-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { TextToSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo, useDeferredValue, useMemo } from "react";
@@ -64,8 +66,10 @@ import { useTemplateReasoning } from "../hooks/use-template-reasoning";
 import {
   type HubModelRunSelection,
   hubModelRunsOnAudioPage,
+  hubSelectionRunsInChat,
   isEmbeddingOnly,
   isHubModelRunEligible,
+  ownFileProblem,
 } from "../lib/model-run-selection";
 import {
   fp8MayRunDequantized,
@@ -73,7 +77,10 @@ import {
   isMlxId,
   namedOrTaggedMlx,
 } from "../lib/format-filters";
+import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { shownTaskTag } from "../lib/own-media-model";
+import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -103,7 +110,9 @@ export function ViewRepositoryButton({
   const online = useOnlineStatus();
   const hfEndpoint = useHfEndpoint();
   const hubName = useHubName();
-  const url = useHubPageUrl(`${hfEndpoint}/${isDataset ? "datasets/" : ""}${repoId}`);
+  const url = useHubPageUrl(
+    `${hfEndpoint}/${isDataset ? "datasets/" : ""}${audioCppHubPath(repoId) ?? repoId}`,
+  );
   const baseClass =
     "inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors";
   const icon = (
@@ -211,8 +220,8 @@ export function StatRow({
   );
 }
 
-export function StatGrid({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
+export function StatGrid({ hidden, children }: { hidden?: boolean; children: React.ReactNode }) {
+  return hidden ? null : <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
 }
 
 export function InspectorDownloadSlot({ children }: { children: React.ReactNode }) {
@@ -307,8 +316,8 @@ const TASK_ICONS: Record<string, IconSvgElement> = {
   "text-to-video": Video01Icon,
   "image-to-video": Video01Icon,
   "automatic-speech-recognition": Mic01Icon,
-  "text-to-speech": TextToSpeechIcon,
-  "text-to-audio": TextToSpeechIcon,
+  "text-to-speech": AiSpeechIcon,
+  "text-to-audio": AiSpeechIcon,
   "audio-to-audio": AudioWave01Icon,
   "audio-text-to-text": AudioWave01Icon,
   translation: TranslateIcon,
@@ -340,9 +349,8 @@ function ModelStatusChips({
     unslothSupport.status === "unsupported" &&
     !unslothSupport.supportedIn;
   const showVllm = !isDataset && unslothSupport.supportedIn === "vllm";
-  // The format-unsupported chip already explains itself; this one covers the
-  // supported-format model a chat-only host still can't run.
   const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const needsPyTorch = usePlatformStore((s) => s.chatOnlyReason === "no_torch");
   const showVram = !isDataset && vramInfo && !isGguf;
   const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
   if (!showUnsupported && !showChatOnly && !showVram && !showVllm && !showFp8Dequant)
@@ -426,7 +434,7 @@ function ModelStatusChips({
         <Tooltip>
           <TooltipTrigger asChild={true}>
             <span tabIndex={0} className="inline-flex outline-none">
-              <StatusChip tone="warning" label="GGUF-only device" />
+              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : "GGUF-only device"} />
             </span>
           </TooltipTrigger>
           <TooltipContent
@@ -434,8 +442,9 @@ function ModelStatusChips({
             sideOffset={6}
             className="tooltip-compact max-w-xs"
           >
-            This device has no supported GPU or usable MLX, so only GGUF models
-            can run here.
+            {needsPyTorch
+              ? "This install has no PyTorch, so it runs GGUF models. Settings > General > Install type adds it."
+              : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               Still downloadable to your Hugging Face cache.
             </span>
@@ -580,8 +589,9 @@ export const ModelInspector = memo(function ModelInspector({
         ) !== null
       : false,
   );
-  const readmeRepoId =
-    model?.hubRepoId ?? (isDataset ? null : (model?.baseModelHubId ?? null));
+  const readmeRepoId = isAudioCppFolderId(model?.hubRepoId)
+    ? null
+    : (model?.hubRepoId ?? (isDataset ? null : (model?.baseModelHubId ?? null)));
   const readmeSubject = isDataset
     ? "dataset"
     : model?.hubRepoId
@@ -595,9 +605,13 @@ export const ModelInspector = memo(function ModelInspector({
   const supportTagsKey = model?.tags?.join("\0") ?? "";
   const supportLibraryName = model?.libraryName;
   const supportQuantMethod = model?.quantMethod;
+  const audioUnsupported = model?.audioUnsupported;
+  const runsAudio = Boolean(model?.audioTools?.length);
   const vllmAvailable = useVllmAvailable();
   const vllmPlatform = useVllmPlatform();
   const unslothSupport = useMemo<UnslothSupport>(() => {
+    if (audioUnsupported) return { status: "unsupported", reason: audioUnsupported };
+    if (runsAudio) return { status: "supported", reason: null };
     return classifyUnslothSupport({
       modelId: supportModelId,
       pipelineTag: supportPipelineTag,
@@ -609,6 +623,8 @@ export const ModelInspector = memo(function ModelInspector({
       vllmPlatform,
     });
   }, [
+    audioUnsupported,
+    runsAudio,
     vllmAvailable,
     vllmPlatform,
     deviceType,
@@ -620,7 +636,7 @@ export const ModelInspector = memo(function ModelInspector({
   ]);
 
   const reasoningProbeId =
-    !model || isDataset
+    !model || isDataset || runsAudio
       ? null
       : model.isLocal && model.localSource !== "hf_cache"
         ? model.path
@@ -685,16 +701,23 @@ export const ModelInspector = memo(function ModelInspector({
     ) : (
       "Downloads"
     );
-  const taskLabel = formatPipelineTag(model.pipelineTag) ?? "General";
+  const taskTag = shownTaskTag(model);
+  const taskLabel = formatPipelineTag(taskTag) ?? "General";
   const licenseLabel = model.license ?? "N/A";
   const baseModelSearchTerm = model.baseModelHubId ?? model.baseModel ?? null;
   const paramsLabel = model.totalParams
     ? formatCompact(model.totalParams)
     : "N/A";
-  // Media models use a separate runtime, so the llama.cpp memory estimate does
-  // not describe their load.
+  // The llama.cpp memory estimate does not describe media-runtime loads.
   const mediaTask = taskForMediaPick(model.pipelineTag, model.task);
-  const mediaPage = studioPageForTask(mediaTask ?? undefined);
+  const mediaPage =
+    runsAudio || audioUnsupported
+      ? undefined
+      : mediaTask
+        ? studioPageForTask(mediaTask)
+        : model.isGguf
+          ? undefined
+          : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -724,7 +747,16 @@ export const ModelInspector = memo(function ModelInspector({
   const runAction =
     runEligible && onRun
       ? (selection: HubModelRunSelection) =>
-          onRun(selection, audioPage ? "audio" : mediaPage)
+          onRun(
+            selection,
+            audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
+          )
+      : undefined;
+  // The inventory may not list a model whose weights lie in another repository; the card's plan knows.
+  const mediaRunPage = audioPage ? "audio" : mediaPage;
+  const plannedRunAction =
+    onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
+      ? () => onRun({}, mediaRunPage)
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -789,11 +821,16 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
+                icon={TASK_ICONS[taskTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
               {taskLabel}
+            </span>
+          )}
+          {model.mediaFamily && (
+            <span className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              {familyLabel(model.mediaFamily)}
             </span>
           )}
           {model.private && <AccessChip label="Private" />}
@@ -845,12 +882,15 @@ export const ModelInspector = memo(function ModelInspector({
             <LocalOnDeviceCard
               showMemoryBar={!runsOnMediaRuntime}
               modelId={model.id}
+              inventoryId={model.inventoryId}
               displayName={model.title}
               repoId={model.hubRepoId}
               sourceLabel={model.owner === model.sourceLabel ? "" : model.sourceLabel}
               source={model.localSource ?? "custom"}
               isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
+              sizeBytes={model.cachedBytes}
+              problem={ownFileProblem(model)}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
               modelFormat={model.modelFormat}
@@ -887,7 +927,7 @@ export const ModelInspector = memo(function ModelInspector({
             <DownloadSection
               showMemoryBar={!runsOnMediaRuntime}
               mediaPage={mediaPage}
-              assetRuntime={mediaPage ?? (["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
+              assetRuntime={mediaPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
               repoId={model.isLocal ? (model.hubRepoId ?? model.id) : model.id}
               isGguf={model.isGguf}
               {...downloadState}
@@ -897,6 +937,8 @@ export const ModelInspector = memo(function ModelInspector({
               activeQuant={isActive ? (activeGgufVariant ?? null) : null}
               preferredGgufFile={preferredGgufFile}
               preferredGgufFileIntent={preferredGgufFileIntent}
+              startQuant={model.audioStartQuant}
+              startTool={model.audioStartTool}
               isLoadingThisModel={isLoadingThisModel}
               gpuGb={gpuGb}
               gpuCount={gpuCount}
@@ -909,6 +951,7 @@ export const ModelInspector = memo(function ModelInspector({
               }
               cachePath={model.path}
               knownBytes={model.cachedBytes}
+              knownTotalBytes={model.cachedTotalBytes}
               onRun={runAction}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
@@ -919,6 +962,7 @@ export const ModelInspector = memo(function ModelInspector({
               foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
+              onRunPlanned={plannedRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}
@@ -939,7 +983,7 @@ export const ModelInspector = memo(function ModelInspector({
             incomplete.
           </p>
         )}
-        <StatGrid>
+        <StatGrid hidden={isAudioCppFolderId(model.hubRepoId)}>
           <StatRow label="Updated" value={updatedLabel} icon={Calendar03Icon} />
           {createdLabel && (
             <StatRow
@@ -948,16 +992,19 @@ export const ModelInspector = memo(function ModelInspector({
               icon={CalendarAdd01Icon}
             />
           )}
-          <StatRow
-            label="Downloads"
-            tooltip={downloadsTooltip}
-            value={
-              model.downloads !== undefined
-                ? formatCompact(model.downloads)
-                : "N/A"
-            }
-            icon={Download01Icon}
-          />
+          {/* The Hub counts no download of a repository without a library name: "0" would be wrong. */}
+          {model.downloads !== 0 && (
+            <StatRow
+              label="Downloads"
+              tooltip={downloadsTooltip}
+              value={
+                model.downloads !== undefined
+                  ? formatCompact(model.downloads)
+                  : "N/A"
+              }
+              icon={Download01Icon}
+            />
+          )}
           <StatRow
             label="Likes"
             value={
@@ -1016,7 +1063,7 @@ export const ModelInspector = memo(function ModelInspector({
           isGguf={model.isGguf}
           chatOnly={chatOnly && !mlxRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={hostEstimate && isActive ? null : vramInfo}
+          vramInfo={runsOnMediaRuntime || (hostEstimate && isActive) ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(
@@ -1032,6 +1079,9 @@ export const ModelInspector = memo(function ModelInspector({
       </div>
 
       <div className="max-w-[var(--hub-readme-measure)] space-y-4 pt-4">
+        {!readmeRepoId && model.audioAbout && (
+          <p className="text-ui-13 leading-6 text-foreground">{model.audioAbout}</p>
+        )}
         {readmeReady && readmeRepoId && (
           <ModelReadme
             repoId={readmeRepoId}

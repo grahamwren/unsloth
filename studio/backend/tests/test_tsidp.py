@@ -238,6 +238,38 @@ def mint(studio, session, access = "full"):
     return response.json()
 
 
+def test_fresh_login_signs_out_only_the_current_device(studio, provider):
+    from utils.preauth_body import _session_jwt_valid
+
+    config()
+    first = provider.login(studio).json()
+    studio.headers["user-agent"] = "Mozilla/5.0 (iPhone) Safari/605.1"
+    second = provider.login(studio).json()
+
+    def devices(token):
+        response = studio.get(AUTH + "/sessions", headers = bearer(token["access_token"]))
+        assert response.status_code == 200
+        rows = response.json()["sessions"]
+        assert all(row["signed_in_at"] and row["last_used_at"] for row in rows)
+        assert any(row["browser"] == "Safari" and row["system"] == "iPhone" for row in rows)
+        return {row["id"]: row["current"] for row in rows}
+
+    sessions = devices(first)
+    assert sorted(sessions.values()) == [False, True]
+    other = next(key for key, current in sessions.items() if not current)
+    assert devices(second) == {key: not current for key, current in sessions.items()}
+    assert _session_jwt_valid(first["access_token"])
+    assert studio.post(AUTH + "/logout", headers = bearer(first["access_token"])).status_code == 204
+    assert not _session_jwt_valid(first["access_token"])
+    assert account(studio, first).status_code == 401
+    assert refresh(studio, first).status_code == 401
+    assert devices(second) == {other: True}
+    rotated = refresh(studio, second).json()
+    assert devices(rotated) == {other: True}
+    assert account(studio, rotated).json()["tailscale"]["sub"] == OWNER
+    assert _session_jwt_valid(rotated["access_token"])
+
+
 def test_passwordless_account_and_keys_follow_verified_identity(studio, provider):
     path = config()
     owner = provider.login(studio).json()

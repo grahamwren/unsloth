@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import contextvars
@@ -27,14 +28,16 @@ logger = get_logger(__name__)
 ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
 CHECK_DELAY_SECONDS = 20.0
 _CHECK_TIMEOUT_SECONDS = 10.0
+_CHECK_HOLDS_SECONDS = 300.0
 _FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
 _AGENT_PATH = "/api/agent-harnesses"
 _LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
+_TREE = re.compile(r"^/api/models/([^/]+/[^/]+)/tree/([^/]+)(?:/.+)?$")
 _PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
-_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
-_RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/.+$")
+_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$")
+_RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/(.+)$")
 _FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(
@@ -46,9 +49,24 @@ _active: Optional["_Session"] = None
 # Set to None, not left unset, when there is no session: that stops the _active fallback.
 _mine: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar("hub_replay_session")
 _bypass = threading.local()
+_checked: dict[tuple[str, str, str, str], tuple[float, str]] = {}
+_checking = threading.Lock()
+
+# A model list plans every row it shows, and the rows share repos. Only plans read these.
+_SHARED_SECONDS = 120.0
+_MAX_SHARED = 256
+_MAX_SHARED_CHARS = 2 << 20
+_MAX_SHARED_TOTAL_CHARS = 32 << 20
+_shared: dict[str, tuple[float, dict]] = {}
+_sharing = threading.Lock()
+
+_HASTY_WAIT_SECONDS = 5.0
+_gave_up: dict[str, tuple[float, bool]] = {}
 
 
 class _Session:
+    gave_up = hasty = keeps = shares = False
+
     def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
         self.key, self.token = key, token
         self.replaying = record is not None
@@ -65,13 +83,44 @@ class _Session:
                 self.answers[key] = answer
 
 
+class _ChatSession(_Session):
+    """Leaves the load to the files on disk after ``patience`` unanswered questions."""
+
+    def __init__(self, repo: str, opened: _Session, hf_token: Any, known: Optional[bool]) -> None:
+        from .hub_reachability import TTL_SECONDS
+        from utils.models.model_config import _GGUF_LISTING_TIMEOUTS, _HUB_SILENT_S
+
+        super().__init__(opened.key, opened.token, None)
+        self.replaying, self.answers = opened.replaying, opened.answers
+        self.repo, self.hf_token = repo, hf_token
+        self.complete = False
+        when, waited = _gave_up.get(self.key, (float("-inf"), False))
+        ago = time.monotonic() - when
+        self.hasty = known is not None and (known or ago < TTL_SECONDS)
+        self.patience = None if known is None else 1 if self.hasty else len(_GGUF_LISTING_TIMEOUTS)
+        if self.patience and waited and ago < _HUB_SILENT_S:
+            self.patience = 0
+
+    @property
+    def gave_up(self) -> bool:
+        return self.patience == 0
+
+    def unanswered(self, waited: bool) -> None:
+        if not self.patience:
+            return
+        self.patience -= 1
+        if self.gave_up:
+            _gave_up[self.key] = (time.monotonic(), waited)
+            logger.info("Hugging Face does not answer; loading %s from this computer", self.repo)
+
+
 def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _asked_for(method: str, path: str) -> Optional[tuple[str, str]]:
     if method == "GET":
-        match = _LISTING.match(path)
+        match = _LISTING.match(path) or _TREE.match(path)
     elif method == "POST":
         match = _PATHS_INFO.match(path)
     elif method == "HEAD":
@@ -120,6 +169,27 @@ def _session_here() -> Optional[_Session]:
     return None if session is None or session.ended else session
 
 
+def _chat_session() -> Optional[_ChatSession]:
+    session = _session_here()
+    return session if isinstance(session, _ChatSession) else None
+
+
+def gave_up() -> bool:
+    session = _chat_session()
+    return session is not None and session.gave_up
+
+
+def needs_no_probe() -> bool:
+    session = _chat_session()
+    return session is not None and (session.replaying or session.gave_up or session.hasty)
+
+
+def keep_answers() -> None:
+    session = _chat_session()
+    if session is not None:
+        session.keeps = True
+
+
 @contextlib.contextmanager
 def always_live() -> Iterator[None]:
     """For a request whose answer decides who may read a repo."""
@@ -158,9 +228,22 @@ def _unsigned(location: str, asked: str) -> str:
 
 
 def _install() -> bool:
-    from huggingface_hub.utils import get_session
+    from huggingface_hub.utils import _http, get_session
 
-    client = get_session()
+    make_client = getattr(_http, "_GLOBAL_CLIENT_FACTORY", None)
+    if make_client is not None and not getattr(make_client, "_studio_replay", False):
+
+        def factory() -> Any:
+            client = make_client()
+            _replay_through(client)
+            return client
+
+        factory._studio_replay = True
+        _http._GLOBAL_CLIENT_FACTORY = factory
+    return _replay_through(get_session())
+
+
+def _replay_through(client: Any) -> bool:
     if getattr(client, "_studio_replay", False):
         return True
     make = getattr(client, "build_request", None)
@@ -175,13 +258,17 @@ def _install() -> bool:
         session = None if kwargs.get("stream") else _session_here()
         if session is None:
             return send(request, **kwargs)
-        if session.replaying and _hub_path(request.url) == _AGENT_PATH:
+        if (session.replaying or session.hasty) and _hub_path(request.url) == _AGENT_PATH:
             # huggingface_hub's own daily telemetry refresh; it falls back to its cached copy.
             return response_type(404, request = request)
         key = _request_key(request)
         if key is None:
             return send(request, **kwargs)
-        answer = session.answers.get(key) if session.replaying else None
+        # Not HEAD while files are still fetched: a kept address has lost its signature.
+        kept = session.replaying or (request.method != "HEAD" and session.keeps)
+        answer = session.answers.get(key) if kept else None
+        if answer is None and session.shares and request.method != "HEAD":
+            answer = _shared_answer(session, key)
         if answer is not None:
             return response_type(
                 answer["status"],
@@ -189,13 +276,68 @@ def _install() -> bool:
                 content = base64.b64decode(answer["body"]),
                 request = request,
             )
-        response = send(request, **kwargs)
-        session.note(key, _pack(response))
+        if request.method != "HEAD" and isinstance(session, _ChatSession):
+            response = _ask_for_files(session, send, request, kwargs)
+        else:
+            response = send(request, **kwargs)
+        answer = _pack(response)
+        session.note(key, answer)
+        if (
+            session.shares
+            and answer is not None
+            and request.method != "HEAD"
+            and len(answer["body"]) <= _MAX_SHARED_CHARS
+        ):
+            _share(key, answer)
         return response
 
     client.send = replayed
     client._studio_replay = True
     return True
+
+
+def _shared_answer(session: _Session, key: str) -> Optional[dict]:
+    with _sharing:
+        until, answer = _shared.get(key, (0.0, None))
+    if answer is None or time.monotonic() >= until:
+        return None
+    with session.lock:
+        session.answers[key] = answer
+    return answer
+
+
+def _share(key: str, answer: dict) -> None:
+    with _sharing:
+        now = time.monotonic()
+        for old in [k for k, (until, _answer) in _shared.items() if until <= now or k == key]:
+            del _shared[old]
+        room = _MAX_SHARED_TOTAL_CHARS - len(answer["body"])
+        held = sum(len(kept["body"]) for _until, kept in _shared.values())
+        while _shared and (len(_shared) >= _MAX_SHARED or held > room):
+            held -= len(_shared.pop(next(iter(_shared)))[1]["body"])
+        _shared[key] = (now + _SHARED_SECONDS, answer)
+
+
+def _ask_for_files(session: _ChatSession, send: Callable, request: Any, kwargs: dict) -> Any:
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    from .hub_reachability import httpx_modules
+    from .llama_cpp import _hub_read_with_deadline
+    from utils.models.model_config import _is_timeout_error
+
+    if session.gave_up:
+        raise OfflineModeIsEnabled("Hugging Face did not answer earlier in this load")
+    ask = functools.partial(send, request, **kwargs)
+    try:
+        response = _hub_read_with_deadline(ask, _HASTY_WAIT_SECONDS) if session.hasty else ask()
+    except (TimeoutError, *(httpx.TransportError for httpx in httpx_modules())) as exc:
+        session.unanswered(_is_timeout_error(exc))
+        if session.gave_up:
+            raise OfflineModeIsEnabled(f"Hugging Face does not answer: {exc!r}") from exc
+        raise
+    if response.status_code == 429 or response.status_code >= 500:
+        session.unanswered(False)
+    return response
 
 
 def _response_type(client: Any) -> Any:
@@ -264,6 +406,14 @@ def _repo_state(repo: str) -> list[dict]:
     return states
 
 
+def _on_disk(url: str, answer: dict, states: list[dict]) -> bool:
+    path = _hub_path(url)
+    _repo, revision, name = (_RESOLVE.match(path) or _RESOLVE_CACHE.match(path)).groups()
+    commit = _commit_of("HEAD", answer) or revision
+    file = os.path.join(commit, *unquote(name).split("/"))
+    return any(file in state["files"] for state in states)
+
+
 def _still_there(record: dict) -> bool:
     for repo, then in record["repos"].items():
         for old, now in zip(then, _repo_state(repo)):
@@ -283,6 +433,9 @@ def _read(key: str) -> Optional[dict]:
 
 
 def _forget(key: str) -> None:
+    # What proved an old answer wrong may have changed these too.
+    with _sharing:
+        _shared.clear()
     with contextlib.suppress(OSError):
         (_records_dir() / f"{key}.json").unlink()
 
@@ -296,9 +449,16 @@ def _write(session: _Session) -> None:
         repo, revision = asked = _asked_for(method, _hub_path(url))
         if repo not in repos:
             repos[repo] = _repo_state(repo)
+        if (
+            method == "HEAD"
+            and isinstance(session, _ChatSession)
+            and not _on_disk(url, answer, repos[repo])
+        ):
+            del answers[key]
+            continue
         if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
             continue
-        # paths-info names no commit: pin the one known now, else drop it; no later check could see its update.
+        # Pin unversioned listings so the background check can detect updates.
         on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
         if known := [*commits[asked], *on_disk]:
             answer["commit"] = known[0]
@@ -355,6 +515,8 @@ def replays_plan(
         @functools.wraps(route)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             session = _open(f"{kind}-plan", kwargs.get("request"))
+            if session is not None:
+                session.shares = True
             token = _mine.set(session)
             ready = False
             try:
@@ -372,7 +534,92 @@ def replays_plan(
     return decorate
 
 
-def _open(kind: str, request: Any) -> Optional[_Session]:
+def replays_chat_load(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    @functools.wraps(route)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        request = kwargs["request"] if "request" in kwargs else args[0]
+        repo, variant = (getattr(request, name, None) for name in ("model_path", "gguf_variant"))
+        opened = await asyncio.to_thread(_open_chat, repo, variant, request)
+        with _joined(opened) as session:
+            response = await route(*args, **kwargs)
+            if session is not None:
+                # Other formats need live code and pickle checks.
+                session.complete = getattr(response, "is_gguf", False) is True
+            return response
+
+    return wrapper
+
+
+def chat_load(intent: Any) -> contextlib.AbstractContextManager[Optional[_ChatSession]]:
+    return _joined(_open_chat(intent.hf_repo, getattr(intent, "hf_variant", None), intent))
+
+
+@contextlib.contextmanager
+def _joined(session: Optional[_ChatSession]) -> Iterator[Optional[_ChatSession]]:
+    if session is None:
+        yield None
+        return
+    token = _mine.set(session)
+    try:
+        yield session
+    finally:
+        _mine.reset(token)
+        session.ended = True
+        _settle(session, session.complete or not session.asked)
+
+
+def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_ChatSession]:
+    try:
+        from utils.paths import is_local_path
+        from utils.utils import force_hf_offline_state
+
+        from .llama_cpp import cached_gguf_files_known
+
+        if not isinstance(repo, str) or repo.count("/") != 1 or is_local_path(repo):
+            return None
+        if _chat_session() is not None:
+            return None
+        table = getattr(request, "engram_precision", None)
+        known = cached_gguf_files_known(repo, variant, table)
+        opened = _open("chat", request, {"repo": repo}, replay = known is not None)
+        if opened is None:
+            return None
+        if force_hf_offline_state()[1]:
+            known = None  # HF_HUB_OFFLINE=0 is the user's word to stay online.
+        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known)
+        if session.replaying and not variant and not _default_quant_on_disk(session):
+            session.replaying, session.answers = False, {}
+        return session
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.hub_replay: skipped (%r)", exc)
+        return None
+
+
+def _default_quant_on_disk(session: _ChatSession) -> bool:
+    """A bare repo name loads the best quant listed, not the best one downloaded."""
+    from hub.services.models.gguf_variants import _default_variant_key
+    from utils.models.model_config import list_gguf_variants
+
+    from .llama_cpp import cached_gguf_for_load
+
+    patience, session.patience = session.patience, 0
+    token = _mine.set(session)
+    try:
+        variants, _vision = list_gguf_variants(session.repo, session.hf_token)
+    finally:
+        _mine.reset(token)
+        session.patience = patience
+    default = _default_variant_key(variants, session.repo)
+    return cached_gguf_for_load(session.repo, default, strict = True) is not None
+
+
+def _open(
+    kind: str,
+    request: Any,
+    settings: Optional[dict] = None,
+    *,
+    replay: bool = True,
+) -> Optional[_Session]:
     try:
         from . import hub_reachability
         from utils.account_context import is_owner_context
@@ -382,11 +629,12 @@ def _open(kind: str, request: Any) -> Optional[_Session]:
         from huggingface_hub import get_token
 
         token = (getattr(request, "hf_token", None) or "").strip() or get_token() or None
-        settings = request.model_dump(
-            mode = "json", exclude = {"hf_token", "load_token"}, exclude_none = True
-        )
+        if settings is None:
+            settings = request.model_dump(
+                mode = "json", exclude = {"hf_token", "load_token"}, exclude_none = True
+            )
         key = _key(kind, settings, token)
-        record = _read(key)
+        record = _read(key) if replay else None
         return _Session(key, token, record) if _install() else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: skipped (%r)", exc)
@@ -410,6 +658,7 @@ def _settle(session: _Session, complete: bool) -> None:
                 "diffusion.hub_replay: every file is on disk; the Hub was asked %d time(s)",
                 session.asked,
             )
+        if session.replaying or session.gave_up:
             threading.Thread(
                 target = _check_later, args = (session,), name = "hub-update-check", daemon = True
             ).start()
@@ -445,7 +694,8 @@ def _commit_of(method: str, answer: dict) -> Optional[str]:
     if answer.get("commit"):
         return answer["commit"]
     if method == "GET":
-        return json.loads(base64.b64decode(answer["body"])).get("sha")
+        body = json.loads(base64.b64decode(answer["body"]))
+        return body.get("sha") if isinstance(body, dict) else None
     return dict(answer["headers"]).get("x-repo-commit")
 
 
@@ -463,35 +713,41 @@ def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
 def _check_later(session: _Session) -> None:
     time.sleep(CHECK_DELAY_SECONDS)
     try:
-        check_for_updates(session)
+        if session.gave_up:
+            _ask_again(session)
+        else:
+            check_for_updates(session)
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: update check got no answer (%r)", exc)
 
 
-def check_for_updates(session: _Session) -> None:
-    from huggingface_hub import HfApi, constants
-    from huggingface_hub.errors import HfHubHTTPError
-    from hub.utils.hf_tokens import _probe_repo_access
+def _ask_again(session: _ChatSession) -> None:
+    from huggingface_hub import list_repo_files
 
-    api = HfApi(token = session.token or False)
-    with always_live():
+    from hub.utils.hf_tokens import call_hub_with_anonymous_retry
+    from utils.models.model_config import _GGUF_LISTING_TIMEOUTS, _hub_model_info
+
+    again = _ChatSession(session.repo, session, session.hf_token, None)
+    again.replaying, again.answers = False, {}
+    token = _mine.set(again)
+    try:
+        _hub_model_info(
+            again.repo, again.hf_token, files_metadata = True, timeout = _GGUF_LISTING_TIMEOUTS[-1]
+        )
+        call_hub_with_anonymous_retry(list_repo_files, again.hf_token, again.repo)
+    finally:
+        _mine.reset(token)
+    _write(again)
+    _gave_up.pop(again.key, None)
+
+
+def check_for_updates(session: _Session) -> None:
+    with _checking, always_live():
         for (repo, revision), commits in _recorded_commits(session.answers).items():
-            branch = None if _FIXED_REVISION.fullmatch(revision) else revision
-            try:
-                current = api.model_info(repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS).sha
-            except HfHubHTTPError as exc:
-                if getattr(exc.response, "status_code", None) not in (401, 403, 404):
-                    raise
-                readable = False
-            else:
-                # A gated repo keeps answering model_info after its access is withdrawn.
-                readable = (
-                    _probe_repo_access(
-                        repo, session.token, "model", endpoint = str(constants.ENDPOINT)
-                    )
-                    is not False
-                )
-            if not readable:
+            # A commit asked for by name never moves; only the access to its repo can.
+            branch = "main" if _FIXED_REVISION.fullmatch(revision) else revision
+            current = _current_commit(repo, branch, commits, session.token)
+            if current is None:
                 logger.info("diffusion.hub_replay: %s can no longer be read", repo)
                 return _forget(session.key)
             if commits - {current}:
@@ -499,3 +755,38 @@ def check_for_updates(session: _Session) -> None:
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )
                 return _forget(session.key)
+
+
+def _current_commit(
+    repo: str, branch: str, commits: set[str], token: Optional[str]
+) -> Optional[str]:
+    from huggingface_hub import HfApi, constants
+    from huggingface_hub.errors import HfHubHTTPError
+    from hub.utils.hf_tokens import _probe_repo_access
+
+    who = hashlib.sha256(token.encode()).hexdigest() if token else "-"
+    key = (_endpoint().geturl(), who, repo, branch)
+    # The wall clock also counts the hours a laptop sleeps.
+    now = time.time()
+    # Only an answer confirming every one of ``commits`` is reused; an update or a refusal is asked about again.
+    when, current = _checked.pop(key, (0.0, ""))
+    if 0 <= now - when < _CHECK_HOLDS_SECONDS and commits <= {current}:
+        _checked[key] = (when, current)
+        return current
+    try:
+        info = HfApi(token = token or False).model_info(
+            repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS
+        )
+    except HfHubHTTPError as exc:
+        if getattr(exc.response, "status_code", None) not in (401, 403, 404):
+            raise
+        return None
+    # Only a gated repo keeps answering model_info after its access is withdrawn.
+    access = info.gated is False or _probe_repo_access(
+        repo, token, "model", endpoint = str(constants.ENDPOINT)
+    )
+    if access is False:
+        return None
+    if access and commits <= {info.sha}:
+        _checked[key] = (now, info.sha)
+    return info.sha

@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bodies over PREAUTH_BODY_MAX_BYTES need a credential: FastAPI reads bodies pre-auth (DoS)."""
+"""Large bodies need a credential: FastAPI reads bodies before auth (DoS)."""
 
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Optional
 from urllib.parse import parse_qs
 
 PREAUTH_BODY_MAX_BYTES = 1024 * 1024
 
-# Public preview links carry their own capability (`?k=` or a bearer) instead of a session.
+# Public preview links carry their own capability (`?k=` or bearer), not a session.
 _PREVIEW_CHAT_RE = re.compile(r"^/p/([^/]+)(?:/([^/]+))?/v1/chat/completions/?$")
 
 
@@ -40,14 +40,25 @@ def _query(scope: dict, name: str) -> Optional[str]:
 def _session_jwt_valid(token: str) -> bool:
     import jwt
 
-    from auth.authentication import ALGORITHM, _decode_subject_without_verification, session_claims_match
+    from auth.authentication import (
+        ALGORITHM,
+        _decode_claims_without_verification,
+        _session_claim,
+        session_claims_match,
+    )
     from auth.storage import get_user_record
 
-    subject = _decode_subject_without_verification(token)
-    if subject is None:
+    claims = _decode_claims_without_verification(token)
+    subject = claims.get("sub")
+    if not isinstance(subject, str):
         return False
-    record = get_user_record(subject)
-    if record is None or not record["is_active"] or not record["login_allowed"]:
+    record = get_user_record(subject, _session_claim(claims))
+    if (
+        record is None
+        or not record["is_active"]
+        or not record["login_allowed"]
+        or record.get("session_revoked")
+    ):
         return False
     try:
         payload = jwt.decode(token, record["jwt_secret"], algorithms = [ALGORITHM])
@@ -66,8 +77,7 @@ def _credential_valid(token: str) -> bool:
 
 
 def caller_may_send_large_body(scope: dict, path: str) -> bool:
-    """Blocking SQLite lookup: run off the event loop. True for a valid session or API key (header
-    or ?token=), a preview capability on its preview route, or keyless transport."""
+    """Blocking SQLite lookup: run off the event loop."""
     bearer = _bearer(scope)
     for token in (bearer, _query(scope, "token")):
         if token and _credential_valid(token):
@@ -90,5 +100,5 @@ async def caller_may_send_large_body_async(scope: dict, path: str) -> bool:
     try:
         return await run_in_threadpool(caller_may_send_large_body, scope, path)
     except Exception:
-        # Fail closed: a malformed credential raises here; route auth would fail the same way.
+        # Fail closed: a malformed credential raises here.
         return False

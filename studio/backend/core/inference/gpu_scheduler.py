@@ -120,6 +120,22 @@ class Scheduler:
             with self._lock:
                 self._jobs.remove(job)
 
+    def retain_embedding_until_done(self, future):
+        """Fence already admitted GPU work before its timed-out caller exits."""
+        # The caller still holds either a synchronous or an API lease. This
+        # continuation must never wait for capacity or yield to queued writers.
+        job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
+        job.claimed_at = job.submitted
+
+        def release(_):
+            with self._lock:
+                self._jobs.remove(job)
+
+        with self._lock:
+            self._jobs.append(job)
+        # A completed future invokes the callback immediately, outside the lock.
+        future.add_done_callback(release)
+
     @contextmanager
     def chat_swap(self):
         """A live chat's tool continuation owns the handoff through restore.

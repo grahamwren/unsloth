@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import gpu_arbiter, gpu_scheduler, schedule
+from core.inference import gpu_arbiter, gpu_scheduler, job_history, schedule
 from core.inference.image_queue import ImageGenerationQueue, ImageJob
 from core.training import account_jobs
 from routes import inference, video
@@ -33,6 +33,13 @@ def client_for(account):
     app.dependency_overrides[get_current_subject] = subject
     app.include_router(inference.studio_router, prefix = "/api/inference")
     return TestClient(app, headers = {"authorization": "Bearer session"})
+
+
+@pytest.fixture(autouse = True)
+def drain_schedule_history(_isolate_studio_home):
+    yield
+    # Finish pending writes before the next test redirects the account database.
+    job_history._writer.submit(lambda: None).result(timeout = 10)
 
 
 @pytest.fixture
@@ -134,11 +141,14 @@ def test_media_and_workers(inventory, monkeypatch):
             assert "secret" not in repr(jobs)
             assert [(j["kind"], j["state"]) for j in jobs] == [
                 ("export", "running"), ("video", "waiting"),
-                ("diffusion", "waiting"), ("diffusion", "running"), ("training", "running"),
+                ("diffusion", "running"), ("diffusion", "waiting"), ("training", "running"),
             ]
             assert jobs[0]["resource_ids"] == ["cpu"]
             assert jobs[2]["resource_ids"] == jobs[3]["resource_ids"] == ["gpu:3"]
-            assert "model_id" not in jobs[2]
+            active, waiting = jobs[2:4]
+            assert active["running_s"] is not None and waiting["running_s"] is None
+            assert waiting["blocked_by"] == [active["id"]]
+            assert "model_id" not in waiting
             assert [j["kind"] for j in user.get(PATH).json()["jobs"]] == ["video", "diffusion"]
         proc.is_alive = lambda: False
         assert len(owner.get(PATH).json()["jobs"]) == 3

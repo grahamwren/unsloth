@@ -5,39 +5,65 @@ import {
   formatGiB,
   formatTemperature,
   temperatureLevel,
+  usageLevel,
 } from "@/components/monitor-details";
-import { useTemperatureUnit } from "@/lib/temperature-unit";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
-  ApiMonitorEntry,
+  ApiMonitorModel,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
-import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
+import type { GpuDropout, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
+import {
+  type MonitorGpu,
+  monitorGpus,
+  npuCard,
+  shortCardName,
+  unusableGpuNames,
+} from "@/components/monitor-cards";
+import {
+  DismissDropout,
+  GpuDropoutNote,
+  useGpuDropouts,
+} from "@/components/gpu-dropouts";
+import { useNpuStatus } from "@/features/npu";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
-  Copy01Icon,
   CpuIcon,
   Edit03Icon,
   GpuIcon,
   HardDriveIcon,
+  Layers01Icon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
+import type { LucideIcon } from "lucide-react";
 import {
   type CSSProperties,
   type ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -46,18 +72,27 @@ import {
   type ModelPhase,
   type MonitorSample,
   type RequestStatus,
+  chartModelNames,
   contextFill,
   formatRate,
   formatTokens,
-  gpuLabel,
+  completedInWindow,
+  lastReply,
+  modelLabel,
+  modelDisplay,
   modelPhase,
+  modelRate,
   modelRows,
+  monitorModels,
   niceCeiling,
   recentRequests,
   requestStatus,
   requestTotals,
   samplesInWindow,
+  scopeMonitor,
   thinSamples,
+  throughputAt,
+  totalQueue,
 } from "./live-history";
 import {
   ModelsTable,
@@ -79,25 +114,40 @@ import {
   MONITOR_ROOT,
   Meter,
   MetricCard,
+  ModelSwatch,
+  PrecisionBadge,
   SURFACE,
   clampPercent,
+  formatChartTime,
   formatClock,
   formatMs,
   formatTokPerSec,
   latest,
+  peakSeries,
+  modelColors,
 } from "./monitor-parts";
+import {
+  historyAvailable,
+  useHistoryStatus,
+  useKnownHistoryStatus,
+  useMonitorHistoryStore,
+  useRecordedHistory,
+} from "./history-store";
+import {
+  endNow,
+  fillGaps,
+  recordedGpuKey,
+  recordedSamples,
+} from "./recorded-history";
 import { monitorSummary } from "./monitor-summary";
 import { useSessionKey } from "@/features/auth/account-session";
 import { useLiveQueue } from "./live-queue";
 import { useQueueWidgets } from "./queue";
 import { Segmented, StatTile } from "./monitor-controls";
 export { Segmented } from "./monitor-controls";
-import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
-  displayedGpu,
-  gpuKey,
   useLiveMonitorPolling,
   useLiveMonitorStore,
   useMonitorView,
@@ -116,6 +166,12 @@ const VIEW_OPTIONS = [
   { value: "queue", label: "Queue" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
 const MAX_CHART_POINTS = 900;
+const DAY_MS = 86_400_000;
+const USAGE_TEXT = {
+  ok: undefined,
+  warm: "text-amber-600 dark:text-amber-400",
+  hot: "text-red-600 dark:text-red-400",
+} as const;
 
 type HeaderStatus = {
   label: string;
@@ -140,8 +196,8 @@ function headerStatus(
       return { label: "Reading prompt", tone: "busy" };
     case "loading":
       return { label: "Loading model", tone: "warn" };
-    case "queued":
-      return { label: "Starting", tone: "busy" };
+    case "busy":
+      return { label: "In flight", tone: "busy" };
     case "ready":
       return { label: "Ready", tone: "live" };
     default:
@@ -149,108 +205,150 @@ function headerStatus(
   }
 }
 
-function PhaseReadout({
-  phase,
-  finished,
+function ModelPicker({
+  names,
+  selected,
+  colors,
+  onSelect,
 }: {
-  phase: ModelPhase;
-  finished: ApiMonitorEntry | undefined;
+  names: string[];
+  selected: string | null;
+  colors: ReadonlyMap<string, string>;
+  onSelect: (name: string | null) => void;
 }): ReactElement {
-  if (phase.kind === "prefill") {
-    const percent = phase.percent;
-    return (
-      <div className="flex w-full max-w-72 flex-col gap-1.5">
-        <div className="flex items-baseline justify-between gap-3 text-ui-12">
-          <span className="text-foreground">Reading the prompt</span>
-          <span className="tabular-nums text-muted-foreground">
-            {phase.processed != null && phase.total != null
-              ? `${formatTokens(phase.processed)} / ${formatTokens(phase.total)}`
-              : percent != null
-                ? `${Math.round(percent)}%`
-                : ""}
-          </span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-500",
-              percent == null && "w-1/3 animate-pulse",
-            )}
-            style={{
-              backgroundColor: COLORS.secondary,
-              ...(percent != null
-                ? { width: `${clampPercent(percent)}%` }
-                : {}),
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-  if (phase.kind === "generating") {
-    const detail = [
-      phase.tokens != null ? `${formatTokens(phase.tokens)} tokens` : null,
-      phase.rate != null ? `${formatTokPerSec(phase.rate)} tok/s` : null,
-    ].filter(Boolean);
-    return (
-      <div className="flex w-full max-w-72 flex-col gap-1.5" aria-live="polite">
-        <div className="flex items-baseline justify-between gap-3 text-ui-12">
-          <span className="flex items-center gap-2 text-foreground">
-            <LiveDot tone="busy" />
-            {phase.streams > 1
-              ? `${phase.streams} replies streaming`
-              : "Streaming a reply"}
-          </span>
-          <span className="tabular-nums text-muted-foreground">
-            {detail.join(" · ")}
-          </span>
-        </div>
-        <div className="relative h-1.5 overflow-hidden rounded-full bg-muted">
-          <div
-            className="loading-bar-slide absolute inset-y-0 left-0 w-1/3 rounded-full"
-            style={{ backgroundColor: COLORS.primary }}
-          />
-        </div>
-      </div>
-    );
-  }
-  const last =
-    phase.kind === "ready" && finished?.completion_tokens != null
-      ? `Last reply: ${formatTokens(finished.completion_tokens)} tokens${
-          finished.tok_per_sec != null
-            ? ` at ${formatTokPerSec(finished.tok_per_sec)} tok/s`
-            : ""
-        }`
-      : null;
-  const text =
-    phase.kind === "loading"
-      ? phase.progress != null
-        ? `Loading ${Math.round(phase.progress)}%`
-        : "Loading the model"
-      : phase.kind === "queued"
-        ? "Starting a request"
-        : phase.kind === "ready"
-          ? (last ?? "Waiting for a request")
-          : "Load a model to see it work";
+  const displayName = (id: string) => modelDisplay(modelLabel(id, names)).name;
+  const layers = (
+    <HugeiconsIcon
+      icon={Layers01Icon}
+      className="size-4 shrink-0 text-muted-foreground"
+      strokeWidth={1.8}
+    />
+  );
   return (
-    <span
-      className="flex items-center gap-2 text-ui-12 text-muted-foreground"
-      aria-live="polite"
+    <Select
+      value={selected === null ? "all" : `id:${selected}`}
+      onValueChange={(value) =>
+        onSelect(value === "all" ? null : value.slice(3))
+      }
     >
-      {phase.kind === "loading" && <LiveDot tone="warn" />}
-      {text}
-    </span>
+      <SelectTrigger
+        aria-label="Filter monitor by model"
+        size="sm"
+        title={selected ?? "All models"}
+        className="min-w-0 max-w-full gap-2 px-3 text-ui-12 font-medium focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {selected === null ? (
+          layers
+        ) : (
+          <ModelSwatch color={colors.get(selected)} />
+        )}
+        <span className="truncate">
+          {selected === null ? "All models" : displayName(selected)}
+        </span>
+        {selected && modelDisplay(selected).precision && (
+          <PrecisionBadge value={modelDisplay(selected).precision} />
+        )}
+      </SelectTrigger>
+      <SelectContent
+        align="start"
+        sideOffset={6}
+        className="w-80 rounded-2xl p-1.5"
+      >
+        <SelectItem value="all" className="rounded-xl text-ui-13">
+          {layers} All models
+        </SelectItem>
+        <SelectSeparator />
+        {names.map((name) => {
+          const label = displayName(name) || "Unknown model";
+          const { name: base, precision } = modelDisplay(name);
+          const detail =
+            base !== label ? base.split("/").slice(0, -1).join("/") : null;
+          return (
+            <SelectItem
+              key={name}
+              title={name}
+              value={`id:${name}`}
+              textValue={[label, precision].filter(Boolean).join(" ")}
+              className="rounded-xl [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1"
+            >
+              <ModelSwatch color={colors.get(name)} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-ui-13 font-medium [overflow-wrap:anywhere]">
+                  {label}
+                </span>
+                {detail && (
+                  <span className="text-ui-11 text-muted-foreground [overflow-wrap:anywhere]">
+                    {detail}
+                  </span>
+                )}
+              </span>
+              {precision && <PrecisionBadge value={precision} />}
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
   );
 }
 
-function lastFinished(
-  api: ApiMonitorResponse | null,
-): ApiMonitorEntry | undefined {
-  return recentRequests(api, Number.POSITIVE_INFINITY).find(
-    (entry) =>
-      entry.status === "completed" &&
-      (entry.tok_per_sec != null || entry.ttft_ms != null),
+function ModelActivity({
+  api,
+  all,
+}: { api: ApiMonitorResponse; all: boolean }): ReactElement {
+  const slots =
+    all && !api.additional_models ? null : totalQueue(monitorModels(api));
+  const scope = all ? "all loaded models" : "this model";
+  return (
+    <ul
+      aria-label={all ? "All models activity" : "Model activity"}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-12 tabular-nums text-muted-foreground"
+    >
+      <li
+        className="whitespace-nowrap"
+        title="API requests still open, including those waiting for a slot"
+      >
+        <strong className="font-medium text-foreground">
+          {api.active_requests}
+        </strong>{" "}
+        in flight
+      </li>
+      {slots && (
+        <>
+          <li
+            className="whitespace-nowrap border-l border-border pl-3"
+            title={`Occupied slots across ${scope}. Each model has its own capacity.`}
+          >
+            <strong className="font-medium text-foreground">
+              {slots.active}/{slots.capacity}
+            </strong>{" "}
+            slots busy
+          </li>
+          <li
+            className="whitespace-nowrap border-l border-border pl-3"
+            title={`Requests waiting for a slot across ${scope}`}
+          >
+            <strong className="font-medium text-foreground">
+              {slots.queued}
+            </strong>{" "}
+            queued
+          </li>
+        </>
+      )}
+    </ul>
   );
+}
+
+function modelFacts({
+  context_length: context,
+  queue,
+}: Pick<ApiMonitorModel, "context_length" | "queue">): string {
+  return [
+    context ? `${formatTokens(context)} context` : null,
+    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
+    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function ModelCard({
@@ -258,99 +356,182 @@ function ModelCard({
   phase,
   samples,
   windowMs,
+  names,
+  colors,
+  selected,
+  onSelect,
 }: {
   api: ApiMonitorResponse | null;
   phase: ModelPhase;
   samples: readonly MonitorSample[];
   windowMs: number;
+  names: string[];
+  colors: ReadonlyMap<string, string>;
+  selected: string | null;
+  onSelect: (name: string | null) => void;
 }): ReactElement {
-  const decode = samples.map((sample) => sample.decode);
-  const prefill = samples.map((sample) => sample.prefill);
-  // Prompt reading is tens of times faster; on this axis it would flatten generation.
-  const peak = Math.max(0, ...decode.map((v) => v ?? 0));
-  const max = niceCeiling(peak * 1.1, 10);
-  const finished = lastFinished(api);
-  // Server clock: the browser's can be minutes off over a tunnel.
-  const serverNow = api?.server_time ?? Date.now() / 1000;
-  const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
-    (entry) => entry.started_at >= serverNow - windowMs / 1000,
+  const all = names.length > 1 && selected === null;
+  const models = monitorModels(api);
+  const single = modelDisplay(
+    models[0]?.model ?? names[0] ?? "No model loaded",
   );
-  const outputInWindow = inWindow.reduce(
-    (sum, entry) => sum + (entry.completion_tokens ?? 0),
+  const byModel = all && windowMs < DAY_MS;
+  const series = (byModel ? names : [selected]).map((model) => ({
+    label: model ?? "Generation",
+    color: colors.get(model ?? "") ?? COLORS.primary,
+    values: samples.map((sample) => modelRate(sample, model, "decode")),
+    fill: !byModel,
+  }));
+  if (byModel && samples.some((sample) => sample.onlyTotal)) {
+    series.push({
+      label: "All models",
+      color: "var(--muted-foreground)",
+      values: samples.map((sample) =>
+        sample.onlyTotal ? sample.decode : null,
+      ),
+      fill: false,
+    });
+  }
+  // Prompt reading is tens of times faster; on this axis it would flatten generation.
+  const peak = series.reduce(
+    (max, line) =>
+      line.values.reduce<number>((best, v) => Math.max(best, v ?? 0), max),
     0,
   );
-  const liveDecode = phase.kind === "generating" ? phase.rate : null;
+  const max = niceCeiling(peak * 1.1, 10);
+  const requests = recentRequests(api, Number.POSITIVE_INFINITY);
+  const current = latest(samples);
+  const generation = current ? modelRate(current, selected, "decode") : null;
+  const finished = lastReply(requests, () => true);
+  const incomplete = api?.activity?.models.some((row) => row.unmeasured);
+  const window = completedInWindow(api, windowMs);
   const livePrefill =
-    phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
-  const queue = api?.queue;
-  const facts = [
-    api?.context_length ? `${formatTokens(api.context_length)} context` : null,
-    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
-    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
-  ].filter(Boolean);
+    phase.kind === "prefill" ? throughputAt(api, null).prefill : null;
+  const detail =
+    phase.kind === "loading" && phase.progress != null
+      ? `Loading ${Math.round(phase.progress)}%`
+      : phase.kind === "prefill"
+        ? phase.percent == null
+          ? "Reading prompt"
+          : `Reading prompt ${Math.round(phase.percent)}%`
+        : null;
 
   return (
     <section
       aria-label="Model"
       className={cn(SURFACE, "flex flex-col overflow-hidden")}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3 @max-5xl/monitor:gap-x-4 @max-5xl/monitor:gap-y-1.5 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3 @max-5xl/monitor:pb-2">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex min-w-0 flex-col">
-            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">Model</span>
-            <span
-              className={cn(
-                "truncate font-mono text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
-                api?.active_model ? "text-foreground" : "text-muted-foreground",
-              )}
-              title={api?.active_model ?? undefined}
-            >
-              {api?.active_model ?? "No model loaded"}
-            </span>
-            {facts.length > 0 && (
-              <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
-                {facts.join(" · ")}
+      <div className="flex flex-col gap-2 px-5 pt-4 pb-3 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {names.length > 1 ? (
+              <ModelPicker
+                names={names}
+                selected={selected}
+                colors={colors}
+                onSelect={onSelect}
+              />
+            ) : (
+              <span
+                className="truncate text-ui-14 font-medium"
+                title={models[0]?.model ?? names[0]}
+              >
+                {single.name}
               </span>
             )}
+            {names.length <= 1 && single.precision && (
+              <PrecisionBadge value={single.precision} />
+            )}
+            {all && api?.additional_models && models.length > 0 && (
+              <span className="text-ui-12 text-muted-foreground">
+                {models.length} {models.length === 1 ? "model" : "models"}{" "}
+                loaded
+              </span>
+            )}
+            {!all && models[0]?.context_length ? (
+              <span className="text-ui-12 text-muted-foreground">
+                {formatTokens(models[0].context_length)} context
+              </span>
+            ) : null}
           </div>
+          {api &&
+          (api.active_model ||
+            api.additional_models?.length ||
+            api.active_requests) ? (
+            <ModelActivity api={api} all={all} />
+          ) : null}
         </div>
-        <PhaseReadout phase={phase} finished={finished} />
+        {detail && (
+          <span className="text-ui-11 tabular-nums text-muted-foreground">
+            {detail}
+          </span>
+        )}
       </div>
 
       <div className="flex flex-col gap-2 px-5 pb-4 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2.5">
-        <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <span
-              className="h-0.5 w-3 rounded-full"
-              style={{ backgroundColor: COLORS.primary }}
-            />
-            Generation speed
-          </span>
-          <span className="ml-auto tabular-nums">
+        {all && (
+          <ul
+            aria-label="Generation by model"
+            className="grid max-h-44 grid-cols-[auto_minmax(0,1fr)_auto_auto_6rem] items-center gap-x-3 gap-y-1.5 overflow-y-auto @max-2xl/page:grid-cols-[auto_minmax(0,1fr)_auto_auto] @max-2xl/page:gap-x-2"
+          >
+            {names.map((model) => {
+              const server = models.find((row) => row.model === model);
+              const { name, precision } = modelDisplay(model);
+              const rate = current
+                ? modelRate(current, model, "decode")
+                : null;
+              return (
+                <li
+                  key={model}
+                  className="col-span-full grid grid-cols-subgrid items-center gap-y-0.5 text-ui-12 tabular-nums"
+                >
+                  <ModelSwatch color={colors.get(model) ?? COLORS.primary} />
+                  <span className="truncate font-mono" title={model}>
+                    {name || "Unknown model"}
+                  </span>
+                  <span className="justify-self-start">
+                    <PrecisionBadge value={precision} />
+                  </span>
+                  <span className="text-right text-ui-11 text-muted-foreground @max-2xl/page:col-span-3 @max-2xl/page:col-start-2 @max-2xl/page:row-start-2 @max-2xl/page:text-left">
+                    {server
+                      ? modelFacts(server)
+                      : api?.additional_models && !server
+                        ? "History"
+                        : null}
+                  </span>
+                  <span className="text-right font-medium whitespace-nowrap @max-2xl/page:col-start-4 @max-2xl/page:row-start-1">
+                    {rate == null ? "–" : `${formatTokPerSec(rate)} tok/s`}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="flex items-center gap-2 text-ui-11 text-muted-foreground">
+          {!all && <ModelSwatch color={series[0].color} />}
+          Generation speed
+          <span className="ml-auto whitespace-nowrap tabular-nums">
             {formatTokens(max)} tok/s
           </span>
         </div>
         <div className="relative">
           <TimeSeriesChart
-            ariaLabel="Generation tokens per second over time"
+            ariaLabel="Generation speed"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
-            series={[
-              { label: "Generation", color: COLORS.primary, values: decode },
-            ]}
+            gaps={samples.map((sample) => sample.gap)}
+            series={series}
             windowMs={windowMs}
             max={max}
             gridLines={3}
             formatValue={(value) =>
               value == null ? "–" : `${formatTokPerSec(value)} tok/s`
             }
-            formatTime={(t) => formatClock(t)}
+            formatTime={(t) => formatChartTime(t, windowMs)}
           />
           {peak === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
-              {api?.active_model
-                ? "Send a chat or an API request to see tokens per second"
-                : "No tokens yet"}
+              No generation measured in this window
             </div>
           )}
         </div>
@@ -363,17 +544,25 @@ function ModelCard({
         )}
       >
         <StatTile
-          label="Generation"
-          accent={COLORS.primary}
-          value={formatTokPerSec(liveDecode ?? finished?.tok_per_sec)}
+          label={all ? "Generation (all)" : "Generation"}
+          accent={all ? undefined : series[0].color}
+          value={formatTokPerSec(generation)}
           unit="tok/s"
           hint={
-            liveDecode != null ? "live" : finished ? "last reply" : undefined
+            api?.logging_enabled === false
+              ? "logging off"
+              : !api?.activity
+                ? "running estimates"
+                : generation == null
+                  ? incomplete
+                    ? "incomplete token data"
+                    : "waiting for a sample"
+                  : "reported last interval"
           }
         />
         <StatTile
           label="Prompt reading"
-          accent={COLORS.secondary}
+          accent={all ? undefined : COLORS.secondary}
           value={formatTokPerSec(
             livePrefill ?? finished?.prompt_tok_per_sec,
             0,
@@ -390,12 +579,26 @@ function ModelCard({
         <StatTile
           label="First token"
           value={formatMs(finished?.ttft_ms)}
-          hint={finished ? "last reply" : undefined}
+          hint={
+            finished?.ttft_ms != null
+              ? "last reply"
+              : finished
+                ? "timing unavailable"
+                : undefined
+          }
         />
         <StatTile
-          label="Requests"
-          value={String(inWindow.length)}
-          hint={`${formatTokens(outputInWindow)} tokens out in ${windowLabel(windowMs)}`}
+          label={`Completed · ${windowLabel(windowMs)}`}
+          value={
+            window ? `${window.truncated ? "≥" : ""}${window.completed}` : "–"
+          }
+          hint={
+            window
+              ? `${window.truncated || window.missing ? "≥" : ""}${window.output.toLocaleString()} tokens out`
+              : windowMs >= DAY_MS
+                  ? "kept for 2 hours"
+                  : "no window data"
+          }
         />
       </dl>
     </section>
@@ -461,6 +664,10 @@ function CpuCard({
               color: COLORS.primary,
               values: samples.map((s) => s.cpu),
             },
+            ...peakSeries(
+              COLORS.primary,
+              samples.map((s) => s.peak?.cpu),
+            ),
           ]}
           formatValue={(value) =>
             value == null ? "–" : `${Math.round(value)}%`
@@ -531,7 +738,13 @@ function MemoryCard({
       testId="monitor-memory"
       icon={RamMemoryIcon}
       title={unified ? "Unified memory" : "Memory"}
-      badge={usedPct != null ? `${Math.round(usedPct)}% used` : undefined}
+      badge={
+        usedPct != null ? (
+          <span className={USAGE_TEXT[usageLevel(usedPct)]}>
+            {`${Math.round(usedPct)}% used`}
+          </span>
+        ) : undefined
+      }
       value={used == null || total === 0 ? "–" : used.toFixed(1)}
       unit={`/ ${formatGiB(total)}`}
       caption={
@@ -553,6 +766,10 @@ function MemoryCard({
               color: COLORS.secondary,
               values: samples.map((s) => s.ramUsedGb),
             },
+            ...peakSeries(
+              COLORS.secondary,
+              samples.map((s) => s.peak?.ramUsedGb),
+            ),
           ]}
           formatValue={(value) => (value == null ? "–" : formatGiB(value))}
         />
@@ -613,67 +830,53 @@ function MemoryCard({
 }
 
 function GpuCard({
-  label,
-  device,
-  sampleKey,
-  unified,
+  gpu,
+  energy,
   samples,
   windowMs,
 }: {
-  label?: string;
-  device: GpuDevice;
-  sampleKey: string;
-  unified: boolean;
+  gpu: MonitorGpu;
+  energy: number | null;
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
   const temperatureUnit = useTemperatureUnit();
+  const { device, vramTotalGb } = gpu;
   const load = device.gpu_utilization_pct ?? null;
   const vramUsed = device.vram_used_gb ?? null;
-  const vramTotal = device.memory_total_gb ?? 0;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const energy = useLiveMonitorStore(
-    (state) => state.energyWh[sampleKey] ?? null,
+  const readings = samples.map((sample) =>
+    sample.gpus.find((entry) => entry.key === gpu.key),
   );
-  const series = (
-    pick: (gpu: MonitorSample["gpus"][number]) => number | null,
-  ) =>
-    samples.map((sample) => {
-      const gpu = sample.gpus.find((entry) => entry.key === sampleKey);
-      return gpu ? pick(gpu) : null;
-    });
   const showsLoad = load != null;
-  const vramPct =
-    vramUsed != null && vramTotal > 0 ? (vramUsed / vramTotal) * 100 : null;
+  const showsVram = !showsLoad && vramTotalGb !== null && vramUsed != null;
   const level = temperature != null ? temperatureLevel(temperature) : "ok";
   const link =
     device.pcie_link_gen && device.pcie_link_width
       ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
       : null;
+  const value = showsLoad
+    ? Math.round(load).toString()
+    : (vramUsed?.toFixed(1) ?? "–");
+  const unit = showsLoad
+    ? "% load"
+    : vramTotalGb !== null
+      ? `/ ${formatGiB(vramTotalGb)}`
+      : "GiB";
   return (
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      title={device.name ?? "GPU"}
-      badge={[label, link].filter(Boolean).join(" · ") || undefined}
-      value={
-        showsLoad
-          ? String(Math.round(load))
-          : vramUsed != null
-            ? vramUsed.toFixed(1)
-            : "–"
-      }
-      unit={showsLoad ? "% load" : `/ ${formatGiB(vramTotal)}`}
+      title={gpu.name}
+      titleHint={[device.name, link].filter(Boolean).join(" · ")}
+      badge={gpu.label ?? (gpu.ggufOnly ? "GGUF" : (link ?? undefined))}
+      value={value}
+      unit={unit}
       caption={[
+        gpu.ggufOnly ? "GGUF models only" : null,
         temperature != null ? (
-          <span
-            key="temp"
-            className={cn(
-              level === "warm" && "text-amber-600 dark:text-amber-400",
-              level === "hot" && "text-red-600 dark:text-red-400",
-            )}
-          >
+          <span key="temp" className={USAGE_TEXT[level]}>
             {formatTemperature(temperature, temperatureUnit)}
           </span>
         ) : null,
@@ -686,46 +889,49 @@ function GpuCard({
       ].filter(Boolean)}
       chart={
         <CardChart
-          label="GPU over time"
+          label={`${gpu.name} over time`}
           samples={samples}
           windowMs={windowMs}
-          max={showsLoad ? 100 : vramTotal || 1}
+          max={showsLoad ? 100 : (vramTotalGb ?? device.memory_total_gb ?? 1)}
           series={[
-            showsLoad
-              ? {
-                  label: "Load",
-                  color: COLORS.warm,
-                  values: series((gpu) => gpu.load),
-                }
-              : {
-                  label: "Memory",
-                  color: COLORS.warm,
-                  values: series((gpu) => gpu.vramUsedGb),
-                },
+            {
+              label: showsLoad ? "Load" : "VRAM",
+              color: COLORS.warm,
+              values: readings.map(
+                (reading) =>
+                  (showsLoad ? reading?.load : reading?.vramUsedGb) ?? null,
+              ),
+            },
+            ...peakSeries(
+              COLORS.warm,
+              readings.map((reading) =>
+                showsLoad ? reading?.peak?.load : reading?.peak?.vramUsedGb,
+              ),
+            ),
           ]}
-          formatValue={(value) =>
-            value == null
+          formatValue={(reading) =>
+            reading == null
               ? "–"
               : showsLoad
-                ? `${Math.round(value)}%`
-                : formatGiB(value)
+                ? `${Math.round(reading)}%`
+                : formatGiB(reading)
           }
         />
       }
     >
-      {showsLoad && vramTotal > 0 && !unified && (
+      {vramTotalGb !== null && !showsVram && (
         <Meter
           label="VRAM"
           readout={
             vramUsed != null
-              ? `${formatGiB(vramUsed)} / ${formatGiB(vramTotal)}`
-              : `${formatGiB(vramTotal)}`
+              ? `${formatGiB(vramUsed)} / ${formatGiB(vramTotalGb)}`
+              : `– / ${formatGiB(vramTotalGb)}`
           }
-          percent={vramPct}
+          percent={vramUsed != null ? (vramUsed / vramTotalGb) * 100 : null}
           color={COLORS.warm}
         />
       )}
-      {unified && vramUsed != null && (
+      {vramTotalGb === null && showsLoad && vramUsed != null && (
         <div className="flex justify-between text-ui-11 text-muted-foreground">
           <span>GPU memory in use</span>
           <span className="tabular-nums text-foreground">
@@ -740,17 +946,57 @@ function GpuCard({
 function NoGpuCard({
   system,
 }: { system: SystemInfoResponse | null }): ReactElement {
+  const unusable = unusableGpuNames(system);
   return (
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      title="GPU"
+      title={
+        unusable.length > 0 ? unusable.map(shortCardName).join(", ") : "GPU"
+      }
+      titleHint={unusable.join(", ") || undefined}
       value="–"
       caption={
-        system
-          ? "No GPU found. Models run on the CPU."
-          : "Checking this machine..."
+        <span className="whitespace-normal">
+          {system
+            ? unusable.length > 0
+              ? "Detected, but PyTorch cannot use it"
+              : "No GPU found. Models run on the CPU."
+            : "Checking this machine..."}
+        </span>
       }
+    />
+  );
+}
+
+function GpuDropoutCard({ drop }: { drop: GpuDropout }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-gpu-dropout"
+      icon={GpuIcon}
+      title={shortCardName(drop.name)}
+      titleHint={`${drop.name} · ${drop.pci_id}`}
+      badge={<DismissDropout drop={drop} />}
+      caption={<GpuDropoutNote drop={drop} />}
+    />
+  );
+}
+
+function NpuMetricCard({
+  npu,
+}: { npu: NonNullable<ReturnType<typeof npuCard>> }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-npu"
+      icon={CpuIcon}
+      title={npu.name}
+      titleHint={npu.name}
+      badge="NPU"
+      value={
+        npu.loadPercent === null ? "–" : String(Math.round(npu.loadPercent))
+      }
+      unit="% load"
+      caption={npu.driver ? `Driver ${npu.driver}` : undefined}
     />
   );
 }
@@ -805,6 +1051,7 @@ function IoRow({
         ariaLabel={`${label} over time`}
         className="h-10 w-full @max-5xl/monitor:hidden"
         times={samples.map((sample) => sample.t)}
+        gaps={samples.map((sample) => sample.gap)}
         windowMs={windowMs}
         max={niceCeiling(peak * 1.1, 1024)}
         series={[
@@ -821,7 +1068,7 @@ function IoRow({
           },
         ]}
         formatValue={(value) => formatRate(value)}
-        formatTime={(t) => formatClock(t)}
+        formatTime={(t) => formatChartTime(t, windowMs)}
       />
     </div>
   );
@@ -926,7 +1173,10 @@ function ContextRing({
   return (
     <section
       aria-label="Context window"
-      className={cn(SURFACE, "flex flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3")}
+      className={cn(
+        SURFACE,
+        "flex min-w-0 flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3",
+      )}
     >
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="text-ui-13 font-medium text-foreground">
@@ -1046,7 +1296,12 @@ function ContextRing({
               </span>
             </li>
           ))}
-          <li className={cn("flex items-center gap-2 border-t pt-2 @max-5xl/monitor:border-0 @max-5xl/monitor:pt-0", DIVIDER)}>
+          <li
+            className={cn(
+              "flex items-center gap-2 border-t pt-2 @max-5xl/monitor:border-0 @max-5xl/monitor:pt-0",
+              DIVIDER,
+            )}
+          >
             <span className="size-2 shrink-0 rounded-full bg-muted" />
             <span className="text-muted-foreground">Free</span>
             <span className="ml-auto tabular-nums text-foreground">
@@ -1062,7 +1317,7 @@ function ContextRing({
 }
 
 const STATUS_DOT: Record<RequestStatus, string> = {
-  Queued: "bg-muted-foreground/60 animate-pulse",
+  "In flight": "bg-muted-foreground/60 animate-pulse",
   Reading: "bg-cyan-500 animate-pulse",
   Generating: "bg-blue-500 animate-pulse",
   Done: "bg-emerald-500",
@@ -1196,7 +1451,9 @@ function RequestsCard({
                     key={entry.id}
                     className={cn(
                       "border-t tabular-nums transition-colors hover:bg-muted/40",
-                      !detailed && index >= NARROW_ROWS && "@max-5xl/monitor:hidden",
+                      !detailed &&
+                        index >= NARROW_ROWS &&
+                        "@max-5xl/monitor:hidden",
                       DIVIDER,
                     )}
                   >
@@ -1234,7 +1491,12 @@ function RequestsCard({
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
                       {formatTokens(entry.prompt_tokens)}
                     </td>
-                    <td className={cn("px-3 py-2 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "px-3 py-2 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatTokens(entry.cached_prompt_tokens)}
                     </td>
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
@@ -1243,10 +1505,20 @@ function RequestsCard({
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
                       {formatTokPerSec(rate)}
                     </td>
-                    <td className={cn("px-3 py-2 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "px-3 py-2 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatMs(entry.ttft_ms)}
                     </td>
-                    <td className={cn("py-2 pr-5 pl-3 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "py-2 pr-5 pl-3 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatMs(entry.duration_ms)}
                     </td>
                   </tr>
@@ -1270,15 +1542,74 @@ function RequestsCard({
   );
 }
 
-function LiveMonitorToggle(): ReactElement {
+const TOGGLE_PILL =
+  "flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground";
+
+function RecordHistoryToggle(): ReactElement | null {
   const t = useT();
+  const status = useKnownHistoryStatus();
+  const descriptionId = useId();
+  const [busy, setBusy] = useState(false);
+  if (!status) {
+    return null;
+  }
+  const label = t("settings.resources.monitorHistoryShort");
+  const description = t("settings.resources.monitorHistoryDescription", {
+    seconds: status.step_s,
+    days: status.keep_days,
+  });
+  const toggle = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await useMonitorHistoryStore.getState().setEnabled(!status.enabled);
+    } catch (error) {
+      toast.error(t("settings.resources.monitorHistoryError"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ToolbarTooltip
+      label={
+        <span className="block max-w-64">{description}</span>
+      }
+    >
+      <div className={TOGGLE_PILL}>
+        <button
+          type="button"
+          className="cap-centered"
+          disabled={busy}
+          onClick={() => void toggle()}
+        >
+          {label}
+        </button>
+        <Switch
+          className="scale-[0.8]"
+          aria-label={label}
+          aria-describedby={descriptionId}
+          checked={status.enabled}
+          disabled={busy}
+          onCheckedChange={() => void toggle()}
+        />
+        <span id={descriptionId} className="sr-only">
+          {description}
+        </span>
+      </div>
+    </ToolbarTooltip>
+  );
+}
+
+function LiveMonitorToggle(): ReactElement {
   const isOpen = useMonitorOverlayStore((state) => state.isOpen);
   const setIsOpen = useMonitorOverlayStore((state) => state.setIsOpen);
-  const label = t("settings.resources.liveMonitor.title");
+  const t = useT();
+  const label = t("settings.resources.floatingWindow");
   return (
     <div
-      className="flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground"
-      title="Show the floating Live monitor card on every page"
+      className={TOGGLE_PILL}
+      title="Show a small live card on every other page"
     >
       <button
         type="button"
@@ -1308,11 +1639,17 @@ export function IconButton({
   sizePx = 18,
 }: {
   label: string;
-  icon: IconSvgElement;
+  icon: IconSvgElement | LucideIcon;
   onClick: () => void;
   pressed?: boolean;
   sizePx?: number;
 }): ReactElement {
+  const LucideGlyph = icon as LucideIcon;
+  const glyph = {
+    strokeWidth: 1.75,
+    className: "size-[calc(var(--icon-px)*var(--ui-space-scale,1))]",
+    style: { "--icon-px": `${sizePx}px` } as CSSProperties,
+  };
   return (
     <ToolbarTooltip label={label}>
       <button
@@ -1322,12 +1659,11 @@ export function IconButton({
         aria-pressed={pressed}
         className={ICON_BUTTON}
       >
-        <HugeiconsIcon
-          icon={icon}
-          strokeWidth={1.75}
-          className="size-[calc(var(--icon-px)*var(--ui-space-scale,1))]"
-          style={{ "--icon-px": `${sizePx}px` } as CSSProperties}
-        />
+        {Array.isArray(icon) ? (
+          <HugeiconsIcon icon={icon} {...glyph} />
+        ) : (
+          <LucideGlyph {...glyph} />
+        )}
       </button>
     </ToolbarTooltip>
   );
@@ -1344,17 +1680,41 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
   );
 }
 
-export function useMonitorCards(view: MonitorView, paused: boolean) {
+/** Another open monitor keeps the store moving while this view is paused. */
+function useLiveReadings(paused: boolean) {
+  const live = useLiveMonitorStore();
+  const [wasPaused, setWasPaused] = useState(false);
+  const [held, setHeld] = useState<typeof live | null>(null);
+  if (paused !== wasPaused) {
+    setWasPaused(paused);
+    setHeld(paused ? live : null);
+  }
+  return held ?? live;
+}
+
+export function useMonitorCards(
+  view: MonitorView,
+  userPaused: boolean,
+  hidden = false,
+) {
+  const paused = userPaused || hidden;
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const detailed = view === "detailed";
   const customMinutes = useMonitorWindowStore((state) => state.customMinutes);
+  const historyStatus = useHistoryStatus();
+  const hasHistory = historyAvailable(historyStatus);
   const windowMs = selectedWindowMs(
     useMonitorWindowStore((state) => state.windowMs),
     customMinutes,
+    hasHistory,
   );
+  const recorded = useRecordedHistory(windowMs, hasHistory, {
+    paused: userPaused,
+    hidden,
+  });
   const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
-  const windowOptions = monitorWindows(customMinutes).map((value) => ({
+  const windowOptions = monitorWindows(customMinutes, hasHistory).map((value) => ({
     value,
     label: windowLabel(value),
   }));
@@ -1366,27 +1726,64 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     samples: allSamples,
     system,
     counters,
-    api,
+    api: snapshot,
     failures,
-  } = useLiveMonitorStore();
+    energyWh: energyTotals,
+  } = useLiveReadings(paused);
   const now = latest(allSamples)?.t ?? Date.now();
-  const samples = useMemo(
+  const history = useMemo(
     () =>
-      thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
-    [allSamples, now, windowMs],
+      recorded &&
+      recordedSamples(
+        recorded,
+        new Map(
+          monitorGpus(system).map((gpu) => [
+            recordedGpuKey(system, gpu),
+            gpu.key,
+          ]),
+        ),
+      ),
+    [recorded, system],
   );
+  const samples = useMemo(() => {
+    if (hasHistory && windowMs >= DAY_MS) {
+      return endNow(
+        samplesInWindow(history ?? [], now, windowMs),
+        latest(allSamples),
+        (recorded?.bucket_s ?? 0) * 1000,
+      );
+    }
+    const live = history ? fillGaps(allSamples, history) : allSamples;
+    return thinSamples(
+      samplesInWindow(live, now, windowMs),
+      MAX_CHART_POINTS,
+      snapshot,
+    );
+  }, [allSamples, hasHistory, history, now, recorded, windowMs, snapshot]);
+  const [filter, setFilter] = useState<string | null>(null);
+  const names = useMemo(
+    () => chartModelNames(snapshot, samples),
+    [snapshot, samples],
+  );
+  const colors = modelColors(names);
+  const selected =
+    names.length > 1 && filter !== null && names.includes(filter)
+      ? filter
+      : null;
+  const api = scopeMonitor(snapshot, selected);
+  const showModels = names.length > 1 && selected === null;
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
-  const gpu = displayedGpu(system);
-  const devices = gpu?.available ? gpu.devices : [];
+  const gpus = monitorGpus(system);
   const unified =
-    devices.length > 0 &&
-    devices.every((device) => device.shared_memory || device.unified_memory);
+    gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
+  const [npuStatus] = useNpuStatus();
+  const dropouts = useGpuDropouts(system);
+  const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
   const fill = contextFill(api);
   const stale = failures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
-  const energyTotals = useLiveMonitorStore((state) => state.energyWh);
   const energyValues = Object.values(energyTotals);
   const energy =
     energyValues.length > 0
@@ -1401,6 +1798,10 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       element: (
         <ModelCard
           api={api}
+          names={names}
+          colors={colors}
+          selected={selected}
+          onSelect={setFilter}
           phase={phase}
           samples={samples}
           windowMs={windowMs}
@@ -1408,12 +1809,54 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     },
   ];
-  if (detailed && models.length > 1) {
+  if (models.length > 0) {
     widgets.push({
       id: "models",
       title: "Models",
       span: 4,
-      element: <ModelsTable rows={models} />,
+      element: <ModelsTable rows={models} colors={colors} />,
+    });
+  }
+  for (const gpu of gpus) {
+    widgets.push({
+      id: `gpu-${gpu.key}`,
+      title: gpu.label ?? gpu.name,
+      span: 1,
+      element: (
+        <GpuCard
+          gpu={gpu}
+          energy={energyTotals[gpu.key] ?? null}
+          samples={samples}
+          windowMs={windowMs}
+        />
+      ),
+    });
+  }
+  for (const drop of dropouts) {
+    widgets.push({
+      id: `gpu-dropout-${drop.pci_id}`,
+      title: shortCardName(drop.name),
+      span: 1,
+      element: <GpuDropoutCard drop={drop} />,
+    });
+  }
+  if (
+    gpus.length === 0 &&
+    (dropouts.length === 0 || unusableGpuNames(system).length > 0)
+  ) {
+    widgets.push({
+      id: "gpu",
+      title: "GPU",
+      span: 1,
+      element: <NoGpuCard system={system} />,
+    });
+  }
+  if (npu) {
+    widgets.push({
+      id: "npu",
+      title: npu.name,
+      span: 1,
+      element: <NpuMetricCard npu={npu} />,
     });
   }
   widgets.push(
@@ -1444,34 +1887,6 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     },
   );
-  if (devices.length > 0) {
-    devices.forEach((device, position) => {
-      const key = gpuKey(device, position);
-      const label = devices.length > 1 ? gpuLabel(device, position) : undefined;
-      widgets.push({
-        id: `gpu-${key}`,
-        title: label ?? device.name ?? "GPU",
-        span: 1,
-        element: (
-          <GpuCard
-            label={label}
-            device={device}
-            sampleKey={key}
-            unified={unified}
-            samples={samples}
-            windowMs={windowMs}
-          />
-        ),
-      });
-    });
-  } else {
-    widgets.push({
-      id: "gpu",
-      title: "GPU",
-      span: 1,
-      element: <NoGpuCard system={system} />,
-    });
-  }
   widgets.push({
     id: "io",
     title: "Disk and network",
@@ -1489,8 +1904,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     widgets.push(
       ...sensorWidgets({
         energy: energyTotals,
-        devices,
-        unified,
+        gpus,
         counters,
         samples,
         windowMs,
@@ -1512,18 +1926,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       title: "Context window",
       span: 1,
       wideWhenNarrow: true,
-      element: (
-        <ContextRing
-          fill={fill}
-          showModel={
-            new Set(
-              recentRequests(api, Number.POSITIVE_INFINITY).map(
-                (entry) => entry.model,
-              ),
-            ).size > 1
-          }
-        />
-      ),
+      element: <ContextRing fill={fill} showModel={showModels} />,
     },
     {
       id: "requests",
@@ -1548,7 +1951,15 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
-    summary: () => monitorSummary({ api, system, counters, gpus: devices, at: new Date() }),
+    summary: () =>
+      monitorSummary({
+        api,
+        system,
+        counters,
+        gpus: gpus.map((gpu) => gpu.device),
+        at: new Date(),
+        showModels,
+      }),
   };
 }
 
@@ -1581,13 +1992,11 @@ function SessionMonitor(): ReactElement {
   }, [editing]);
 
   return (
-    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 max-sm:pt-5 sm:px-10">
+    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:page-wide flex-col gap-5 page-top px-6 pb-10 max-sm:px-4 sm:px-10">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
-              Monitor
-            </h1>
+            <h1 className="page-title font-heading">Monitor</h1>
             <span
               className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
               aria-live="polite"
@@ -1600,7 +2009,7 @@ function SessionMonitor(): ReactElement {
             Live hardware and model activity on this machine.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2">
           <Segmented
             legend="View"
             value={view}
@@ -1613,30 +2022,33 @@ function SessionMonitor(): ReactElement {
             options={windowOptions}
             onChange={setWindowMs}
           />
-          <LiveMonitorToggle />
-          <div className="flex items-center gap-0.5">
-            <CopySummaryButton build={summary} />
-            <IconButton
-              label={paused ? "Resume" : "Pause"}
-              icon={paused ? PlayIcon : PauseIcon}
-              sizePx={paused ? 16.5 : 18}
-              pressed={paused}
-              onClick={() => setPaused((value) => !value)}
-            />
-            <IconButton
-              label={editing ? "Done customizing" : "Customize layout"}
-              icon={Edit03Icon}
-              pressed={editing}
-              onClick={() => setEditing((value) => !value)}
-            />
-            <IconButton
-              label="System settings"
-              icon={Settings01Icon}
-              sizePx={19}
-              onClick={() =>
-                useSettingsDialogStore.getState().openDialog("resources")
-              }
-            />
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <LiveMonitorToggle />
+            <RecordHistoryToggle />
+            <div className="flex items-center gap-0.5">
+              <CopySummaryButton build={summary} />
+              <IconButton
+                label={paused ? "Resume" : "Pause"}
+                icon={paused ? PlayIcon : PauseIcon}
+                sizePx={paused ? 16.5 : 18}
+                pressed={paused}
+                onClick={() => setPaused((value) => !value)}
+              />
+              <IconButton
+                label={editing ? "Done customizing" : "Customize layout"}
+                icon={Edit03Icon}
+                pressed={editing}
+                onClick={() => setEditing((value) => !value)}
+              />
+              <IconButton
+                label="System settings"
+                icon={Settings01Icon}
+                sizePx={19}
+                onClick={() =>
+                  useSettingsDialogStore.getState().openDialog("resources")
+                }
+              />
+            </div>
           </div>
         </div>
       </header>

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from core.inference import job_history
 from core.inference.gpu_scheduler import Busy, Scheduler
 from routes import inference
-from .test_inference_schedule import ALICE, PATH, client_for
+from .test_inference_schedule import ALICE, PATH, client_for, drain_schedule_history as drain_schedule_history
 from utils.account_context import OWNER, arun_as, as_api_caller
 
 HISTORY = PATH + "/history"
@@ -138,7 +138,7 @@ async def test_media_worker_owns_terminal_result(monkeypatch):
             engine._loading.error = "out of memory /private/secret hf_token"
 
         workers.append(job_history.media_worker(engine, 1, fail))
-        return {}
+        return inference.DiffusionStatusResponse(loaded = False)
 
     monkeypatch.setattr(inference, "load_diffusion_model_gated", load)
     monkeypatch.setattr(inference.account_access, "model_allowed", lambda repo: True)
@@ -304,7 +304,8 @@ async def test_auto_chat_gpu_loss_is_one_failed_load(monkeypatch):
 async def test_auto_media_failure_after_gpu_claim(monkeypatch, kind):
     from routes import video
 
-    async def fail(request):
+    async def fail(request, allow_network):
+        assert allow_network is False
         await Scheduler().run(kind, lambda: True)
         raise HTTPException(500, "out of memory secret")
 

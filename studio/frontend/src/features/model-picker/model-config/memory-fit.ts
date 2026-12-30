@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Free of `@/` imports (relative, explicit extensions) so tests load it under
- *  `node --experimental-strip-types`. */
+/** No `@/` imports: node tests load this file. */
 
-// Shared with the Hub memory bar via src/lib/memory/; re-exported for existing call sites.
 export {
   classifyMemoryFit,
   worseMemoryFit,
@@ -33,7 +31,6 @@ export type MemoryTranslate = (
   values?: InterpolationValues,
 ) => string;
 
-/** @deprecated Prefer `formatBytesGiB` from `@/lib/memory/format`. Bytes in, GiB out. */
 export const formatMemoryGb = formatBytesGiB;
 
 export function memoryFigureCandidates(
@@ -64,13 +61,12 @@ export interface MemoryFitEstimate {
   perGpu?: readonly { gpuId: number }[];
   gpuBytes: number;
   totalBytes: number;
-  /** False when the GGUF header could not size the cache, so the figures are a floor. */
   kvEstimable: boolean;
   drafterKvUnsized: boolean;
   adaptersUnsized: boolean;
   /** `--n-cpu-moe` is set, so the GPU figure ignores it and reads high. */
   moeOffloadUnmodelled: boolean;
-  /** False when the loader will shrink the priced context to fit. Absent reads as pinned. */
+  /** False if the loader will shrink the context to fit; absent means pinned. */
   contextIsPinned?: boolean;
   gpuFloorBytes?: number | null;
   floorCanOffload?: boolean;
@@ -78,11 +74,8 @@ export interface MemoryFitEstimate {
 }
 
 export interface MemoryFitCapacity {
-  /** VRAM, or the shared pool where there is only one. 0 when unknown. */
   gpuCapacityGb: number;
-  /** GPU plus host RAM. 0 when unknown. */
   totalCapacityGb: number;
-  /** Bytes pinned outside the GPU must fit here; unused VRAM cannot help them. */
   systemRamCapacityGb: number;
   freeGpuCapacityGb: number;
   freeGpuCapacityKnown?: boolean;
@@ -90,7 +83,6 @@ export interface MemoryFitCapacity {
   usableSystemRamGb: number;
   usableSystemRamKnown?: boolean;
   systemRamReserveDeficitGb?: number;
-  /** GPU and host draw on the same memory, so an offloaded byte is not a freed one. */
   singleMemoryPool: boolean;
   hostEstimate?: boolean;
   /** Resident bytes freed by unload. Free-memory verdicts only. */
@@ -201,7 +193,6 @@ export interface MemoryFitResult {
   hostShareBytes: number;
   usableHostFit: MemoryFitVerdict;
   hostPressured: boolean;
-  /** "unknown" where there is only one pool. */
   hostShareFit: MemoryFitVerdict;
   totalFit: MemoryFitVerdict;
   bounded: boolean;
@@ -213,8 +204,7 @@ function hasContextFloor(estimate: MemoryFitEstimate): boolean {
   return estimate.contextIsPinned === false && Number.isFinite(estimate.gpuFloorBytes);
 }
 
-/** Use the GPU floor when Auto's native context exceeds capacity; host terms stay at native as an
- *  upper bound since the fitted context is unknown. */
+/** Auto past capacity uses the GPU floor; host terms stay native as an upper bound (fitted context unknown). */
 function autoContextFigures(
   estimate: MemoryFitEstimate,
   capacity: MemoryFitCapacity,
@@ -243,15 +233,14 @@ function autoContextFigures(
   };
 }
 
-/** The backend refuses against AVAILABLE memory, not physical; these free-memory verdicts only
- *  warn because the reclaimed bytes are mostly the resident model's, which unloads first. */
+/** Free-memory verdicts only warn: the resident model unloads first. */
 export function resolveMemoryFit(
   estimate: MemoryFitEstimate,
   capacity: MemoryFitCapacity,
   tr: MemoryTranslate,
 ): MemoryFitResult {
   const { singleMemoryPool } = capacity;
-  // An unplaced override may still put weights on a card, so a zero GPU figure proves nothing then.
+  // An unplaced override may use a card, so zero GPU bytes prove nothing.
   const cpuOnly =
     !singleMemoryPool &&
     estimate.gpuBytes === 0 &&
@@ -263,15 +252,12 @@ export function resolveMemoryFit(
     cpuOnly,
   );
   const rawGpuFit = classifyMemoryFit(gpuBytes, capacity.gpuCapacityGb);
-  // The resident model unloads before the replacement allocates, so its bytes count as free.
-  // Free-memory questions only; capacity is untouched.
   const reclaimableTotal = reclaimableBytes(capacity.reclaimableTotalBytes);
-  // Clamped: a GPU share above its own total would credit the host share a negative amount.
+  // Clamped so the host share is never credited negative.
   const reclaimableGpu = Math.min(
     reclaimableBytes(capacity.reclaimableGpuBytes),
     reclaimableTotal,
   );
-  // One pool: ask the pressure question of the total, not a GPU share.
   const freeGpuFit = classifyAvailableMemory(
     singleMemoryPool ? totalBytes : gpuBytes,
     capacity.freeGpuCapacityGb,
@@ -280,7 +266,6 @@ export function resolveMemoryFit(
     capacity.freeGpuReserveDeficitGb,
   );
   const gpuPressured = freeGpuFit === "exceeds" || freeGpuFit === "tight";
-  // Unloaded and nothing else on the card: free is within 15% of the physical total.
   const gpuMostlyFree =
     !singleMemoryPool &&
     capacity.freeGpuCapacityKnown === true &&
@@ -289,7 +274,6 @@ export function resolveMemoryFit(
   const floorFitsFree =
     estimate.floorCanOffload === true ||
     (estimate.gpuFloorBytes ?? Infinity) <= capacity.freeGpuCapacityGb * 1024 ** 3;
-  // Guarded: a non-finite figure gives NaN, which Math.max propagates.
   const hostShareBytes =
     Number.isFinite(totalBytes) && Number.isFinite(gpuBytes)
       ? Math.max(0, totalBytes - gpuBytes)
@@ -313,7 +297,6 @@ export function resolveMemoryFit(
   const hostPressured =
     usableHostFit === "exceeds" || usableHostFit === "tight";
   const gpuFit = rawGpuFit === "fits" && gpuPressured ? "tight" : rawGpuFit;
-  // The host share must fit host RAM on its own; unknown for one pool or an unplaced override.
   const hostShareFit: MemoryFitVerdict =
     singleMemoryPool || estimate.moeOffloadUnmodelled
       ? "unknown"
@@ -323,7 +306,6 @@ export function resolveMemoryFit(
     capacity.totalCapacityGb,
   );
   const totalFit = worseMemoryFit(combinedFit, hostShareFit);
-  // Lower bound: an unsized target cache or a repo drafter's missing cache undercounts with context.
   const bounded =
     !estimate.kvEstimable ||
     estimate.drafterKvUnsized ||
@@ -369,7 +351,6 @@ interface AdvisoryVerdicts {
   gpuFit: MemoryFitVerdict;
   rawGpuFit: MemoryFitVerdict;
   gpuPressured: boolean;
-  /** The card is nearly empty, so a tight fit means the model itself needs most of it, not that others use it. */
   gpuMostlyFree?: boolean;
   floorFitsFree?: boolean;
   hostPressured: boolean;
@@ -390,7 +371,6 @@ function classifyAvailableMemory(
   ) {
     return "unknown";
   }
-  // Pressure is a fraction of post-unload availability.
   const afterUnloadGb = availableGb + Math.max(
     0,
     reclaimedBytes / 1024 ** 3 - reclaimableBytes(reserveDeficitGb),
@@ -416,7 +396,6 @@ function contextShrinksAdvisory(
   };
 }
 
-/** An unsizable cache outranks any verdict. Branches on `kvEstimable`, not `bounded`. */
 export function resolveMemoryAdvisory(
   estimate: MemoryFitEstimate,
   verdicts: AdvisoryVerdicts,
@@ -472,7 +451,6 @@ export function resolveMemoryAdvisory(
         text: tr("modelConfigPage.memoryEstimate.advisory.sharedExceeds"),
       };
     }
-    // One pool: GPU free and host available are two views of the same bytes.
     if (verdicts.hostPressured || verdicts.gpuPressured) {
       return {
         tone: "muted",
@@ -481,13 +459,11 @@ export function resolveMemoryAdvisory(
           : tr("modelConfigPage.memoryEstimate.advisory.sharedPressure"),
       };
     }
-    // Free-memory pressure first: the loader fits against available memory.
     if (verdicts.contextShrinks) {
       return contextShrinksAdvisory(estimate, tr);
     }
     return null;
   }
-  // Moving layers cannot fix a combined capacity shortfall.
   if (
     verdicts.combinedFit === "exceeds" ||
     (verdicts.hostShareFit === "exceeds" && verdicts.rawGpuFit === "exceeds")
@@ -534,7 +510,6 @@ export function resolveMemoryAdvisory(
   }
   if ((verdicts.rawGpuFit === "fits" || verdicts.rawGpuFit === "tight") && verdicts.gpuPressured) {
     if (verdicts.gpuMostlyFree && !(hasContextFloor(estimate) && !verdicts.floorFitsFree)) {
-      // Nothing else is using the card; the model just needs nearly all of it.
       return {
         tone: "muted",
         text: hasContextFloor(estimate)
@@ -559,8 +534,6 @@ export function resolveMemoryAdvisory(
 
 export const NOTE_SEPARATOR = " · ";
 
-/** What choosing Default or Manual disk offload stores: Default leaves each part to Auto, Manual
- *  pins the fraction Auto would pick, or off where Auto keeps the part resident. */
 export function mlxOffloadModePatch(
   manual: boolean,
   parts: readonly { key: "mlxPleOffload" | "mlxExpertOffload"; decided: number | null }[],
@@ -570,7 +543,6 @@ export function mlxOffloadModePatch(
   );
 }
 
-/** Disk offload slider position for Auto, one step below 0% (off), as GPU Layers has. */
 export const MLX_OFFLOAD_SLIDER_AUTO = -5;
 
 export function mlxOffloadSliderValue(value: MlxOffload | undefined): number {
@@ -583,8 +555,7 @@ export function mlxOffloadFromSlider(position: number): MlxOffload {
   return position === 0 ? "off" : position / 100;
 }
 
-/** The fractions Auto picks for the current settings, or null until an estimate of them settles: a stale or
- *  loading estimate answers earlier ones, and reading its parts as resident would pin them off. */
+/** A stale or loading estimate answers earlier settings and would pin parts off. */
 export function mlxOffloadDecided(state: {
   estimate: { mlxPleOffload?: number | null; mlxExpertOffload?: number | null } | null;
   stale: boolean;
@@ -598,12 +569,7 @@ export function mlxOffloadPercent(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
 
-/** A separated caption, breakable only between its items. A caption like "f16 - 262,144 tokens
- *  - 4 slots" does not fit a narrow panel, and the browser breaks at the last space that
- *  fits, orphaning "slots". Gluing each item with U+00A0 leaves one break opportunity per
- *  bullet, and gluing the bullet to the item that FOLLOWS it puts the break before it. A note
- *  with NO separator is returned untouched: it is ordinary prose, and gluing it made a single
- *  unbreakable run that overflows the caption column rather than wrapping. */
+/** Glue items so a caption that does not fit breaks only at bullets. */
 export function glueNoteItems(note: string): string {
   const items = note.split(NOTE_SEPARATOR);
   if (items.length < 2) {
@@ -625,7 +591,7 @@ export function resolveKvNote(estimate: {
 }, tr: MemoryTranslate): string {
   return [
     estimate.cacheTypeKv ?? "f16",
-    // Off the wire: toLocaleString() on null throws and would take the panel down.
+    // Off the wire: toLocaleString() on null would crash the panel.
     tr("modelConfigPage.memoryEstimate.notes.tokens", {
       count: Number.isFinite(estimate.nCtx) ? Math.max(0, estimate.nCtx).toLocaleString() : "0",
     }),
@@ -638,7 +604,6 @@ export function resolveKvNote(estimate: {
     .join(" · ");
 }
 
-/** Uses the drafter's own GPU share, not kvOnGpu: different flags move each, and MTP splits it. */
 export function resolveDraftCacheNote(
   drafterRuntimeGpuBytes: number,
   drafterRuntimeBytes: number,
@@ -655,7 +620,6 @@ export function resolveDraftCacheNote(
   return undefined;
 }
 
-/** GPUs whose memory a reload releases: undefined for a fresh or VRAM-free resident, null when unknown. */
 export function residentPlacementGpuIds(state: {
   isActiveModel: boolean;
   loadedCpuFallback: boolean;

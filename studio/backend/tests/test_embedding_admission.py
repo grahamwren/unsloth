@@ -408,3 +408,47 @@ def test_cached_st_token_counts_do_not_probe_or_claim(monkeypatch, queue):
     with queue.chat_swap(), wait_for_embeddings(lambda: pytest.fail("waited")):
         assert counter("cached") == 2
         assert counter.many(["cached", "cached"]) == [2, 2]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("device, scheduled", [("cuda", False), ("cuda", True), ("cpu", False)])
+async def test_timed_out_encode_fences_transitions_until_gpu_work_finishes(
+    monkeypatch, queue, device, scheduled
+):
+    from contextlib import nullcontext
+    from core.rag.embedding_admission import embedding_operation
+
+    started, finish = threading.Event(), threading.Event()
+
+    def encode(*args, **kwargs):
+        started.set()
+        assert finish.wait(10)
+        return [[1]]
+
+    model = SimpleNamespace(device = device, encode = encode)
+    monkeypatch.setattr(embeddings, "_get", lambda name: model)
+    monkeypatch.setattr(embeddings, "_inference_ctx", nullcontext)
+    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.1)
+
+    def work():
+        with embedding_operation(admitted = scheduled):
+            embeddings._st_encode(["hang"])
+
+    try:
+        with pytest.raises(embeddings.EmbedderTimeoutError):
+            if scheduled:
+                await queue.run("embedding", work)
+            else:
+                await asyncio.to_thread(work)
+        assert started.is_set()
+        if device == "cuda":
+            with pytest.raises(gpu_scheduler.Busy), queue.chat_swap():
+                pytest.fail("transition started during GPU encode")
+        else:
+            with queue.chat_swap():
+                pass
+    finally:
+        finish.set()
+        # The next job runs after the encode's future and its callbacks finish.
+        await asyncio.to_thread(embeddings._on_torch_thread, lambda: None)
+    assert not queue.snapshot(current_account_id())

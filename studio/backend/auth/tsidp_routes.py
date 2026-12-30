@@ -179,7 +179,10 @@ async def callback(request: Request):
 def _finish(request, preview_id = None):
     state = _state(request)
     ticket = _take(request, _COMPLETE, state, preview_id)
-    result = tsidp_sessions.redeem(ticket.mode, ticket.digest, ticket.profile, ticket.preview)
+    result = tsidp_sessions.redeem(
+        ticket.mode, ticket.digest, ticket.profile, ticket.preview,
+        user_agent = request.headers.get("user-agent"),
+    )
     if isinstance(result, tuple):
         summary, preview = result
         # Cookies are shared by tabs. Bind the button to the preview that tab displayed.

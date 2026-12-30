@@ -1,31 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-flight chats: /load and /unload 409 unless opted in to cancel; GET /inference/active-
-generations lists them; cancel_all spares llama-server"""
-
 from __future__ import annotations
 
 import threading
 import time
 import uuid
-from typing import Any, Collection, Optional
+from typing import Any, Callable, Collection, Optional
 
 from utils.account_context import current_account_id
 
 # Keyed by handle: a tool continuation can register before the previous leg unregisters.
 _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
-# Disabled or retired accounts: a generation registering late for one starts cancelled.
+# A generation registering late for a fenced account starts cancelled.
 _FENCED: set[str] = set()
+# (account, thread) -> what runs once the thread's last generation has left.
+_AT_END: dict[tuple[str, Optional[str]], Callable[[list], None]] = {}
 
 
 _COUNTING_PROMPT = object()
 
 
 class ActiveGeneration:
-    """uses a unique handle so overlapping registrations cannot clobber each other."""
-
     __slots__ = (
         "thread_id",
         "run_id",
@@ -70,7 +67,7 @@ class ActiveGeneration:
 
     def __enter__(self) -> "ActiveGeneration":
         with _LOCK:
-            # borrow the supervisor's pre-load registration when the route reuses its event and run.
+            # Borrow the supervisor's pre-load registration when event and run are reused.
             if self.run_id:
                 for entry in _ACTIVE.values():
                     if (
@@ -138,9 +135,30 @@ class ActiveGeneration:
             return False
         handle, self._handle = self._handle, None
         if handle is not None:
+            then = None
             with _LOCK:
-                _ACTIVE.pop(handle, None)
+                entry = _ACTIVE.pop(handle, None)
+                if entry is not None and _AT_END:
+                    key = entry["account_id"], entry["thread_id"]
+                    if key[1] not in _running(key[0]):
+                        then = _AT_END.pop(key, None)
+            if then is not None:
+                then([entry["thread_id"]])
         return False
+
+
+def _running(account_id: str) -> set[Optional[str]]:
+    """Call with _LOCK held."""
+    return {e["thread_id"] for e in _ACTIVE.values() if e["account_id"] == account_id}
+
+
+def when_idle(thread_ids: Collection[Optional[str]], then: Callable[[list], None]) -> None:
+    """Calls ``then`` with the idle threads now, and with each other one when its last generation ends."""
+    account_id = current_account_id()
+    with _LOCK:
+        running = _running(account_id)
+        _AT_END.update({(account_id, id): then for id in thread_ids if id in running})
+    then([id for id in thread_ids if id not in running])
 
 
 def _matching(
@@ -247,7 +265,7 @@ def snapshot(
     *,
     include_external: bool = True,
 ) -> list[dict[str, Any]]:
-    """in-flight generations, newest last; ``account_id=None`` is for shutdown or the arbiter."""
+    """account_id=None is for shutdown or the arbiter."""
     with _LOCK:
         entries = _matching(account_id, exclude, only, include_external = include_external)
     entries.sort(key = lambda e: e["started_at"])
@@ -272,7 +290,6 @@ def active_thread_ids(
     *,
     include_external: bool = True,
 ) -> list[str]:
-    """distinct conversation ids in start order; an unpersisted first turn cannot be named."""
     seen: list[str] = []
     for e in snapshot(account_id, exclude, only, include_external = include_external):
         tid = e["thread_id"]
@@ -294,7 +311,6 @@ def count(
 
 
 def foreign_count(account_id: str) -> int:
-    """generations for other accounts that load and unload must not interrupt."""
     with _LOCK:
         return sum(
             1 for e in _ACTIVE.values() if e["account_id"] != account_id and not e["external"]
@@ -307,7 +323,7 @@ def cancel_all(
     *,
     include_external: bool = True,
 ) -> int:
-    """request callers must pass ``account_id``; None cancels every account during shutdown."""
+    """Request callers must pass account_id; None cancels every account, for shutdown."""
     with _LOCK:
         events = [
             e["event"] for e in _matching(account_id, exclude, include_external = include_external)
@@ -358,7 +374,7 @@ def cancel_run(run_id: str, account_id: Optional[str] = None) -> int:
 
 
 def fence(account_id: str) -> None:
-    """Deactivation or retirement: work registering after ``cancel_all`` is cancelled on entry."""
+    """Work registering after cancel_all is cancelled on entry."""
     with _LOCK:
         _FENCED.add(account_id)
 
@@ -374,8 +390,8 @@ def fenced(account_id: str) -> bool:
 
 
 def reset_for_tests() -> None:
-    """Drop every entry. Test-only; never called from request paths."""
     with _LOCK:
         _ACTIVE.clear()
         _MESSAGES.clear()
         _FENCED.clear()
+        _AT_END.clear()

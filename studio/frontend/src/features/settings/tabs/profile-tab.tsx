@@ -6,6 +6,7 @@ import {
   ProfilePersonalizationPanel,
   ProfileStatsPanel,
 } from "@/features/profile";
+import { TokenLimitCard } from "@/features/token-limit/token-limit-card";
 import { useT } from "@/i18n";
 import { AccountPasswordDialog } from "../components/change-password-dialog";
 import { SettingsRow } from "../components/settings-row";
@@ -40,6 +41,7 @@ export function ProfileTab() {
           <AccountPasswordDialog />
         </SettingsRow>
       )}
+      <TokenLimitCard />
       <ProfileStatsPanel />
     </div>
   );

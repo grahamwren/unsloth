@@ -7,7 +7,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
 import {
   CloudDownloadIcon,
@@ -40,7 +40,7 @@ function StatPill({
   );
 }
 
-export function ModelsHeader({
+export const ModelsHeader = memo(function ModelsHeader({
   cachedCount,
   localCount,
   isDataset,
@@ -82,7 +82,7 @@ export function ModelsHeader({
           aria-expanded={deviceOpen}
           aria-controls={deviceId}
           onClick={() => setDeviceOpen((open) => !open)}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-ui-13 font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="-my-1 inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-ui-13 font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <HugeiconsIcon icon={CpuIcon} className="size-4" />
           Device
@@ -132,4 +132,4 @@ export function ModelsHeader({
       </div>
     </header>
   );
-}
+});

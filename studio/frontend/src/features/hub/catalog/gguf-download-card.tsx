@@ -83,6 +83,7 @@ import {
 } from "../hooks/use-media-companion-bytes";
 import { useOnlineStatus } from "../hooks/use-online-status";
 import { type GgufVariantDetail, deleteCachedModel } from "../inventory";
+import { deleteBlocker } from "../lib/delete-blocker";
 import { formatBytes } from "../lib/format";
 import {
   ggufFilenamesMatch,
@@ -105,6 +106,7 @@ import {
   CardDivider,
   DeleteConfirmDialog,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
   useConfigureIntent,
   UpdateConfirmDialog,
@@ -317,6 +319,7 @@ function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
   return {
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    audioTools: variant.audio_tools,
     expectedBytes:
       variant.download_size_bytes && variant.download_size_bytes > 0
         ? variant.download_size_bytes
@@ -435,7 +438,7 @@ export function QuantOptionsMenu({
   quant,
   label,
   downloaded,
-  canDelete,
+  deleteBlocked,
   onDelete,
   showPin = true,
   buttonClassName,
@@ -445,7 +448,7 @@ export function QuantOptionsMenu({
   quant?: string;
   label: string;
   downloaded: boolean;
-  canDelete: boolean;
+  deleteBlocked: string | null;
   onDelete: (quant?: string) => void;
   showPin?: boolean;
   buttonClassName?: string;
@@ -578,25 +581,28 @@ export function QuantOptionsMenu({
             <span>Copy path</span>
           </DropdownMenuItem>
         )}
-        {canDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              onSelect={(e) => {
-                e.stopPropagation();
-                onDelete(quant);
-              }}
-            >
-              <HugeiconsIcon
-                icon={TrashIcon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-              <span>Delete</span>
-            </DropdownMenuItem>
-          </>
-        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          variant={deleteBlocked ? "default" : "destructive"}
+          disabled={deleteBlocked !== null}
+          className="data-[disabled]:opacity-100"
+          onSelect={(e) => {
+            e.stopPropagation();
+            onDelete(quant);
+          }}
+        >
+          <HugeiconsIcon
+            icon={TrashIcon}
+            strokeWidth={1.75}
+            className={cn("size-icon", deleteBlocked && "opacity-50")}
+          />
+          <span className="flex min-w-0 flex-col">
+            <span className={deleteBlocked ? "opacity-50" : undefined}>Delete</span>
+            {deleteBlocked && (
+              <span className="text-xs text-muted-foreground">{deleteBlocked}</span>
+            )}
+          </span>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -606,7 +612,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   repoId,
   item,
   selected,
-  mutationBlocked,
+  inUse,
+  loading,
   liveActive,
   showFitInfo,
   hostEstimate,
@@ -618,7 +625,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   repoId: string;
   item: GgufVariantMenuItem;
   selected: boolean;
-  mutationBlocked: boolean;
+  inUse: boolean;
+  loading: boolean;
   liveActive: boolean;
   showFitInfo: boolean;
   hostEstimate?: boolean;
@@ -640,9 +648,6 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
     },
     [selectVariant],
   );
-  const canDelete =
-    (item.downloaded || item.partial) && !mutationBlocked && !liveActive;
-
   return (
     <div
       role="button"
@@ -659,11 +664,6 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_srgb,var(--accent)_55%,transparent)]",
       )}
     >
-      {/* Status (On device / Partial) sits beside the quant on the
-          left so the model's identity reads as one unit; only the size pins
-          right. No per-row "GGUF" tag: every row here is a GGUF quant and the
-          trigger already labels it, so repeating it only stole the room the
-          quant label needs (it would otherwise truncate to "q…"). */}
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <QuantBadge
           quant={item.label}
@@ -716,7 +716,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             quant={item.quant}
             label={item.label}
             downloaded={Boolean(item.downloaded)}
-            canDelete={canDelete}
+            deleteBlocked={deleteBlocker({ inUse, loading, downloading: liveActive })}
             onDelete={(q) => q && onDelete(q)}
           />
         ) : (
@@ -734,6 +734,8 @@ export function GgufDownloadCard({
   preferredFile = null,
 
   preferredFileIntent = 0,
+  startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -759,6 +761,8 @@ export function GgufDownloadCard({
   preferredFile?: string | null;
 
   preferredFileIntent?: number;
+  startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -775,8 +779,7 @@ export function GgufDownloadCard({
   configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
-  /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
-   *  estimator would give a confident wrong verdict. */
+  /** False for diffusion/audio/video GGUFs: the llama.cpp estimate would be wrong. */
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
 }) {
@@ -785,7 +788,7 @@ export function GgufDownloadCard({
   const online = useOnlineStatus();
   const partialsResumable = useHttpPartialsResumable();
   const localVariantPath = showMemoryBar ? null : cachePath?.trim() || null;
-  const { variants, loading, error, refreshError, refresh } =
+  const { variants, defaultVariant, loading, error, refreshError, refresh } =
     useGgufVariantFetchState({
       repoId,
       hfToken,
@@ -842,9 +845,11 @@ export function GgufDownloadCard({
       systemRamGb,
       budgetFraction,
       unifiedLoadBudgetGb,
+      defaultVariant,
     });
   }, [
     variants,
+    defaultVariant,
     gpuGb,
     gpuCount,
     audioCppCardGb,
@@ -882,17 +887,29 @@ export function GgufDownloadCard({
     overrideFromState &&
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
-  const selectedQuant =
-    (selectedQuantOverride && !adoptedOverOnDevice
+  const first = sortedVariants?.[0];
+  const start = startQuant
+    ? sortedVariants?.find((v) => ggufVariantsMatch(v.quant, startQuant))
+    : undefined;
+  const downloadedForTool = startTool
+    ? sortedVariants?.find(
+        (v) => v.downloaded && !v.partial && v.audio_tools?.includes(startTool),
+      )
+    : undefined;
+  const override =
+    selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
-        )?.quant
-      : null) ??
-    sortedVariants?.[0]?.quant ??
-    null;
+        )
+      : null;
+  const wrongTool =
+    overrideFromState && selectedQuantState.adopted && startTool &&
+    !override?.audio_tools?.includes(startTool);
   const selected =
-    sortedVariants?.find((v) => ggufVariantsMatch(v.quant, selectedQuant)) ??
-    null;
+    override && !wrongTool
+      ? override
+      : (downloadedForTool ?? start ?? first ?? null);
+  const selectedQuant = selected?.quant ?? null;
   const companionBytesByKey = useMediaCompanionBytes(
     mediaPage,
     repoId,
@@ -1120,8 +1137,7 @@ export function GgufDownloadCard({
   const updateTargetLabel = updateTargetVariant
     ? ggufVariantDisplayLabel(updateTargetVariant)
     : updateTarget;
-  // Run as a managed download so it gets normal progress and cancel. Only changed blobs are
-  // pulled, so the cached version stays runnable until the new one lands.
+  // Only changed blobs are pulled, so the cached version stays runnable meanwhile.
   const handleConfirmUpdate = useCallback(() => {
     if (!updateTarget) return;
     const variant = updateTarget;
@@ -1217,6 +1233,8 @@ export function GgufDownloadCard({
         job={job}
         tone="danger"
         message={error ?? "No GGUF quantizations found in this repository."}
+        actionLabel={error ? "Reload" : undefined}
+        onAction={error ? () => void refresh() : undefined}
       />
     );
   }
@@ -1224,7 +1242,13 @@ export function GgufDownloadCard({
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !selected?.downloaded ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloadingThisVariant ? progress : null}
         dialogs={
@@ -1376,11 +1400,8 @@ export function GgufDownloadCard({
                     repoId={repoId}
                     item={item}
                     selected={item.key === selectedVariantKey}
-                    mutationBlocked={
-                      runPending ||
-                      isLoadingThisModel ||
-                      (isActive && item.key === activeVariantKey)
-                    }
+                    inUse={isActive && item.key === activeVariantKey}
+                    loading={runPending || isLoadingThisModel}
                     liveActive={liveActive}
                     showFitInfo={showFitInfo && !(hostEstimate && isActive && item.key === activeVariantKey)}
                     hostEstimate={hostEstimate}
@@ -1395,8 +1416,7 @@ export function GgufDownloadCard({
           </PopoverContent>
         </Popover>
 
-        {/* Options only resolve managed HF-cache repos, so skip local paths;
-            they also only apply to quants actually on disk. */}
+        {/* Options resolve only managed HF-cache repos and quants on disk. */}
         {selected &&
           Boolean(selected.downloaded || selected.partial) &&
           !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
@@ -1405,13 +1425,11 @@ export function GgufDownloadCard({
               quant={selected.quant}
               label={`${repoId} ${selectedLabel}`}
               downloaded={Boolean(selected.downloaded)}
-              canDelete={
-                Boolean(selected.downloaded || selected.partial) &&
-                !selectedIsActive &&
-                !downloadingThisVariant &&
-                !isLoadingThisModel &&
-                !runPending
-              }
+              deleteBlocked={deleteBlocker({
+                inUse: Boolean(selectedIsActive),
+                loading: isLoadingThisModel || runPending,
+                downloading: downloadingThisVariant || selectedLiveActive,
+              })}
               onDelete={(q) => q && handleDeleteVariant(q)}
               buttonClassName="ml-0.5 size-7"
               iconClassName="size-4"

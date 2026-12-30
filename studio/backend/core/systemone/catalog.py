@@ -25,8 +25,7 @@ class Checkpoint:
     # "gguf" (a GGUF_COMPANIONS entry llama.cpp serves, with no PyTorch form), or
     # "fastflowlm" (an NPU package identified by its exact FastFlowLM decision tag).
     layout: str = "laya"
-    # "pytorch", "llama.cpp" for the GGUF a Clef or Laya entry is served from (see laya_runtime._native_target), or
-    # "mlx" for the form unsloth-zoo's MLX engine serves on Apple Silicon (see laya_runtime._mlx_target).
+    # "pytorch", "llama.cpp" or "mlx".
     backend: str = "pytorch"
     # The served GGUF files of a local export, so a re-export is a different checkpoint to a resident server.
     revision: str | None = None
@@ -572,8 +571,7 @@ CLEF_NEEDS_GPU = (
 
 
 def clef_unsupported_reason(wait: bool = True) -> str | None:
-    # ROCm reports DeviceType.CUDA too. A failed probe answers None: detection only ever widens.
-    # wait=False reads only a finished detection, so a settings read never waits on torch import.
+    # ROCm reports CUDA too; wait=False never waits on the torch import.
     try:
         from utils.hardware import hardware
 

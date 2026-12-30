@@ -53,13 +53,14 @@ export type SettingsScrollTarget =
   | "browser-html-network"
   | "general-hub"
   | "general-rag-embedding"
-  /** Old name of sandbox-permissions, from when Permissions lived in General. */
+  /** Old name of sandbox-permissions. */
   | "general-permissions"
   | "library-storage"
   | "remote-lan-keyless"
   | "remote-lan-cors"
   | "resources-caches"
   | "resources-engines"
+  | "resources-floating-window"
   | "resources-model-memory"
   | "sandbox-os"
   | "sandbox-permissions";
@@ -81,10 +82,9 @@ export interface MediaApiRequest {
   model: string | null;
 }
 
-/** The Train page's form, already narrowed to what the fine-tuning API takes. */
 export interface TrainingApiRequest {
   model: string | null;
-  /** The uploaded dataset's file name; null for a Hugging Face or S3 dataset. */
+  /** Null for a Hugging Face or S3 dataset. */
   datasetName: string | null;
   datasetFromHub: boolean;
   nEpochs: number;
@@ -94,7 +94,6 @@ export interface TrainingApiRequest {
   extras: Record<string, unknown>;
 }
 
-/** Which archive the Data tab should open straight into. */
 export type ArchivedShelf = "chats" | "images" | "videos" | "audio";
 
 interface OpenDialogOptions {
@@ -107,21 +106,19 @@ interface OpenDialogOptions {
 
 interface SettingsDialogState {
   open: boolean;
+  browsing: boolean;
   activeTab: SettingsTab;
   scrollTarget: SettingsScrollTarget | null;
-  // The rAF focus in settings-dialog.tsx races Radix's previous-focus capture, so restore it
-  // explicitly via onCloseAutoFocus.
+  // The rAF focus in settings-dialog.tsx races Radix's previous-focus capture; restore via onCloseAutoFocus.
   opener: HTMLElement | null;
   openerFallback: HTMLElement | null;
-  // DataTab uses it as its initial subpage, then clears it. See requestsFor for its lifetime.
+  // DataTab uses it as its initial subpage, then clears it.
   archivedRequested: ArchivedShelf | null;
   logFamilyRequested: string | null;
   logSourcePathRequested: string | null;
   /** Bumped per click so an identical request still reads as new. */
   logRequestSeq: number;
-  // ConnectionsTab hands it to the form, then clears it. Same lifetime as archivedRequested.
   connectionRequested: string | null;
-  // The Audio API card applies it, then clears it. Same lifetime as archivedRequested.
   audioApiRequested: AudioApiRequest | null;
   decisionVariant: NonNullable<OpenDialogOptions["decisionVariant"]> | null;
   decisionTryRequested: string | null;
@@ -148,6 +145,7 @@ interface SettingsDialogState {
   consumeScrollTarget: (target: SettingsScrollTarget) => void;
   closeDialog: () => void;
   setActiveTab: (tab: SettingsTab) => void;
+  browseTabs: () => void;
 }
 
 function captureOpener(): HTMLElement | null {
@@ -198,7 +196,6 @@ function loadInitialTab(): SettingsTab {
     : "general";
 }
 
-/** A navigation elsewhere abandons the scroll target. */
 const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
   "chat-menu": "chat",
@@ -223,12 +220,12 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
   "resources-engines": "resources",
+  "resources-floating-window": "resources",
   "resources-model-memory": "resources",
   "sandbox-os": "sandbox",
   "sandbox-permissions": "sandbox",
 };
 
-/** Permissions moved from General to the top of Sandbox; an old link still lands there. */
 export function resolveScrollRequest(
   tab: SettingsTab | undefined,
   target: SettingsScrollTarget | undefined,
@@ -236,17 +233,13 @@ export function resolveScrollRequest(
   if (target === "general-permissions" || target === "sandbox-permissions") {
     return { tab: "sandbox", target: "sandbox-permissions" };
   }
-  // Memory moved from Chat to Personalization.
   if (target === "chat-memory") {
     return { tab: "personalization", target };
   }
   return { tab, target };
 }
 
-/**
- * A request lives while the dialog is open on the tab that reads it: panels load on first view,
- * so reselecting keeps it, anything else drops it, and closing always does.
- */
+/** A request lives while its tab is open: reselecting keeps it; switching tabs or closing drops it. */
 function requestsFor(state: SettingsDialogState, tab: SettingsTab) {
   return {
     scrollTarget:
@@ -281,6 +274,7 @@ export function pendingLogRequestKey(state: {
 
 export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   open: false,
+  browsing: false,
   activeTab: loadInitialTab(),
   scrollTarget: null,
   memoryScopeRequested: null,
@@ -303,8 +297,8 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       const pending = requestsFor(state, next);
       return {
         open: true,
+        browsing: requestedTab === undefined && (!state.open || state.browsing),
         activeTab: next,
-        // A caller that names a target replaces whatever was still pending.
         scrollTarget: target ?? pending.scrollTarget,
         memoryScopeRequested:
           next === "personalization"
@@ -322,6 +316,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openArchivedChats: () =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "data",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -335,6 +330,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openArchivedMedia: (shelf) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "data",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -348,6 +344,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openConnectionSettings: (providerId, scrollTarget) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "connections",
       scrollTarget: scrollTarget ?? null,
       memoryScopeRequested: null,
@@ -361,6 +358,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openAudioApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-audio-api",
       memoryScopeRequested: null,
@@ -376,6 +374,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openLogs: (family, sourcePath) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "debugging",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -393,6 +392,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openDecisionTry: (model) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-decision-api",
       memoryScopeRequested: null,
@@ -407,6 +407,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openMediaApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-media-api",
       memoryScopeRequested: null,
@@ -423,6 +424,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openTrainingApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-training-api",
       memoryScopeRequested: null,
@@ -457,12 +459,13 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       mediaApiRequested: null,
       trainingApiRequested: null,
     }),
+  browseTabs: () => set({ browsing: true }),
   setActiveTab: (tab) => {
     try {
       window.localStorage.setItem(ACTIVE_TAB_KEY, tab);
     } catch {
       // ignore storage failures
     }
-    set((state) => ({ activeTab: tab, ...requestsFor(state, tab) }));
+    set((state) => ({ activeTab: tab, browsing: false, ...requestsFor(state, tab) }));
   },
 }));

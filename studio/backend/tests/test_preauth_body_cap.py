@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request body is read before the route's auth dependency runs, so the body cap middleware must
-not buffer a large body (up to the 500 MiB default) for a caller without a credential. Signed-in
-callers, API keys and keyless transports keep the full cap."""
+"""Bodies are read before route auth, so don't buffer large ones for callers without credentials."""
 
 import asyncio
 import sys
@@ -35,10 +33,15 @@ def _no_keyless_and_one_user(monkeypatch):
     monkeypatch.setattr(keyless, "keyless_request_allowed", lambda request: False)
     real = storage.get_user_record
 
-    def fake(subject):
-        subject.encode("utf-8")  # as sqlite3 binding does: a lone surrogate raises
+    def fake(subject, session_id = None):
+        subject.encode("utf-8")  # As in sqlite3 binding, a lone surrogate raises.
         if subject == "alice":
-            return {"jwt_secret": _SECRET, "login_allowed": True, "is_active": 1}
+            return {
+                "jwt_secret": _SECRET,
+                "login_allowed": True,
+                "is_active": 1,
+                "session_revoked": session_id == "revoked",
+            }
         return None
 
     monkeypatch.setattr(storage, "get_user_record", fake)
@@ -47,7 +50,6 @@ def _no_keyless_and_one_user(monkeypatch):
 
 
 def _wired_middleware(main_module, inner):
-    """MaxBodyMiddleware with the exact arguments main.app registers it with."""
     for entry in main_module.app.user_middleware:
         if entry.cls is main_module.MaxBodyMiddleware:
             return main_module.MaxBodyMiddleware(inner, *entry.args, **entry.kwargs)
@@ -109,9 +111,9 @@ def _drive(
     return status, seen
 
 
-def _session_token(secret = _SECRET, subject = "alice"):
+def _session_token(secret = _SECRET, subject = "alice", **claims):
     exp = datetime.now(timezone.utc) + timedelta(minutes = 5)
-    return jwt.encode({"sub": subject, "exp": exp}, secret, algorithm = "HS256")
+    return jwt.encode({"sub": subject, "exp": exp, **claims}, secret, algorithm = "HS256")
 
 
 _BIG = [b"x" * _MIB] * 4
@@ -130,6 +132,14 @@ def test_forged_session_token_does_not_unlock_the_full_cap(main_module):
     status, seen = _drive(main_module, "/api/chat/threads", headers, _BIG, declared = False)
     assert status == 401
     assert seen["inner_bytes"] is None
+
+
+def test_revoked_session_cannot_unlock_the_full_cap(main_module):
+    headers = {"Authorization": f"Bearer {_session_token(sid = 'revoked')}"}
+    status, seen = _drive(main_module, "/api/chat/threads", headers, _BIG, declared = False)
+    assert status == 401
+    assert seen["inner_bytes"] is None
+    assert seen["read_chunks"] <= 2
 
 
 def test_malformed_subject_does_not_fail_open(main_module):

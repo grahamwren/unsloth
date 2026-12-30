@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from models.users import Token
 from tsidp_config import MARKER
+from utils.user_agent import describe_user_agent
 
 from . import policy, storage
 from .authentication import create_access_token, new_refresh_token_value
@@ -89,21 +90,31 @@ def _bind(conn, uid, username, binding):
     conn.execute("INSERT OR REPLACE INTO app_secrets VALUES (?, ?)", (verified, binding))
 
 
-def _session(conn, username, uid, binding):
+def _session(conn, username, uid, binding, user_agent):
     secret = storage._current_secret(conn, username)
     raw, expires = new_refresh_token_value()
+    session_id = storage.new_session_id()
+    device = describe_user_agent(user_agent)
+    now = datetime.now(timezone.utc).isoformat()
     conn.execute(
-        """INSERT INTO refresh_tokens (token_hash, username, expires_at, secret_gen)
-           VALUES (?, ?, ?, ?)""",
+        storage._INSERT_REFRESH_TOKEN,
         (
             storage._fenced_hash(storage._hash_token(raw), username),
             username,
             expires,
+            0,
             storage.credential_generation(secret),
+            session_id,
+            device.browser,
+            device.system,
+            now,
+            now,
         ),
     )
     return Token(
-        access_token = create_access_token(username, secret = secret, binding = binding),
+        access_token = create_access_token(
+            username, secret = secret, binding = binding, session_id = session_id
+        ),
         refresh_token = raw,
         token_type = "bearer",
         must_change_password = False,
@@ -146,7 +157,7 @@ def current_profile(account):
         return json.loads(row[0]) if row else None
 
 
-def redeem(mode, digest, profile, confirmation = None):
+def redeem(mode, digest, profile, confirmation = None, *, user_agent = None):
     """A preview has no side effects. A changed config, mode or key list requires a new start."""
     with policy.account_mutation(), closing(storage.get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -195,7 +206,7 @@ def redeem(mode, digest, profile, confirmation = None):
         binding = cfg.binding(uid)
         _bind(conn, uid, username, binding)
         _import_profile(conn, uid, profile)
-        session = _session(conn, username, uid, binding)
+        session = _session(conn, username, uid, binding, user_agent)
     if mode == "pending":
         storage.clear_local_login_files()
     return session
