@@ -20,6 +20,9 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.inference.ram_plus_tagging import (
+    LABELS_FILE, MODEL_FILE, RAM_PLUS, THRESHOLDS_FILE, ram_input, ram_scores, ram_vocabulary, verify,
+)
 from hub.services.models import account_access
 
 MAX_BODY = 8 * 1024 * 1024
@@ -30,7 +33,10 @@ class TagRequest(BaseModel):
     model_config = ConfigDict(extra = "forbid", strict = True, allow_inf_nan = False)
     model: str = Field(min_length = 1, max_length = 128)
     image: str
-    general_threshold: float = Field(default = 0.35, ge = 0, le = 1)
+    general_threshold: float = Field(
+        default = 0.35, ge = 0, le = 1,
+        description = "Omit for the model's own cutoffs: 0.35 for WD, calibrated per label for RAM++.",
+    )
     character_threshold: float = Field(default = 0.5, ge = 0, le = 1)
     top_k: Optional[int] = Field(default = None, ge = 1, le = 1000)
 
@@ -100,7 +106,7 @@ def wd_vocabulary(path):
     return labels, "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def wd_session(path):
+def cpu_session(path):
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -112,13 +118,27 @@ def wd_session(path):
 @lru_cache(maxsize = 1)
 def load_wd(directory):
     labels, version = wd_vocabulary(directory / "selected_tags.csv")
-    session = wd_session(directory / "model.onnx")
+    session = cpu_session(directory / "model.onnx")
     (source,) = session.get_inputs()
     (output,) = session.get_outputs()
     if source.type != "tensor(float)" or source.shape[1:] != [448, 448, 3]:
         raise ValueError("Unexpected WD input")
     if output.type != "tensor(float)" or len(output.shape) != 2 or output.shape[1] != len(labels):
         raise ValueError("Unexpected WD label count")
+    return session, source.name, labels, version
+
+
+@lru_cache(maxsize = 1)
+def load_ram(directory):
+    verify(directory)
+    labels, version = ram_vocabulary(directory)
+    session = cpu_session(directory / MODEL_FILE)
+    (source,) = session.get_inputs()
+    (output,) = session.get_outputs()
+    if source.type != "tensor(float)" or source.shape != [1, 3, 384, 384]:
+        raise ValueError("Unexpected RAM++ input")
+    if output.type != "tensor(float)" or output.shape != [1, len(labels)]:
+        raise ValueError("Unexpected RAM++ label count")
     return session, source.name, labels, version
 
 
@@ -139,15 +159,9 @@ class Cancellation:
             raise HTTPException(499, "Client disconnected.")
 
 
-def wd_predict(directory, image, request, cancellation):
-    import numpy as np
+def run_session(session, inputs, cancellation):
     import onnxruntime as ort
 
-    cancellation.check()
-    session, name, labels, version = load_wd(directory)
-    cancellation.check()
-
-    inputs = {name: wd_input(image)}
     options = cancellation.options = ort.RunOptions()
     cancellation.check()
     # Ask ORT to stop between operators. Keep the scheduler lease until it returns.
@@ -160,6 +174,16 @@ def wd_predict(directory, image, request, cancellation):
         cancellation.check()
         if getattr(options, "terminate", False):
             raise HTTPException(504, "Image tagging timed out.") from None
+    return scores
+
+
+def wd_predict(directory, image, request, cancellation):
+    import numpy as np
+
+    cancellation.check()
+    session, name, labels, version = load_wd(directory)
+    cancellation.check()
+    scores = run_session(session, {name: wd_input(image)}, cancellation)
     if scores.shape != (1, len(labels)) or not np.all(np.isfinite(scores) & (scores >= 0) & (scores <= 1)):
         raise ValueError("Invalid WD probabilities")
     tags, ratings = [], []
@@ -173,12 +197,32 @@ def wd_predict(directory, image, request, cancellation):
     return {"tags": tags[:request.top_k], "ratings": ratings, "vocabulary_version": version}
 
 
+def ram_predict(directory, image, request, cancellation):
+    cancellation.check()
+    session, name, labels, version = load_ram(directory)
+    cancellation.check()
+    logits = run_session(session, {name: ram_input(image)}, cancellation)
+    if logits.shape != (1, len(labels)):
+        raise ValueError("Invalid RAM++ logits")
+    # WD's 0.35 default would pass hundreds of tags. Only an explicit value replaces the calibration.
+    override = request.general_threshold if "general_threshold" in request.model_fields_set else None
+    tags = [
+        {"label": label, "score": score, "category": "general"}
+        for (label, threshold), score in zip(labels, ram_scores(logits)[0].tolist())
+        if score > (threshold if override is None else override)
+    ]
+    tags.sort(key = lambda item: -item["score"])
+    return {"tags": tags[:request.top_k], "ratings": [], "vocabulary_version": version}
+
+
 @dataclass(frozen = True)
 class Tagger:
     directory_env: str
     files: tuple[str, ...]
     categories: tuple[str, ...]
     predict: Callable[[Path, object, TagRequest, Cancellation], dict]
+    load: Callable  # lru_cache loader holding the process-lifetime session
+    recommended: bool = False
 
     def available(self, directory):
         return (
@@ -189,11 +233,22 @@ class Tagger:
 
 
 TAGGERS = {
+    RAM_PLUS: Tagger(
+        "UNSLOTH_RAM_PLUS_DIR", (MODEL_FILE, LABELS_FILE, THRESHOLDS_FILE),
+        ("general",), ram_predict, load_ram, recommended = True,
+    ),
     WD_V3: Tagger(
         "UNSLOTH_WD_VIT_TAGGER_V3_DIR", ("model.onnx", "selected_tags.csv"),
-        ("general", "character", "rating"), wd_predict,
+        ("general", "character", "rating"), wd_predict, load_wd,
     ),
 }
+
+
+def cached_sessions():
+    """Yield (model, loader) for each loaded session. Never loads, so Monitor can poll it."""
+    for model, adapter in TAGGERS.items():
+        if adapter.load.cache_info().currsize:
+            yield model, adapter.load
 
 
 def enabled():
@@ -207,8 +262,8 @@ def catalog():
     return {"data": [
         {
             "model": model, "available": adapter.available(directory),
-            "categories": adapter.categories,
-            "capabilities": {"device": "cpu", "multi_label": True, "ratings": True},
+            "categories": adapter.categories, "recommended": adapter.recommended,
+            "capabilities": {"device": "cpu", "multi_label": True, "ratings": "rating" in adapter.categories},
         }
         for model, adapter, directory in enabled()
     ]}
