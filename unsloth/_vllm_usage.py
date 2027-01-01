@@ -8,8 +8,12 @@ VLLM_NO_USAGE_STATS=0 keeps vLLM's reporting. Engines the caller builds are not 
 
 import contextlib
 import os
+import threading
 
 _NO_USAGE_STATS = "VLLM_NO_USAGE_STATS"
+_lock = threading.Lock()
+_builders = 0
+_previous = None
 
 
 def vllm_server_env():
@@ -23,15 +27,21 @@ def vllm_server_env():
 @contextlib.contextmanager
 def vllm_usage_stats_off():
     """Around the engine build, which is when vLLM reads the variable and starts its workers."""
-    previous = os.environ.get(_NO_USAGE_STATS)
-    if (previous or "").strip():
-        yield
-        return
-    os.environ[_NO_USAGE_STATS] = "1"
+    global _builders, _previous
+    # Engine builds can overlap and finish in any order. Lock only the env change.
+    with _lock:
+        if not _builders:
+            _previous = os.environ.get(_NO_USAGE_STATS)
+            if not (_previous or "").strip():
+                os.environ[_NO_USAGE_STATS] = "1"
+        _builders += 1
     try:
         yield
     finally:
-        if previous is None:
-            os.environ.pop(_NO_USAGE_STATS, None)
-        else:
-            os.environ[_NO_USAGE_STATS] = previous
+        with _lock:
+            _builders -= 1
+            if not _builders and not (_previous or "").strip() and os.environ.get(_NO_USAGE_STATS) == "1":
+                if _previous is None:
+                    os.environ.pop(_NO_USAGE_STATS, None)
+                else:
+                    os.environ[_NO_USAGE_STATS] = _previous

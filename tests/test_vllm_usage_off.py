@@ -4,6 +4,7 @@
 """The vLLM engines Unsloth starts do not report usage, and the caller's own environment is left as it was."""
 
 import ast
+import contextlib
 import importlib.util
 import os
 import pathlib
@@ -29,6 +30,16 @@ def test_off_only_while_the_engine_is_built(monkeypatch, before):
             assert os.environ[_NAME] == "1"
             raise RuntimeError("the engine failed to start")
     assert os.environ.get(_NAME) == before
+
+
+def test_overlapping_engine_builds_restore_only_after_last_exit(monkeypatch):
+    monkeypatch.delenv(_NAME, raising = False)
+    with contextlib.ExitStack() as first, contextlib.ExitStack() as second:
+        first.enter_context(usage.vllm_usage_stats_off())
+        second.enter_context(usage.vllm_usage_stats_off())
+        first.close()
+        assert os.environ.get(_NAME) == "1"
+    assert _NAME not in os.environ
 
 
 @pytest.mark.parametrize("chosen", ["0", "1"])
