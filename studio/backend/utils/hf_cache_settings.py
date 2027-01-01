@@ -279,6 +279,9 @@ def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None
 
 
 def initialize_hf_cache_environment() -> HuggingFaceCachePaths:
+    from utils.usage_analytics import default_usage_analytics_off
+
+    default_usage_analytics_off()
     paths = get_hf_cache_paths()
     # Keep an explicit HF_HOME; else use the platform default, where credentials stay.
     if not os.environ.get("HF_HOME", "").strip():

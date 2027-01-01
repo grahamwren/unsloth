@@ -198,6 +198,10 @@ def _effective_env(settings: HubSettings) -> tuple[dict[str, str | None], str]:
 def apply_hub_settings() -> None:
     """Safe before or after huggingface_hub import; running workers keep their old endpoint."""
     global _operator_endpoints, _saved_only_endpoints
+    from utils.usage_analytics import default_usage_analytics_off
+
+    # main.py calls this right before huggingface_hub is imported, also without run.py.
+    default_usage_analytics_off()
     with _apply_lock:
         if _operator_endpoints is None:
             _operator_endpoints = (get_hf_endpoint(), get_hf_datasets_server())

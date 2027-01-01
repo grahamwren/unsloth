@@ -1087,6 +1087,14 @@ def evaluate(
     if "lm_eval" not in sys.modules and find_spec("lm_eval") is None:
         _fail("evaluation requires lm-eval. Install it with `pip install unsloth[eval]`.", code = 1)
 
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from utils.usage_analytics import default_usage_analytics_off
+
+    # Before unsloth or lm_eval imports huggingface_hub.
+    default_usage_analytics_off()
+
     if backend == "vllm":
         if (error := _vllm_error()) is not None:
             _fail(error)

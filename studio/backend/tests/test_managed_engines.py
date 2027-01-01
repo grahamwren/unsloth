@@ -2101,7 +2101,11 @@ def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
         if size > 1
         else {}
     )
-    always = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"} if engine == "vllm" else {}
+    always = (
+        {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1", "VLLM_NO_USAGE_STATS": "1"}
+        if engine == "vllm"
+        else {}
+    )
     assert ADAPTERS[engine].environment(size) == {**always, **multi_gpu}
 
 

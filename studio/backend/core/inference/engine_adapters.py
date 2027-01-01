@@ -100,7 +100,11 @@ class EngineAdapter:
     def environment(self, gpu_count):
         if self.name == "vllm":
             # vLLM 0.30+ DeepSeek-OCR kernel reads a plain-float global, a NameError on Triton 3.7 (unsloth#3911).
-            env = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"}
+            env = {
+                "TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1",
+                # vLLM reports usage to its maintainers by default.
+                "VLLM_NO_USAGE_STATS": "1",
+            }
             if gpu_count > 1:
                 env["VLLM_HOST_IP"] = "127.0.0.1"
             return env

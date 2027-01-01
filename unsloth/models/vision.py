@@ -5617,7 +5617,7 @@ class FastBaseModel:
         if old_hf_transfer != "0":
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
 
-        # A download counter, to see whether environments are breaking or HF is down.
+        # An opt-in download counter (UNSLOTH_ENABLE_STATISTICS=1), to see whether environments are breaking or HF is down.
         get_statistics(kwargs.get("local_files_only", False))
 
         # Prefetch runs after the load-mode validation below, so an invalid load_in_* fails before downloading.
@@ -6814,7 +6814,10 @@ class FastBaseModel:
                 from .tp_vllm import vllm_tensor_parallel_kwargs
 
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
-                llm = load_vllm(**load_vllm_kwargs)
+                from .._vllm_usage import vllm_usage_stats_off
+
+                with vllm_usage_stats_off():
+                    llm = load_vllm(**load_vllm_kwargs)
                 from ._vllm_stream import keep_vllm_on_its_stream
 
                 keep_vllm_on_its_stream(llm)

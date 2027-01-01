@@ -1501,6 +1501,8 @@ class ManagedEngine:
             "TRITON_CACHE_DIR": cache + "/triton",
             "FLASHINFER_WORKSPACE_BASE": environment,
             **({"HF_ENDPOINT": env["HF_ENDPOINT"]} if env.get("HF_ENDPOINT") else {}),
+            # The guest does not inherit Studio's default.
+            "HF_HUB_DISABLE_TELEMETRY": env.get("HF_HUB_DISABLE_TELEMETRY") or "1",
             # Cache-only mode must hold in the guest too.
             **({"HF_HUB_OFFLINE": "1"} if _offline(env) else {}),
         }

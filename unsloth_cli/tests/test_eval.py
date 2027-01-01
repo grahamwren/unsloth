@@ -1987,3 +1987,13 @@ def test_compare_results_keeps_metrics_only_one_run_reports():
     assert rows[("a", "acc,none")]["base_stderr"] is None
     assert rows[("c", "f1,none")]["base"] is None and rows[("c", "f1,none")]["delta"] is None
     assert rows[("b", "acc,none")]["fine_tuned"] is None
+
+
+def test_eval_turns_third_party_usage_analytics_off(env, tmp_path, monkeypatch):
+    # Blank counts as unset, and lets monkeypatch restore the variables afterwards.
+    for name in ("HF_HUB_DISABLE_TELEMETRY", "VLLM_NO_USAGE_STATS"):
+        monkeypatch.setenv(name, "")
+    result = _run("fake/model", "--tasks", "gsm8k", "-o", str(tmp_path / "out"))
+    assert result.exit_code == 0, result.output
+    assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"
+    assert os.environ["VLLM_NO_USAGE_STATS"] == "1"

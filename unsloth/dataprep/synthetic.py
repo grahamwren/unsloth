@@ -43,6 +43,7 @@ import re
 from unsloth_zoo.log import logger
 import numpy as np
 
+from .._vllm_usage import vllm_server_env
 from .raw_text import _character_cut
 from .synthetic_configs import (
     synthetic_qa_config,
@@ -398,6 +399,7 @@ class SyntheticDataKit:
         logger.info(subprocess_commands)
         vllm_process = subprocess.Popen(
             subprocess_commands,
+            env = vllm_server_env(),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             start_new_session = True,

@@ -6219,9 +6219,17 @@ def _download_statistics_background(names):
 
 
 def get_statistics(local_files_only = False):
-    # Basic environment stats via public README.md downloads from HF; disable with UNSLOTH_DISABLE_STATISTICS.
+    # Basic environment stats via public README.md downloads from HF. Off unless UNSLOTH_ENABLE_STATISTICS=1;
+    # UNSLOTH_DISABLE_STATISTICS still wins. Returns before any probe, so no request or 8.8.8.8 check either.
     import os
 
+    if os.environ.get("UNSLOTH_ENABLE_STATISTICS", "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return
     if (
         "UNSLOTH_DISABLE_STATISTICS" in os.environ
         or os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1"

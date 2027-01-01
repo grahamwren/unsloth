@@ -78,6 +78,7 @@ def _load(monkeypatch, limiter, snapshot_download):
         "HF_HUB_OFFLINE",
     ):
         monkeypatch.delenv(k, raising = False)
+    monkeypatch.setenv("UNSLOTH_ENABLE_STATISTICS", "1")
     # Pin the blocking path; the default background path is covered at the end of this file.
     monkeypatch.setenv("UNSLOTH_STATISTICS_BLOCKING", "1")
     # The blocking path's child needs fork; pin it present so the cases also run on Windows.
@@ -170,6 +171,25 @@ def test_opt_outs_make_no_request(monkeypatch, rec, env, local_files_only):
         monkeypatch.setenv(k, v)
     ns["get_statistics"](local_files_only)
     assert rec.calls == [] and rec.limits == []
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "false"])
+@pytest.mark.parametrize("collector", [None, "https://collector.example"])
+def test_off_unless_opted_in(monkeypatch, rec, value, collector):
+    ns = _load(monkeypatch, rec.limiter, rec.snapshot_download)
+    if value is None:
+        monkeypatch.delenv("UNSLOTH_ENABLE_STATISTICS")
+    else:
+        monkeypatch.setenv("UNSLOTH_ENABLE_STATISTICS", value)
+    if collector:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector)
+    probes = []
+    ns["has_internet"] = lambda: probes.append(1) or True
+    ns["_download_statistics_background"] = lambda names: probes.append(names)
+    # A GPU-less host must not even read the card.
+    ns["torch"] = None
+    assert ns["get_statistics"](False) is None
+    assert probes == [] and rec.calls == [] and rec.limits == []
 
 
 def test_default_path_does_not_block_the_load(monkeypatch, rec):

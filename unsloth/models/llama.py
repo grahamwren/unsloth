@@ -4471,7 +4471,7 @@ class FastLlamaModel:
         model_patcher.pre_patch()
         _record_pre_patch_changes(snapshot)
         _gate_pre_patch_to_unsloth_models(snapshot)
-        # A download counter, to see whether environments are breaking or HF is down.
+        # An opt-in download counter (UNSLOTH_ENABLE_STATISTICS=1), to see whether environments are breaking or HF is down.
         get_statistics(kwargs.get("local_files_only", False))
 
         if dtype is None:
@@ -5248,7 +5248,10 @@ class FastLlamaModel:
 
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
-                llm = load_vllm(**load_vllm_kwargs)
+                from .._vllm_usage import vllm_usage_stats_off
+
+                with vllm_usage_stats_off():
+                    llm = load_vllm(**load_vllm_kwargs)
                 from ._vllm_stream import keep_vllm_on_its_stream
 
                 keep_vllm_on_its_stream(llm)
