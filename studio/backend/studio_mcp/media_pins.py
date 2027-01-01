@@ -13,12 +13,11 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
+from studio_mcp.addresses import TAILNET, TAILNET_SERVICES
+
 MEDIA_PINS_ENV = "UNSLOTH_STUDIO_MCP_MEDIA_PINS"
 HTTPS_PORT = 443
 
-_TAILNET = ipaddress.IPv4Network("100.64.0.0/10")
-# Tailscale's own services, and a cloud metadata address, live here; never a peer.
-_TAILNET_SERVICES = ipaddress.IPv4Network("100.100.100.0/24")
 _ORIGIN = re.compile(r"https://([a-z0-9.-]{1,253})(?::([0-9]{1,5}))?", re.IGNORECASE)
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -55,7 +54,7 @@ def _pinned_ip(text: str) -> str:
         address = ipaddress.IPv4Address(text)
     except ValueError:
         address = None
-    if address is None or address not in _TAILNET or address in _TAILNET_SERVICES:
+    if address is None or address not in TAILNET or address in TAILNET_SERVICES:
         raise MediaPinError("A pin's address is one machine's Tailscale IPv4 address, in 100.64.0.0/10.")
     return str(address)
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One HTTPS PUT to a signed URL, over a connection pinned to a checked public address, or to the
+"""One HTTPS PUT to a signed URL, over a connection pinned to a checked address, or to the
 Tailscale address the owner fixed for that host.
 
 The URL is a credential: it goes on the wire byte for byte and nowhere else. ``PutError`` carries a
@@ -12,7 +12,6 @@ one 307 to the exact origin the owner paired with the destination's."""
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
 import socket
 import ssl
@@ -21,6 +20,8 @@ from typing import Callable, Mapping, Optional
 from urllib.parse import unquote_to_bytes
 
 import h11
+
+from studio_mcp.addresses import Reach, reach
 
 MAX_URL_CHARS = 8192
 DNS_S = 5.0
@@ -39,8 +40,6 @@ _HOST = r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
 _ORIGIN = re.compile(rf"https://({_HOST})(?::([0-9]{{1,5}}))?", re.IGNORECASE)
 # Visible ASCII only, no fragment, no backslash, no user info, and an object to write to.
 _URL = re.compile(rf"https://({_HOST})(?::([0-9]{{1,5}}))?(/[!-\"$-\[\]-~]+)", re.IGNORECASE)
-_GLOBAL_V6 = ipaddress.ip_network("2000::/3")
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 Origin = tuple[str, int]
 
@@ -65,6 +64,8 @@ class Destination:
     target: bytes = field(repr = False)
     # The owner's fixed address for this origin, used instead of DNS.
     pin: Optional[str] = field(default = None, repr = False)
+    # Whether DNS may lead to a private address: the owner named the origin and the account may.
+    private_allowed: bool = False
     # Where one 307 may send the file instead. Its target is empty until the Location names it.
     handoff: Optional["Destination"] = field(default = None, repr = False)
 
@@ -104,21 +105,9 @@ def parse_destination(url: object, pins: Mapping[Origin, str] = {}) -> Optional[
     return Destination(origin, match[3].encode("ascii"), pins.get(origin))
 
 
-def is_public(address: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return False
-    if ip.version == 6:
-        if ip in _NAT64:
-            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        elif ip not in _GLOBAL_V6 or ip.sixtofour is not None or ip.teredo is not None:
-            return False
-    return ip.is_global and not ip.is_multicast and not ip.is_reserved
-
-
-async def public_addresses(host: str, port: int) -> list[str]:
-    """Every address of ``host``, in order; one that is not public refuses the name."""
+async def _checked_addresses(destination: Destination) -> list[str]:
+    """Every address from one lookup, in order; one that may not be dialled refuses the name."""
+    host, port = destination.origin
     try:
         infos = await asyncio.wait_for(
             asyncio.get_running_loop().getaddrinfo(host, port, type = socket.SOCK_STREAM), DNS_S
@@ -128,8 +117,11 @@ async def public_addresses(host: str, port: int) -> list[str]:
     addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
     if not addresses:
         raise PutError("unreachable")
-    if not all(is_public(address) for address in addresses):
+    found = set(map(reach, addresses))
+    if None in found:
         raise PutError("address_refused")
+    if Reach.PRIVATE in found and not destination.private_allowed:
+        raise PutError("private_refused")
     return addresses
 
 
@@ -138,7 +130,7 @@ async def _dial(destination: Destination) -> tuple[asyncio.StreamReader, asyncio
     verifies the name."""
     host, port = destination.origin
     pin = destination.pin
-    addresses = [pin] if pin is not None else await public_addresses(host, port)
+    addresses = [pin] if pin is not None else await _checked_addresses(destination)
     context = ssl.create_default_context()
     context.set_alpn_protocols(["http/1.1"])
     for address in addresses:

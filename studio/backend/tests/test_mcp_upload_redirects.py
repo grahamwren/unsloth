@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
+import threading
 import time
 
 import pytest
@@ -66,7 +68,8 @@ class FilesServer(Storage):
 
 @pytest.fixture
 def configured(monkeypatch):
-    monkeypatch.setenv(uploads.ORIGINS_ENV, f"{FILES},{OBJECTS}")
+    # The object store is in the pair only, so nothing may be uploaded to it directly.
+    monkeypatch.setenv(uploads.ORIGINS_ENV, FILES)
     monkeypatch.setenv(uploads.REDIRECTS_ENV, f"{FILES}={OBJECTS}")
     monkeypatch.delenv(uploads.PINS_ENV, raising = False)
     mcp_access._reset_cache()
@@ -83,8 +86,9 @@ def upload(
     mime = "image/png",
     url = FILES_URL,
     resolved = None,
+    account = "owner",
 ):
-    """Plans and sends one file as the owner; only dialled addresses are swapped for loopback."""
+    """Plans and sends one file; only dialled addresses are swapped for loopback."""
     dialled = []
 
     async def run():
@@ -105,10 +109,9 @@ def upload(
         monkeypatch.setattr(signed_put.asyncio, "open_connection", connect)
         monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup, raising = False)
         try:
-            destinations = await uploads.plan(make_caller(), [url])
-            (row,) = await uploads.send(
-                make_caller(), [uploads.Bytes(data, mime)], destinations
-            )
+            caller = make_caller(account_id = account)
+            destinations = await uploads.plan(caller, [url])
+            (row,) = await uploads.send(caller, [uploads.Bytes(data, mime)], destinations)
             return row
         finally:
             for server in servers.values():
@@ -207,6 +210,7 @@ def test_only_307_hands_off(monkeypatch, trusted, configured, status):
 
 def test_a_second_redirect_is_refused(monkeypatch, trusted, configured):
     # Even where the second origin has a pair of its own.
+    monkeypatch.setenv(uploads.ORIGINS_ENV, f"{FILES},{OBJECTS}")
     monkeypatch.setenv(uploads.REDIRECTS_ENV, f"{FILES}={OBJECTS},{OBJECTS}={FILES}")
     files, objects = FilesServer(trusted, moved(LOCATION)), FilesServer(trusted, moved(FILES_URL))
     row, _ = upload(monkeypatch, files, objects)
@@ -214,6 +218,7 @@ def test_a_second_redirect_is_refused(monkeypatch, trusted, configured):
 
 
 def test_a_pair_works_one_way_and_only_when_set(monkeypatch, trusted, configured):
+    monkeypatch.setenv(uploads.ORIGINS_ENV, f"{FILES},{OBJECTS}")
     objects, files = FilesServer(trusted, moved(FILES_URL)), Storage(trusted)
     row, _ = upload(monkeypatch, files, objects, url = LOCATION)
     assert outcome(row) == REFUSED and not files.connections
@@ -231,16 +236,107 @@ def test_each_origin_is_dialled_at_its_own_pin(monkeypatch, trusted, configured)
     assert dialled == [(FILES_PIN, 443, FILES_HOST), (OBJECTS_PIN, 443, OBJECTS_HOST)]
 
 
-def test_a_private_address_without_a_pin_is_refused(monkeypatch, trusted, configured):
-    monkeypatch.setenv(uploads.PINS_ENV, f"{FILES}={FILES_PIN}")
+def test_each_origin_may_resolve_to_a_private_address(monkeypatch, trusted, configured):
     files, objects = FilesServer(trusted, moved(LOCATION)), Storage(trusted)
-    row, dialled = upload(monkeypatch, files, objects, resolved = {OBJECTS_HOST: OBJECTS_PIN})
-    assert outcome(row) == ("failed", "address_refused", None) and len(dialled) == 1
+    resolved = {FILES_HOST: FILES_PIN, OBJECTS_HOST: "10.96.0.10"}
+    row, dialled = upload(monkeypatch, files, objects, resolved = resolved)
+    assert outcome(row) == UPLOADED
+    assert dialled == [(FILES_PIN, 443, FILES_HOST), ("10.96.0.10", 443, OBJECTS_HOST)]
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.169.254", "100.100.100.100"])
+def test_neither_hop_reaches_an_unsafe_address(monkeypatch, trusted, configured, address):
+    for hop, (host, dials) in enumerate([(FILES_HOST, 0), (OBJECTS_HOST, 1)]):
+        files, objects = FilesServer(trusted, moved(LOCATION)), Storage(trusted)
+        row, dialled = upload(monkeypatch, files, objects, resolved = {host: address})
+        assert outcome(row) == ("failed", "address_refused", None), hop
+        assert len(dialled) == dials and not objects.connections
+
+
+@pytest.mark.parametrize("private_host,dials", [(FILES_HOST, 0), (OBJECTS_HOST, 1)])
+def test_a_managed_account_needs_private_access_for_what_dns_says(
+    monkeypatch, trusted, configured, private_host, dials
+):
+    from utils import managed_provider_url_settings as settings
+
+    def attempt(allowed):
+        monkeypatch.setattr(
+            settings, "get_managed_private_provider_urls_allowed", lambda: allowed
+        )
+        files, objects = FilesServer(trusted, moved(LOCATION)), Storage(trusted)
+        return upload(
+            monkeypatch, files, objects, resolved = {private_host: OBJECTS_PIN}, account = "managed"
+        )
+
+    row, dialled = attempt(False)
+    assert outcome(row) == ("failed", "private_refused", None) and len(dialled) == dials
+    row, dialled = attempt(True)
+    assert outcome(row) == UPLOADED and len(dialled) == 2
+
+
+def test_a_pair_allows_no_direct_upload(monkeypatch, configured):
+    item = {"kind": "image", "id": "img-1", "upload_url": LOCATION}
+    result, studio = run_tool(monkeypatch, MEDIA, "upload_media", {"items": [item]})
+    assert result["isError"] and studio.state.calls == []
+    assert result["content"][0]["text"].startswith("[upload_origin_refused] ")
+
+
+@pytest.fixture
+def servers(monkeypatch, trusted):
+    """Both servers on a loop of their own, behind private DNS names, for a real MCP request."""
+    storages = {FILES_HOST: FilesServer(trusted, moved(LOCATION)), OBJECTS_HOST: Storage(trusted)}
+    addresses = {FILES_HOST: FILES_PIN, OBJECTS_HOST: "10.96.0.10"}
+    loop, lookups, dialled = asyncio.new_event_loop(), [], []
+    thread = threading.Thread(target = loop.run_forever, daemon = True)
+    thread.start()
+
+    def on_loop(coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, loop).result(10)
+
+    listening = {
+        host: on_loop(asyncio.start_server(storage.handle, "127.0.0.1", 0, ssl = storage.context))
+        for host, storage in storages.items()
+    }
+    lookup = socket.getaddrinfo
+
+    def getaddrinfo(name, port, *args, **kwargs):
+        if name not in addresses:
+            return lookup(name, port, *args, **kwargs)
+        lookups.append(name)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addresses[name], port))]
+
+    async def connect(address, asked, *, server_hostname, **kwargs):
+        dialled.append((address, asked, server_hostname))
+        port = listening[server_hostname].sockets[0].getsockname()[1]
+        return await OPEN_CONNECTION("127.0.0.1", port, server_hostname = server_hostname, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(signed_put.asyncio, "open_connection", connect)
+    yield storages, lookups, dialled
+    for server in listening.values():
+        loop.call_soon_threadsafe(server.close)
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+
+
+def test_the_registered_tool_uploads_through_private_dns_without_pins(
+    monkeypatch, configured, servers, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    storages, lookups, dialled = servers
+    item = {"kind": "image", "id": "img-1", "upload_url": FILES_URL}
+    result, _ = run_tool(monkeypatch, MEDIA, "upload_media", {"items": [item]})
+    assert result["structuredContent"]["uploads"][0]["status"] == "uploaded", result
+    assert storages[OBJECTS_HOST].body == PNG
+    assert lookups == [FILES_HOST, OBJECTS_HOST]
+    assert dialled == [(FILES_PIN, 443, FILES_HOST), ("10.96.0.10", 443, OBJECTS_HOST)]
+    for storage in storages.values():
+        assert b"authorization" not in storage.head.lower() and b"cookie" not in storage.head.lower()
+    assert "s3cr3t" not in caplog.text and "Amz" not in caplog.text
 
 
 def test_the_object_store_needs_its_own_valid_certificate(monkeypatch, trusted, configured):
     unnamed = "https://unnamed.example.com"
-    monkeypatch.setenv(uploads.ORIGINS_ENV, f"{FILES},{unnamed}")
     monkeypatch.setenv(uploads.REDIRECTS_ENV, f"{FILES}={unnamed}")
     files, objects = FilesServer(trusted, moved(f"{unnamed}{TARGET}")), Storage(trusted)
     row, _ = upload(monkeypatch, files, objects)
@@ -292,9 +388,8 @@ def test_the_location_is_never_logged_or_printed(monkeypatch, trusted, configure
         f"{FILES}=http://{OBJECTS_HOST}",
         f"{FILES}=https://*.example.com",
         f"{FILES}={OBJECTS}={OBJECTS}",
-        f"{FILES}={OBJECTS}:8443",
-        # Neither side is allowed by being in a pair.
-        f"{FILES}=https://unlisted.example.com",
+        f"{FILES}=*",
+        # A pair does not make its first side an upload origin.
         f"https://unlisted.example.com={OBJECTS}",
         f"{FILES}={OBJECTS},{FILES}=https://third.example.com",
         f"{FILES}={OBJECTS},nonsense",

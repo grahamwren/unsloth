@@ -8,12 +8,13 @@ from __future__ import annotations
 import asyncio
 import datetime
 import ssl
+from dataclasses import replace
 
 import pytest
 
 from studio_mcp import signed_put
 from studio_mcp.media_pins import MediaPinError, parse_media_pins
-from studio_mcp.signed_put import PutError, is_public, parse_destination, parse_origin
+from studio_mcp.signed_put import PutError, parse_destination, parse_origin
 
 HOST = "storage.example.com"
 # Where test_mcp_upload_redirects.py hands uploads off to.
@@ -22,6 +23,8 @@ PIN = "100.64.0.10"
 # Escapes, case and order a normalizing client would change.
 TARGET = "/my-bucket/a%2Fb%2fc//../fox.png?X-Amz-Signature=ab%2B%2f&X-Amz-Expires=60&empty=&a=1+2"
 URL = f"https://{HOST}{TARGET}"
+# Before any test swaps it.
+OPEN_CONNECTION = asyncio.open_connection
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 
 
@@ -115,6 +118,7 @@ def upload(
     data = b"png",
     pins = None,
     resolved = None,
+    private = False,
     timeout = 10,
 ):
     """PUT with the real client; only the dialled address is swapped for the loopback server's."""
@@ -123,11 +127,10 @@ def upload(
     async def run():
         server = await asyncio.start_server(storage.handle, "127.0.0.1", 0, ssl = storage.context)
         port = server.sockets[0].getsockname()[1]
-        real = asyncio.open_connection
 
         async def connect(address, asked, **kwargs):
             dialled.append((address, asked, kwargs["server_hostname"]))
-            return await real("127.0.0.1", port, **kwargs)
+            return await OPEN_CONNECTION("127.0.0.1", port, **kwargs)
 
         async def lookup(host, port, **kwargs):
             looked_up.append(host)
@@ -136,9 +139,8 @@ def upload(
         monkeypatch.setattr(signed_put.asyncio, "open_connection", connect)
         monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup, raising = False)
         try:
-            return await signed_put.put(
-                parse_destination(url, pins or {}), data, "image/png", timeout = timeout
-            )
+            destination = replace(parse_destination(url, pins or {}), private_allowed = private)
+            return await signed_put.put(destination, data, "image/png", timeout = timeout)
         finally:
             server.close()
 
@@ -192,7 +194,7 @@ def test_a_pin_does_not_cover_another_host_or_port(monkeypatch, trusted):
         outcome, dialled, looked_up = upload(
             monkeypatch, storage, url = url, pins = pins, resolved = [PIN]
         )
-        assert outcome == ("address_refused", None) and looked_up and not dialled
+        assert outcome == ("private_refused", None) and looked_up and not dialled
 
 
 def test_a_pinned_server_still_needs_a_valid_certificate(monkeypatch, certificate):
@@ -241,33 +243,32 @@ def test_no_answer_in_time_is_unconfirmed(monkeypatch, trusted):
     assert outcome == ("unconfirmed", None)
 
 
+@pytest.mark.parametrize("private", [True, False])
 @pytest.mark.parametrize(
-    "addresses", [["127.0.0.1"], ["10.0.0.5"], [PIN], ["93.184.216.34", "169.254.169.254"], ["::1"]]
+    "addresses",
+    [["127.0.0.1"], ["::1"], ["93.184.216.34", "169.254.169.254"], [PIN, "127.0.0.1"],
+     ["10.0.0.5", "fe80::1"], ["100.100.100.100"]],
 )
-def test_one_private_address_refuses_the_name(monkeypatch, trusted, addresses):
-    outcome, dialled, _ = upload(monkeypatch, Storage(trusted), resolved = addresses)
+def test_one_unsafe_address_refuses_the_name(monkeypatch, trusted, addresses, private):
+    outcome, dialled, _ = upload(
+        monkeypatch, Storage(trusted), resolved = addresses, private = private
+    )
     assert outcome == ("address_refused", None) and not dialled
 
 
-@pytest.mark.parametrize(
-    "address,public",
-    [
-        ("93.184.216.34", True),
-        ("2606:4700::1111", True),
-        ("64:ff9b::5db8:d822", True),
-        ("64:ff9b::a00:1", False),
-        ("::ffff:93.184.216.34", False),
-        ("2002:a00:1::", False),
-        ("fe80::1%en0", False),
-        ("224.0.1.1", False),
-        ("ff0e::1", False),
-        ("0.0.0.0", False),
-        ("192.168.1.1", False),
-        ("100.100.100.100", False),
-    ],
-)
-def test_public_addresses(address, public):
-    assert is_public(address) is public
+@pytest.mark.parametrize("addresses", [["10.0.0.5"], [PIN], ["93.184.216.34", "10.0.0.5"]])
+def test_a_private_address_needs_permission_and_is_dialled_from_one_lookup(
+    monkeypatch, trusted, addresses
+):
+    outcome, dialled, _ = upload(monkeypatch, Storage(trusted), resolved = addresses)
+    assert outcome == ("private_refused", None) and not dialled
+    storage = Storage(trusted)
+    outcome, dialled, looked_up = upload(
+        monkeypatch, storage, resolved = addresses, private = True
+    )
+    assert outcome == 200 and looked_up == [HOST] and storage.sni == HOST
+    assert dialled == [(addresses[0], 443, HOST)]
+    assert f"host: {HOST}\r\n" in storage.head.decode().lower()
 
 
 @pytest.mark.parametrize(

@@ -971,8 +971,18 @@ is separate from every other setting and applies to all accounts. On a shared ho
 your bucket. Turning `upload_media` off in **Choose tools** stops all uploads,
 including the ones below.
 
-**Storage on your tailnet.** An origin that resolves to a private address is refused. For
-an S3-compatible server such as Garage on a Tailscale address, also fix its address:
+**Storage on a private network.** A listed origin may resolve to a private address, such as
+an S3-compatible server on your LAN, in Kubernetes or on your tailnet. Nothing else has to be
+set. These ranges count as private: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+`100.64.0.0/10` and `fc00::/7`. Loopback, link-local, cloud metadata and Tailscale's own
+service addresses are always refused, and one such address among several refuses the name.
+The name is looked up once per request, the checked address is the one dialled, and the TLS
+certificate must still be valid for the host name.
+
+Managed accounts need the owner to allow private addresses for managed accounts. Otherwise
+the upload fails with `private_refused`.
+
+To skip DNS for a server on your tailnet, you can also fix its address:
 
 ```sh
 UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://storage.example.com"
@@ -985,7 +995,7 @@ TLS certificate must still be valid for the hostname. A pin never allows an orig
 itself, and one bad entry turns uploads off. Path-style URLs such as
 `https://storage.example.com/my-bucket/fox.png?X-Amz-…` work, and are sent exactly as given.
 
-Managed accounts need the owner to allow private addresses before using a pinned origin.
+A managed account without private access is refused a pinned origin before any work starts.
 The same pins apply to downloads and uploads, each with its own origin list.
 
 **Storage behind a files server.** Some servers check a signed `PUT` themselves, then answer
@@ -993,14 +1003,17 @@ The same pins apply to downloads and uploads, each with its own origin list.
 unless the owner pairs the two origins:
 
 ```sh
-UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://files.example.com,https://objects.example.com"
+UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://files.example.com"
 UNSLOTH_STUDIO_MCP_UPLOAD_REDIRECTS="https://files.example.com=https://objects.example.com"
 ```
 
-Entries are separated by commas, with no spaces around `=`. Both origins must also be in the
-upload list, and each needs its own pin if it is on your tailnet. Each first origin has one
-pair, and one bad entry turns uploads off. An account that may not use the second origin,
-because of a blocked site or a private address, cannot upload to the first either.
+Entries are separated by commas, with no spaces around `=`. The first origin must be in the
+upload list. The second need not be: the pair lets it take redirected files only, and a signed
+URL that names it directly is refused unless it is listed too. Each first origin has one pair,
+and one bad entry turns uploads off. Both origins follow the address rules above. If the second
+is a blocked site, or is pinned and the account may not use private addresses, uploads to the
+first are refused before any work starts. A private address found by DNS is checked when that
+server is dialled.
 
 Only one `307` per upload is followed, and its single `Location` must be an absolute
 `https://` URL of an object on the paired origin. The same `PUT` is then sent there, to
@@ -1059,8 +1072,8 @@ two URLs for the same path in one call are refused before any work starts.
 four at a time across the server. A call takes up to 32 URLs for images or clips and 50
 for masks. A long batch can need a longer client timeout.
 
-**Security.** Connections use verified TLS to public addresses or a pinned Tailscale
-address, so other storage on your LAN or behind a proxy does not work. No redirect is followed
+**Security.** Connections use verified TLS to a checked address of an origin the owner named,
+and never go through a proxy. No redirect is followed
 except one `307` between origins the owner paired, and no credentials are sent.
 Signed URLs are never logged, saved or repeated in results and errors, but your agent's
 own transcript may keep them, so give them short lifetimes. Unsloth Studio's own chat
@@ -1080,21 +1093,33 @@ Links are off until the installation owner lists the allowed origins in the envi
 restarts Unsloth Studio. The API and API keys cannot change either setting:
 
 ```bash
-# Where images may be fetched from: exact origins, comma separated, no wildcards or paths.
-UNSLOTH_STUDIO_MCP_IMAGE_URL_ORIGINS="https://media.example.com,https://images.example.org:8443"
-# Optional: the fixed Tailscale IPv4 address of a private origin on port 443.
-UNSLOTH_STUDIO_MCP_MEDIA_PINS="https://media.example.com=100.64.0.10"
+# Where images may be fetched from, comma separated: exact origins, and * for any public one.
+UNSLOTH_STUDIO_MCP_IMAGE_URL_ORIGINS="*,https://objects.example.com"
+# Optional: a fixed Tailscale IPv4 address for an exact origin on port 443, instead of DNS.
+UNSLOTH_STUDIO_MCP_MEDIA_PINS="https://objects.example.com=100.64.0.10"
 ```
 
+- `*` allows every `https://` origin, on any port, whose name resolves to public addresses only.
+  It is the whole entry: `https://*.example.com` is not valid. With it, an agent that has been
+  misled can send data to any public server in a link's path or query, so list exact origins
+  if you do not need it.
+- An exact origin, such as `https://objects.example.com` or `https://images.example.org:8443`,
+  may also resolve to a private address on your LAN, in Kubernetes or on your tailnet, in the
+  ranges listed under [Uploads to your own storage](#uploads-to-your-own-storage). List a
+  private server this way even when `*` is set.
 - Allowing an origin allows every link on it. For a storage service that many customers
   share, list a host name that serves only your bucket.
-- A name must resolve to public addresses only. A pinned origin skips DNS and is dialled at
-  its pinned address instead, which must be in `100.64.0.0/10`. **A pin never grants access**:
-  the origin still has to be in the list. The host name is what TLS verifies and what the
-  server receives, pinned or not.
+- Loopback, link-local, cloud metadata and Tailscale's own service addresses are always refused.
+  One refused address among several refuses the name. It is looked up once, and the checked
+  address is the one dialled.
+- A pinned origin skips DNS and is dialled at its pinned address, which must be in
+  `100.64.0.0/10`. **A pin never grants access**: the exact origin still has to be in the list,
+  and `*` ignores pins. The host name is what TLS verifies and what the server receives,
+  pinned or not.
 - An entry that is not valid turns image links off, and the server log says which rule it broke.
-- A site blocked in Settings > Security stays blocked. A managed account can use a pinned
-  origin only while the owner allows private addresses for managed accounts.
+- A site blocked in Settings > Security stays blocked. A managed account can reach
+  a private address, pinned or from DNS, only while the owner allows private addresses for
+  managed accounts.
 - Tools in an Unsloth Studio chat do not take links, so text in a chat cannot make one send
   data out in a link's query.
 

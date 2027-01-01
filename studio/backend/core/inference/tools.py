@@ -19417,19 +19417,21 @@ def _fetch_hop_timeout(timeout, deadline):
     return remaining if timeout is None else min(timeout, remaining)
 
 
-def _resolve_with_budget(hostname, port, deadline, cancel_event):
-    """getaddrinfo has no deadline of its own."""
+def _resolve_with_budget(hostname, port, deadline, cancel_event, resolve = None):
+    """getaddrinfo has no deadline of its own. ``resolve`` replaces _validate_and_resolve_host for a
+    caller with its own address rules."""
+    resolve = resolve or _validate_and_resolve_host
     budget_error = _fetch_budget_exceeded(deadline, cancel_event)
     if budget_error is not None:
         return False, budget_error, []
     if deadline is None and cancel_event is None:
-        return _validate_and_resolve_host(hostname, port)
+        return resolve(hostname, port)
 
     result: "queue.Queue" = queue.Queue(maxsize = 1)
 
     def _resolve():
         try:
-            result.put(_validate_and_resolve_host(hostname, port))
+            result.put(resolve(hostname, port))
         except Exception as exc:
             result.put((False, f"{_RESOLVE_FAILED}: {exc}", []))
 

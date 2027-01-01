@@ -178,7 +178,7 @@ def media(monkeypatch, certificate):
     dial, lookup = socket.create_connection, socket.getaddrinfo
 
     def create_connection(address, *args, **kwargs):
-        if address[0] in (PUBLIC_IP, PIN):
+        if address[0] in (PUBLIC_IP, PIN, *host.addresses):
             host.dialled.append(address)
             address = ("127.0.0.1", host.port)
         return dial(address, *args, **kwargs)
@@ -257,23 +257,70 @@ def test_a_pin_alone_never_grants_access(monkeypatch, media, origins):
 def test_a_pin_covers_only_its_own_origin(monkeypatch, media):
     monkeypatch.setenv(MEDIA_PINS_ENV, f"https://other.example.com={PIN}")
     monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"{ORIGIN}, {ORIGIN}:8443")
-    media.addresses = [PIN]
-    assert _refused(*_tag(monkeypatch)) == image_urls.NOT_PUBLIC
+    assert _tag(monkeypatch)[0]["isError"] is False
     # Nor another port of the pinned host.
     monkeypatch.setenv(MEDIA_PINS_ENV, f"{ORIGIN}={PIN}")
-    assert _refused(*_tag(monkeypatch, f"{ORIGIN}:8443/a.png")) == image_urls.NOT_PUBLIC
-    assert media.dialled == []
+    assert _tag(monkeypatch, f"{ORIGIN}:8443/a.png")[0]["isError"] is False
+    assert media.dialled == [(PUBLIC_IP, 443), (PUBLIC_IP, 8443)] and len(media.lookups) == 2
 
 
-@pytest.mark.parametrize(
-    "addresses",
-    [[PIN], ["127.0.0.1"], ["10.0.0.5"], ["169.254.169.254"], ["198.18.0.7"], [PUBLIC_IP, "10.0.0.5"],
-     ["::1"], ["::ffff:10.0.0.5"], ["64:ff9b::a00:5"], ["2002:a00:5::1"], ["fd7a:115c:a1e0::1"]],
-)
-def test_a_name_with_any_non_public_address_is_never_dialled(monkeypatch, media, addresses):
+PRIVATE = [[PIN], ["10.0.0.5"], ["192.168.1.9"], ["fd7a:115c:a1e0::1"], [PUBLIC_IP, "10.0.0.5"]]
+UNSAFE = [
+    ["127.0.0.1"], ["::1"], ["169.254.169.254"], ["198.18.0.7"], ["100.100.100.100"], ["fd00:ec2::254"],
+    ["::ffff:10.0.0.5"], ["64:ff9b::a00:5"], ["2002:a00:5::1"],
+    [PUBLIC_IP, "127.0.0.1"], ["10.0.0.5", "169.254.169.254"],
+]
+
+
+@pytest.mark.parametrize("addresses", PRIVATE)
+def test_an_exact_origin_may_resolve_to_a_private_address(monkeypatch, media, addresses):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{ORIGIN}")
     media.addresses = addresses
-    assert _refused(*_tag(monkeypatch)) == image_urls.NOT_PUBLIC
+    result, _studio = _tag(monkeypatch, **REMOTE)
+    assert result["isError"] is False, result
+    assert media.dialled == [(addresses[0], 443)] and media.lookups == [HOST]
+    assert media.sni == [HOST]
+    assert f"GET {TARGET} HTTP/1.1\r\nHost: {HOST}\r\n" in media.requests[0]
+
+
+@pytest.mark.parametrize("origins", ["*", ORIGIN, f"*,{ORIGIN}"])
+@pytest.mark.parametrize("addresses", UNSAFE)
+def test_one_unsafe_address_refuses_any_origin(monkeypatch, media, addresses, origins):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, origins)
+    media.addresses = addresses
+    assert _refused(*_tag(monkeypatch)) == image_urls.ADDRESS_REFUSED
+    assert media.dialled == [] and len(media.lookups) == 1
+
+
+@pytest.mark.parametrize("url", [URL, f"{ORIGIN}:8443/a.png"])
+def test_the_star_allows_any_public_origin(monkeypatch, media, url):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, "*,https://objects.example.com")
+    result, _studio = _tag(monkeypatch, url)
+    assert result["isError"] is False, result
+    assert media.lookups == [HOST] and len(media.dialled) == 1
+
+
+@pytest.mark.parametrize("addresses", PRIVATE)
+def test_the_star_never_reaches_a_private_address(monkeypatch, media, addresses):
+    # Neither a pin, nor the same host listed on another port, widens it.
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{ORIGIN}:8443")
+    monkeypatch.setenv(MEDIA_PINS_ENV, f"{ORIGIN}={PIN}")
+    media.addresses = addresses
+    assert _refused(*_tag(monkeypatch)) == image_urls.ADDRESS_REFUSED
     assert media.dialled == []
+
+
+@pytest.mark.parametrize("entry", ["**", "https://*", "*.example.com", "https://*.example.com", "*:443"])
+def test_the_star_stands_alone(monkeypatch, media, entry):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{entry}")
+    assert _refused(*_tag(monkeypatch)) == image_urls.MISCONFIGURED
+
+
+def test_the_star_follows_no_redirect(monkeypatch, media):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, "*")
+    media.answer = _answer(b"", "307 Temporary Redirect", f"Location: {ORIGIN}/b.png")
+    assert _refused(*_tag(monkeypatch)) == image_urls.REDIRECTED
+    assert len(media.requests) == 1
 
 
 @pytest.mark.parametrize("name", [image_urls.IMAGE_URL_ORIGINS_ENV, MEDIA_PINS_ENV])
@@ -313,9 +360,11 @@ def test_the_target_keeps_odd_but_legal_spellings():
         assert parsed.origin.host == "a.example.com" and parsed.target == target
 
 
-def test_the_owners_blocked_websites_win(monkeypatch, media):
+@pytest.mark.parametrize("origins", [ORIGIN, "*"])
+def test_the_owners_blocked_websites_win(monkeypatch, media, origins):
     from utils import network_firewall
 
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, origins)
     monkeypatch.setattr(network_firewall, "blocked_domains", lambda: ("example.com",))
     assert _refused(*_tag(monkeypatch)) == image_urls.NOT_ALLOWED
 
@@ -393,7 +442,29 @@ def test_managed_accounts_reach_a_pin_only_when_the_owner_allows_private_address
     assert _fetch(caller = managed) == PICTURE
 
 
-def test_a_chat_neither_sees_nor_may_use_links(media):
+def test_managed_accounts_reach_private_dns_only_when_the_owner_allows_it(monkeypatch, media):
+    from utils import managed_provider_url_settings as settings
+
+    managed = make_caller(account_id = "acct-2")
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{ORIGIN}")
+    monkeypatch.setattr(settings, "get_managed_private_provider_urls_allowed", lambda: False)
+    assert _fetch(caller = managed) == PICTURE
+    media.dialled.clear()
+    for addresses in PRIVATE:
+        media.addresses = addresses
+        with pytest.raises(Exception, match = "managed account"):
+            _fetch(caller = managed)
+    assert media.dialled == []
+    monkeypatch.setattr(settings, "get_managed_private_provider_urls_allowed", lambda: True)
+    assert _fetch(caller = managed) == PICTURE
+    # The permission covers origins the owner named, not the star.
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, "*")
+    with pytest.raises(Exception, match = "may not use"):
+        _fetch(caller = managed)
+
+
+def test_a_chat_neither_sees_nor_may_use_links(monkeypatch, media):
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{ORIGIN}")
     tools = asyncio.run(mcp_server.create_studio_mcp(CHAT).list_tools())
     assert not [tool.name for tool in tools if takes_image_urls(tool.parameters)]
     assert "gallery_id" in json.dumps(next(t for t in tools if t.name == "tag_image").parameters)
@@ -407,15 +478,14 @@ IMAGE_TOOLS = {
 }
 
 
-@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("on", [ORIGIN, "*", ""])
 def test_image_tools_disclose_external_reads_and_writes(monkeypatch, media, on):
-    if not on:
-        monkeypatch.delenv(image_urls.IMAGE_URL_ORIGINS_ENV)
+    monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, on)
     tools = {t.name: t for t in asyncio.run(mcp_server.create_studio_mcp(AGENT).list_tools())}
     assert {name for name, tool in tools.items() if takes_image_urls(tool.parameters)} == IMAGE_TOOLS
     for name in IMAGE_TOOLS:
         can_upload = name in {"segment_and_upload", "generate_image"}
-        assert tools[name].annotations.openWorldHint is (on or can_upload), name
+        assert tools[name].annotations.openWorldHint is (bool(on) or can_upload), name
     assert tools["tag_image"].annotations.readOnlyHint is True
     assert tools["studio_status"].annotations.openWorldHint is False
     # The shared annotation constants are not edited in place.

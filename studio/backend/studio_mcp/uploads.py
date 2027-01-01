@@ -52,7 +52,8 @@ MESSAGES = {
     "read_failed": "Unsloth Studio could not read the item.",
     "too_large": f"Larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB one upload takes.",
     "unreachable": "The storage could not be reached.",
-    "address_refused": "The storage's name points at an address that is not public.",
+    "address_refused": "The storage's name points at an address uploads never go to, such as loopback or link-local.",
+    "private_refused": "The storage is on a private network, which a managed account may not reach unless the owner allows private addresses for managed accounts.",
     "tls_failed": "The storage's TLS certificate could not be verified.",
     "timeout": "The upload ran out of time.",
     "connection_lost": "The storage closed the connection before it took the whole file.",
@@ -87,16 +88,17 @@ def _allowed_origins() -> frozenset[Origin]:
 
 
 def _redirects(allowed: frozenset[Origin]) -> dict[Origin, Origin]:
-    """The owner's ``from=to`` pairs. A pair never allows an origin, so both must be listed already."""
+    """The owner's ``from=to`` pairs. The first must be an upload origin already. The second takes
+    files only through its pair, and no direct upload unless it is listed too."""
     pairs: dict[Origin, Origin] = {}
     for entry in _entries(REDIRECTS_ENV):
         source, _, target = (signed_put.parse_origin(part) for part in entry.partition("="))
-        if source == target or not {source, target} <= allowed or (
+        if None in (source, target) or source == target or source not in allowed or (
             pairs.setdefault(source, target) != target
         ):
             raise tool_error(
                 f"Uploads are off: {REDIRECTS_ENV} takes https://from=https://to pairs of two "
-                f"different origins that are both in {ORIGINS_ENV}, one per first origin.",
+                f"different origins, one per first origin, which must be in {ORIGINS_ENV}.",
                 tag = "uploads_off",
             )
     return pairs
@@ -117,19 +119,20 @@ def _pins() -> dict[Origin, str]:
         raise tool_error(f"Uploads are off: invalid {PINS_ENV}.", tag = "uploads_off") from None
 
 
-def _permitted(account_id: str, destination: Destination) -> bool:
-    """Whether the account may use the destination and, if it can hand off, where that leads."""
-    from utils import network_firewall
+def _private_allowed(account_id: str) -> bool:
     from utils.account_context import OWNER_ACCOUNT_ID
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
+    return account_id == OWNER_ACCOUNT_ID or get_managed_private_provider_urls_allowed()
+
+
+def _permitted(destination: Destination) -> bool:
+    """Whether the account may use the destination and, if it can hand off, where that leads. What
+    DNS says is checked when each is dialled, so a name is looked up once."""
+    from utils import network_firewall
+
     return all(
-        not network_firewall.blocks(hop.origin[0])
-        and (
-            hop.pin is None
-            or account_id == OWNER_ACCOUNT_ID
-            or get_managed_private_provider_urls_allowed()
-        )
+        not network_firewall.blocks(hop.origin[0]) and (hop.pin is None or hop.private_allowed)
         for hop in (destination, destination.handoff)
         if hop is not None
     )
@@ -145,6 +148,7 @@ async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
         )
     allowed, pins = _allowed_origins(), _pins()
     redirects = _redirects(allowed)
+    private = await asyncio.to_thread(_private_allowed, caller.account_id)
     destinations: list[Destination] = []
     seen: dict[Any, int] = {}
     for index, url in enumerate(urls):
@@ -155,10 +159,10 @@ async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
                 f"a fragment or spaces, up to {signed_put.MAX_URL_CHARS} characters."
             )
         target = redirects.get(destination.origin)
-        if target is not None:
-            destination = replace(destination, handoff = Destination(target, b"", pins.get(target)))
+        handoff = None if target is None else Destination(target, b"", pins.get(target), private)
+        destination = replace(destination, private_allowed = private, handoff = handoff)
         if destination.origin not in allowed or not await asyncio.to_thread(
-            _permitted, caller.account_id, destination
+            _permitted, destination
         ):
             raise tool_error(
                 f"Upload URL {index} is not on a storage origin the server owner allows.",

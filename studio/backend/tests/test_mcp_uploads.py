@@ -260,6 +260,9 @@ def test_a_bad_url_refuses_every_tool_before_any_work(monkeypatch, bucket, urls,
     [
         ("", ""),
         (f"{ORIGIN},https://*.example", ""),
+        # Only image links take a star.
+        ("*", ""),
+        (f"*,{ORIGIN}", ""),
         (f"{ORIGIN}/", ""),
         # A pin says where a host is, never that it may be used.
         ("", f"{ORIGIN}=100.64.0.10"),
@@ -523,8 +526,8 @@ def test_segment_from_signed_get_to_signed_put_uses_same_pin(monkeypatch, bucket
     monkeypatch.setenv(uploads.PINS_ENV, f"{ORIGIN}=100.64.0.10")
     fetched = []
 
-    def get_image(parsed, pin, max_bytes, stop):
-        fetched.append(pin)
+    def get_image(parsed, access, max_bytes, stop):
+        fetched.append(access.pin)
         return _png()
 
     monkeypatch.setattr(image_urls, "_get", get_image)

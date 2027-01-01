@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fetch an image an MCP caller names by https link: one GET to an origin the owner listed, at an
+"""Fetch an image an MCP caller names by https link: one GET to an origin the owner allowed, at an
 address checked here. A link can be a credential, so no error or log line repeats any part of it.
 
 Uses http.client, not httpx or urllib: it reads no proxy settings, follows no redirect, keeps no
@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import http.client
 import io
-import ipaddress
 import os
 import re
 import socket
@@ -21,11 +20,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Union
 
 from fastmcp.exceptions import ToolError
 
 from loggers import get_logger
+from studio_mcp.addresses import Reach, reach
 from studio_mcp.caller import Caller
 from studio_mcp.media_pins import (
     HTTPS_PORT,
@@ -40,6 +40,8 @@ from utils.account_context import OWNER_ACCOUNT_ID
 logger = get_logger(__name__)
 
 IMAGE_URL_ORIGINS_ENV = "UNSLOTH_STUDIO_MCP_IMAGE_URL_ORIGINS"
+# The entry that allows every origin whose name resolves to public addresses only.
+ANY_PUBLIC = "*"
 MAX_URL_CHARS = 8192
 MAX_IMAGE_PIXELS = 64_000_000
 # DNS, connect, TLS and the whole body together.
@@ -66,7 +68,10 @@ OWNER_ONLY = (
     "allows private addresses for managed accounts. " + INSTEAD
 )
 UNRESOLVED = "The image server's name could not be resolved."
-NOT_PUBLIC = "The image server's name does not resolve to public addresses only, so nothing was fetched."
+ADDRESS_REFUSED = (
+    "The image server's name resolves to an address image links may not use, so nothing was fetched. "
+    f"The owner must list a private server by its exact origin in {IMAGE_URL_ORIGINS_ENV}."
+)
 TIMED_OUT = f"The image link did not finish within {FETCH_TIMEOUT_S:.0f} seconds."
 BAD_TLS = "The image server's TLS certificate could not be verified."
 FAILED = "The image link could not be fetched: the connection failed."
@@ -86,12 +91,24 @@ class ImageUrl(NamedTuple):
     target: str
 
 
+class Access(NamedTuple):
+    """How one caller may reach one origin."""
+
+    # The owner's fixed address, used instead of DNS.
+    pin: Optional[str]
+    # Why a private address is refused, or None where it may be dialled.
+    private_refusal: Optional[str]
+
+
 @lru_cache(maxsize = 8)
-def _parse_origins(raw: str) -> frozenset[HttpsOrigin]:
-    return frozenset(parse_https_origin(entry) for entry in split_entries(raw))
+def _parse_origins(raw: str) -> frozenset[Union[HttpsOrigin, str]]:
+    return frozenset(
+        entry if entry == ANY_PUBLIC else parse_https_origin(entry) for entry in split_entries(raw)
+    )
 
 
-def allowed_origins() -> frozenset[HttpsOrigin]:
+def allowed_origins() -> frozenset[Union[HttpsOrigin, str]]:
+    """Exact origins, and ``ANY_PUBLIC`` if the owner listed it."""
     return _parse_origins(os.environ.get(IMAGE_URL_ORIGINS_ENV, ""))
 
 
@@ -117,8 +134,8 @@ def parse_url(url: str) -> ImageUrl:
     return ImageUrl(origin, target if target.startswith("/") else f"/{target}")
 
 
-def _pin_for(caller: Caller, url: ImageUrl) -> Optional[str]:
-    """Refuse an origin this caller may not fetch from; else its pinned address, None for DNS."""
+def _access(caller: Caller, url: ImageUrl) -> Access:
+    """Refuse an origin this caller may not fetch from; else say which addresses it may use."""
     from utils import network_firewall
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
@@ -131,30 +148,43 @@ def _pin_for(caller: Caller, url: ImageUrl) -> Optional[str]:
         raise ToolError(MISCONFIGURED) from None
     if not origins:
         raise ToolError(OFF)
-    if url.origin not in origins or network_firewall.blocks(url.origin.host):
+    exact = url.origin in origins
+    if not (exact or ANY_PUBLIC in origins) or network_firewall.blocks(url.origin.host):
         raise ToolError(NOT_ALLOWED)
+    if not exact:
+        # Nobody vouched for this name, so neither a pin nor DNS may lead it somewhere private.
+        return Access(None, ADDRESS_REFUSED)
     pin = pins.get(url.origin)
-    if (
-        pin is not None
-        and caller.account_id != OWNER_ACCOUNT_ID
-        and not get_managed_private_provider_urls_allowed()
-    ):
+    if caller.account_id == OWNER_ACCOUNT_ID or get_managed_private_provider_urls_allowed():
+        return Access(pin, None)
+    if pin is not None:
         raise ToolError(OWNER_ONLY)
-    return pin
+    return Access(None, OWNER_ONLY)
 
 
-def _public_addresses(origin: HttpsOrigin, deadline: float, stop: threading.Event) -> list[str]:
+def _lookup(host: str, port: int) -> tuple[bool, str, list[str]]:
+    infos = socket.getaddrinfo(host, port, type = socket.SOCK_STREAM)
+    return True, "", list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def _checked_addresses(
+    origin: HttpsOrigin, private_refusal: Optional[str], deadline: float, stop: threading.Event
+) -> list[str]:
+    """Every address from one lookup; one that may not be dialled refuses them all."""
     from core.inference.tools import _RESOLVE_FAILED, _resolve_with_budget
 
-    ok, reason, addresses = _resolve_with_budget(origin.host, origin.port, deadline, stop)
+    ok, reason, addresses = _resolve_with_budget(
+        origin.host, origin.port, deadline, stop, resolve = _lookup
+    )
     if not ok:
-        if reason.startswith(_RESOLVE_FAILED):
-            raise ToolError(UNRESOLVED)
-        raise ToolError(NOT_PUBLIC if reason.startswith("Blocked") else TIMED_OUT)
-    for address in map(ipaddress.ip_address, addresses):
-        # The shared check admits a local proxy's fake addresses, and 6to4 can carry a private one.
-        if not address.is_global or getattr(address, "sixtofour", None) is not None:
-            raise ToolError(NOT_PUBLIC)
+        raise ToolError(UNRESOLVED if reason.startswith(_RESOLVE_FAILED) else TIMED_OUT)
+    if not addresses:
+        raise ToolError(UNRESOLVED)
+    found = set(map(reach, addresses))
+    if None in found:
+        raise ToolError(ADDRESS_REFUSED)
+    if Reach.PRIVATE in found and private_refusal is not None:
+        raise ToolError(private_refusal)
     return addresses
 
 
@@ -191,12 +221,15 @@ def _hang_up(sock: socket.socket) -> None:
         pass
 
 
-def _get(url: ImageUrl, pin: Optional[str], max_bytes: int, stop: threading.Event) -> bytes:
+def _get(url: ImageUrl, access: Access, max_bytes: int, stop: threading.Event) -> bytes:
     from core.inference.tools import _PinnedHTTPSConnection, _tls_ctx
 
     deadline = time.monotonic() + FETCH_TIMEOUT_S
     host, port = url.origin
-    addresses = [pin] if pin is not None else _public_addresses(url.origin, deadline, stop)
+    if access.pin is not None:
+        addresses = [access.pin]
+    else:
+        addresses = _checked_addresses(url.origin, access.private_refusal, deadline, stop)
     connection = _PinnedHTTPSConnection(
         addresses[0],
         port = port,
@@ -238,11 +271,11 @@ def _get(url: ImageUrl, pin: Optional[str], max_bytes: int, stop: threading.Even
 
 async def fetch_image(caller: Caller, url: str, max_bytes: int) -> bytes:
     parsed = parse_url(url)
-    pin = await asyncio.to_thread(_pin_for, caller, parsed)
+    access = await asyncio.to_thread(_access, caller, parsed)
     stop = threading.Event()
     try:
         return await asyncio.get_running_loop().run_in_executor(
-            _workers, _get, parsed, pin, max_bytes, stop
+            _workers, _get, parsed, access, max_bytes, stop
         )
     finally:
         # A cancelled call must not keep downloading.
