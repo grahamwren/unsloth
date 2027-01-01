@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio chat is slow to start",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "The 95th percentile time to first token of local chat passed 30 seconds for 10 minutes. Needs 20 first tokens in 30 minutes. Remote devices and external engines are left out.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "inference"
+  },
+  "annotations": {
+    "summary": "Chat on {{$studio.engine}}: p95 time to first token is {{$value}}",
+    "description": "1. Dashboard section Inference: compare with token throughput. 2. Throughput fell too: the device is shared or the model moved to the CPU. 3. Throughput is normal: long prompts, or requests waiting for a free slot. 4. Many model loads in the same period: models are being swapped.",
+    "runbook": "studio/observability/README.md#inference-ttft-slow"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "s",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "histogram_quantile(0.95, sum by (\"service.name\", le, \"studio.engine\") (increase({\"studio.inference.ttft.bucket\", \"service.name\"=\"unsloth-studio\", \"studio.kind\"=\"chat\", \"studio.device\"!=\"remote\", \"studio.engine\"!=\"external\"}[30m]))) and sum by (\"service.name\", \"studio.engine\") (increase({\"studio.inference.ttft.count\", \"service.name\"=\"unsloth-studio\", \"studio.kind\"=\"chat\", \"studio.device\"!=\"remote\", \"studio.engine\"!=\"external\"}[30m])) >= 20",
+            "step": 60,
+            "legend": "{{studio.engine}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 30
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 5
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "10m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio queue waits are long",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "The 95th percentile wait passed 5 minutes for 10 minutes. Needs 20 waits in 30 minutes. Flex and background tiers, training and export are left out: they are expected to wait.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "queue"
+  },
+  "annotations": {
+    "summary": "Queue {{$studio.queue}}: p95 wait is {{$value}}",
+    "description": "1. Dashboard section Queue: compare waiting with active jobs and read the contention reason. 2. Few active jobs and many evicted or handoff reasons: models are being swapped. Keep one loaded. 3. Active jobs at the limit: demand is above capacity. Move batch work to the flex tier. 4. Long active jobs: see job duration by kind.",
+    "runbook": "studio/observability/README.md#queue-wait-slow"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "s",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "histogram_quantile(0.95, sum by (\"service.name\", le, \"studio.queue\") (increase({\"studio.queue.wait.duration.bucket\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|timeout\", \"studio.tier\"!~\"flex|background\", \"studio.kind\"!~\"training|image-training|export\"}[30m]))) and sum by (\"service.name\", \"studio.queue\") (increase({\"studio.queue.wait.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|timeout\", \"studio.tier\"!~\"flex|background\", \"studio.kind\"!~\"training|image-training|export\"}[30m])) >= 20",
+            "step": 60,
+            "legend": "{{studio.queue}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 300
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 5
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "10m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

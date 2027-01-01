@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio is losing telemetry",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "Studio failed to send three or more batches in 15 minutes, for 5 minutes. It sees only partial outages: when metrics cannot be sent at all, this metric cannot arrive either.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "telemetry"
+  },
+  "annotations": {
+    "summary": "Studio cannot send its {{$studio.signal}}",
+    "description": "1. Inference is not affected. The other panels and alerts may be incomplete. 2. Check the collector's own log for refused requests of this signal. 3. Check the access key and the request size limit: Studio sends up to 2 MiB.",
+    "runbook": "studio/observability/README.md#telemetry-export-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "sum by (\"service.name\", \"studio.signal\") (increase({\"studio.telemetry.export.failures\", \"service.name\"=\"unsloth-studio\"}[15m]))",
+            "step": 60,
+            "legend": "{{studio.signal}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above_or_equal",
+          "matchType": "all_the_times",
+          "target": 3
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 3
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "5m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

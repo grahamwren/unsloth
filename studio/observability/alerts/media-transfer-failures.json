@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio media transfers are failing",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "More than 20% of finished uploads or downloads failed or timed out for 5 minutes. Needs 10 finished and 5 failed in 30 minutes. Cancelled and rejected transfers count on neither side.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "media"
+  },
+  "annotations": {
+    "summary": "Media {{$studio.direction}}: {{$value}} of transfers fail",
+    "description": "1. Dashboard section Media transfers: read error.type and the kind. 2. denied or not_found: check the free space and the permissions of the Studio data folder. 3. connection or timeout: check the network or the proxy, and its body size limit. 4. internal: find the trace_id in the Studio log for the traceback.",
+    "runbook": "studio/observability/README.md#media-transfer-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "percent",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "100 * sum by (\"service.name\", \"studio.direction\") (increase({\"studio.media.transfer.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[30m])) / sum by (\"service.name\", \"studio.direction\") (increase({\"studio.media.transfer.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[30m])) and sum by (\"service.name\", \"studio.direction\") (increase({\"studio.media.transfer.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[30m])) >= 10 and sum by (\"service.name\", \"studio.direction\") (increase({\"studio.media.transfer.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[30m])) >= 5",
+            "step": 60,
+            "legend": "{{studio.direction}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 20
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 3
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "5m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

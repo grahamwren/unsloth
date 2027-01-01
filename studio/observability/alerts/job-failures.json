@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio training or export jobs keep failing",
+  "alertType": "TRACES_BASED_ALERT",
+  "ruleType": "threshold_rule",
+  "description": "Three training or export jobs of one kind failed or timed out within 6 hours. Cancelled and rejected jobs do not count.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "job"
+  },
+  "annotations": {
+    "summary": "{{$studio.kind}}: {{$value}} jobs failed in 6 hours",
+    "description": "1. Open the failed studio.job spans and read error.type. 2. out_of_memory: free the device or lower the batch size. 3. timeout: see the wait inside the job. It may never have started. 4. internal: find the trace_id in the Studio log for the traceback.",
+    "runbook": "studio/observability/README.md#job-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "builder",
+      "panelType": "graph",
+      "queries": [
+        {
+          "type": "builder_query",
+          "spec": {
+            "name": "A",
+            "signal": "traces",
+            "stepInterval": 60,
+            "aggregations": [
+              {
+                "expression": "count()"
+              }
+            ],
+            "filter": {
+              "expression": "service.name = 'unsloth-studio' AND name = 'studio.job' AND studio.outcome IN ('error', 'timeout') AND studio.kind IN ('training', 'image-training', 'export')"
+            },
+            "groupBy": [
+              {
+                "name": "service.name",
+                "fieldContext": "resource",
+                "fieldDataType": "string"
+              },
+              {
+                "name": "studio.kind",
+                "fieldContext": "attribute",
+                "fieldDataType": "string"
+              }
+            ],
+            "legend": "{{studio.kind}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above_or_equal",
+          "matchType": "in_total",
+          "target": 3
+        }
+      ]
+    }
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "6h",
+      "frequency": "5m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

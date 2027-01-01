@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio inference is failing",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "More than 10% of finished inferences failed or timed out for 5 minutes. Needs 20 finished and 5 failed in 15 minutes. Cancelled and rejected ones count on neither side.",
+  "disabled": true,
+  "labels": {
+    "severity": "critical",
+    "service": "unsloth-studio",
+    "component": "inference"
+  },
+  "annotations": {
+    "summary": "{{$studio.kind}} on {{$studio.engine}}: {{$value}} of inferences fail",
+    "description": "1. Dashboard section Failures: read error.type. 2. connection or unavailable: the engine process ended. Check its log and the model failures alert. 3. Engine external: the provider is failing, not Studio. 4. out_of_memory: lower the context size or parallel slots. 5. internal: find the trace_id in the Studio log for the traceback.",
+    "runbook": "studio/observability/README.md#inference-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "percent",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "100 * sum by (\"service.name\", \"studio.kind\", \"studio.engine\") (increase({\"studio.inference.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[15m])) / sum by (\"service.name\", \"studio.kind\", \"studio.engine\") (increase({\"studio.inference.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[15m])) and sum by (\"service.name\", \"studio.kind\", \"studio.engine\") (increase({\"studio.inference.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[15m])) >= 20 and sum by (\"service.name\", \"studio.kind\", \"studio.engine\") (increase({\"studio.inference.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[15m])) >= 5",
+            "step": 60,
+            "legend": "{{studio.kind}} {{studio.engine}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "critical",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 10
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 3
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "5m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

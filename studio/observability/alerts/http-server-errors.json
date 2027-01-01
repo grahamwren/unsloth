@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio HTTP route is failing",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "More than 10% of a route's requests failed on the server for 5 minutes. Needs 20 requests and 5 failures in 10 minutes. 4xx and 503 do not count: they are Studio refusing work.",
+  "disabled": true,
+  "labels": {
+    "severity": "critical",
+    "service": "unsloth-studio",
+    "component": "http"
+  },
+  "annotations": {
+    "summary": "{{$http.request.method}} {{$http.route}}: {{$value}} of requests fail on the server",
+    "description": "1. Dashboard section HTTP: see which status the route returns. 2. Open a failing span of this route and its child spans. A failed child is the cause. 3. Find its trace_id in the Studio log for the traceback. 4. If it began with a release, compare service.version and roll back.",
+    "runbook": "studio/observability/README.md#http-server-errors"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "percent",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "100 * sum by (\"service.name\", \"http.request.method\", \"http.route\") (increase({\"http.server.request.duration.count\", \"service.name\"=\"unsloth-studio\", \"error.type\"!=\"\", \"http.response.status_code\"!=\"503\"}[10m])) / sum by (\"service.name\", \"http.request.method\", \"http.route\") (increase({\"http.server.request.duration.count\", \"service.name\"=\"unsloth-studio\"}[10m])) and sum by (\"service.name\", \"http.request.method\", \"http.route\") (increase({\"http.server.request.duration.count\", \"service.name\"=\"unsloth-studio\"}[10m])) >= 20 and sum by (\"service.name\", \"http.request.method\", \"http.route\") (increase({\"http.server.request.duration.count\", \"service.name\"=\"unsloth-studio\", \"error.type\"!=\"\", \"http.response.status_code\"!=\"503\"}[10m])) >= 5",
+            "step": 60,
+            "legend": "{{http.request.method}} {{http.route}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "critical",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 10
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 3
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "5m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

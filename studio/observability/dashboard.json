@@ -1,0 +1,3879 @@
+{
+  "schemaVersion": "v6",
+  "generateName": true,
+  "tags": [
+    {
+      "key": "service",
+      "value": "unsloth-studio"
+    }
+  ],
+  "spec": {
+    "display": {
+      "name": "Unsloth Studio",
+      "description": "Queues, models, inference, HTTP, MCP, media transfers and failures of Unsloth Studio."
+    },
+    "duration": "6h",
+    "variables": [
+      {
+        "kind": "ListVariable",
+        "spec": {
+          "name": "service_name",
+          "display": {
+            "name": "Service",
+            "description": "The OTEL_SERVICE_NAME of Studio."
+          },
+          "allowMultiple": true,
+          "allowAllValue": true,
+          "defaultValue": [
+            "unsloth-studio"
+          ],
+          "sort": "alphabetical-asc",
+          "plugin": {
+            "kind": "signoz/DynamicVariable",
+            "spec": {
+              "name": "service.name",
+              "signal": "metrics"
+            }
+          }
+        }
+      },
+      {
+        "kind": "ListVariable",
+        "spec": {
+          "name": "service_version",
+          "display": {
+            "name": "Release",
+            "description": "The service.version of Studio."
+          },
+          "allowMultiple": true,
+          "allowAllValue": true,
+          "sort": "alphabetical-asc",
+          "plugin": {
+            "kind": "signoz/DynamicVariable",
+            "spec": {
+              "name": "service.version",
+              "signal": "metrics"
+            }
+          }
+        }
+      }
+    ],
+    "panels": {
+      "guide": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How to read this",
+            "description": ""
+          },
+          "plugin": {
+            "kind": "signoz/TextPanel",
+            "spec": {
+              "mode": "markdown",
+              "headerOptions": {
+                "hide": false
+              },
+              "presentation": {
+                "textAlign": "left",
+                "verticalAlign": "top"
+              },
+              "text": "**Failed** means error or timeout. **Cancelled** and **rejected** work is expected: a user stopped it, or Studio refused it.\n\nAn empty panel means that this release has not sent the metric in the selected range. It does not mean zero.\n\nPercentiles are estimates inside fixed buckets, and duration buckets end at 30 minutes, so longer work reads as 30 minutes. Percentiles cannot be added or averaged.\n\nTo find the log of a span, search the Studio log for its `trace_id`. Runbooks: `studio/observability/README.md`."
+            }
+          },
+          "queries": []
+        }
+      },
+      "http-requests": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "HTTP requests",
+            "description": "Requests in the selected range, UI polling included."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "http.server.request.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-failed": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "HTTP failed",
+            "description": "Server failures as a share of all requests, 503 left out. UI polling lowers it, so the alert works per route."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "unit": "percent",
+                "decimalPrecision": "1"
+              },
+              "thresholds": [
+                {
+                  "value": 10,
+                  "color": "#F1575F",
+                  "operator": "above",
+                  "format": "text"
+                }
+              ]
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/CompositeQuery",
+                  "spec": {
+                    "queries": [
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "A",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "http.server.request.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum",
+                              "reduceTo": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND error.type EXISTS AND http.response.status_code != '503'"
+                          },
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "B",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "http.server.request.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum",
+                              "reduceTo": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version"
+                          },
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_formula",
+                        "spec": {
+                          "name": "F1",
+                          "expression": "A / B * 100",
+                          "legend": "failed",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "jobs-waiting": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Jobs waiting",
+            "description": "Jobs in a queue now."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.waiting",
+                        "timeAggregation": "latest",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "last"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "jobs-active": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Jobs active",
+            "description": "Admitted jobs now."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.active",
+                        "timeAggregation": "latest",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "last"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "inference-failed": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Inference failed",
+            "description": "Errors and timeouts as a share of finished inferences."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "unit": "percent",
+                "decimalPrecision": "1"
+              },
+              "thresholds": [
+                {
+                  "value": 10,
+                  "color": "#F1575F",
+                  "operator": "above",
+                  "format": "text"
+                }
+              ]
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/CompositeQuery",
+                  "spec": {
+                    "queries": [
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "A",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.inference.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum",
+                              "reduceTo": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                          },
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "B",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.inference.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum",
+                              "reduceTo": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('ok', 'error', 'timeout')"
+                          },
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_formula",
+                        "spec": {
+                          "name": "F1",
+                          "expression": "A / B * 100",
+                          "legend": "failed",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "export-failed": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Lost telemetry batches",
+            "description": "Batches that the collector did not accept. Counted only once metrics arrive again."
+          },
+          "plugin": {
+            "kind": "signoz/NumberPanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.telemetry.export.failures",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-waiting": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Waiting jobs",
+            "description": "Highest number of waiting jobs in each step."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.waiting",
+                        "timeAggregation": "max",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.queue",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.queue}} {{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-active": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Admitted jobs",
+            "description": "Highest number of running jobs in each step."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.active",
+                        "timeAggregation": "max",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.queue",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.queue}} {{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-wait": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Queue wait",
+            "description": "From submission to admission, or to the end for jobs that never ran."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/CompositeQuery",
+                  "spec": {
+                    "queries": [
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "A",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.queue.wait.duration.bucket",
+                              "spaceAggregation": "p50"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version"
+                          },
+                          "legend": "p50",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "B",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.queue.wait.duration.bucket",
+                              "spaceAggregation": "p95"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version"
+                          },
+                          "legend": "p95",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "C",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.queue.wait.duration.bucket",
+                              "spaceAggregation": "p99"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version"
+                          },
+                          "legend": "p99",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-wait-by-queue": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Queue wait p95 by queue and tier",
+            "description": "Flex and background tiers are expected to wait."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.wait.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.queue",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.tier",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.queue}} {{studio.tier}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-contention": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Contention by reason",
+            "description": "Why jobs could not start. Each job counts once per reason. Counts per step."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.contention",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.queue",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.reason",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.queue}} {{studio.reason}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "queue-wait-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How waits ended",
+            "description": "ok means admitted. Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.queue.wait.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "job-duration": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Job duration p95",
+            "description": "From admission to the end, without the wait."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.job.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.device",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.kind}} {{studio.device}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "job-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How admitted jobs ended",
+            "description": "Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.job.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "model-lifecycle": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Model loads, unloads and downloads",
+            "description": "Many evicted unloads next to loads mean that models are being swapped. Counts per step."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.lifecycle",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.event",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.reason",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.event}} {{studio.reason}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "model-load-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How model loads ended",
+            "description": "Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.load.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "model-load": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Model load p95",
+            "description": "By kind and engine."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.load.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.kind}} {{studio.engine}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "model-evict": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Model eviction p95",
+            "description": "Time to unload a model to make room."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.evict.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "ttft": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Time to first token, chat",
+            "description": "All engines and devices."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/CompositeQuery",
+                  "spec": {
+                    "queries": [
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "A",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.inference.ttft.bucket",
+                              "spaceAggregation": "p50"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.kind = 'chat'"
+                          },
+                          "legend": "p50",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "B",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.inference.ttft.bucket",
+                              "spaceAggregation": "p95"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.kind = 'chat'"
+                          },
+                          "legend": "p95",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "C",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "studio.inference.ttft.bucket",
+                              "spaceAggregation": "p99"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.kind = 'chat'"
+                          },
+                          "legend": "p99",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "ttft-by-engine": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Time to first token p95 by engine",
+            "description": "By kind and engine."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.ttft.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.kind}} {{studio.engine}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "tokens": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tokens per second",
+            "description": "Total of all requests, not the speed of one."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.tokens",
+                        "timeAggregation": "rate",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.direction}} {{studio.engine}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "token-total": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tokens by kind, engine and device",
+            "description": "Total in the selected range."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.tokens",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.device",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "tokens",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "inference-duration": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Inference duration p95",
+            "description": "By kind and engine, until the last token."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.kind}} {{studio.engine}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "inference-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How inferences ended",
+            "description": "Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-rate": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Requests by status",
+            "description": "UI polling included."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "reqps",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "http.server.request.duration.count",
+                        "timeAggregation": "rate",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "http.response.status_code",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{http.response.status_code}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-active": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Open requests",
+            "description": "Streams stay open until their body ends."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "http.server.active_requests",
+                        "timeAggregation": "max",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "http.request.method",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{http.request.method}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-latency": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Duration p95, ten slowest routes",
+            "description": "Until the body ends, so a stream lasts as long as its answer."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "http.server.request.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "http.request.method",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "http.route",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{http.request.method}} {{http.route}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 10
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-failure-rate": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Failed requests by route",
+            "description": "Server failures, 503 left out. A route with few requests moves far."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "percent",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/CompositeQuery",
+                  "spec": {
+                    "queries": [
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "A",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "http.server.request.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version AND error.type EXISTS AND http.response.status_code != '503'"
+                          },
+                          "groupBy": [
+                            {
+                              "name": "http.request.method",
+                              "fieldContext": "attribute",
+                              "fieldDataType": "string",
+                              "signal": "metrics"
+                            },
+                            {
+                              "name": "http.route",
+                              "fieldContext": "attribute",
+                              "fieldDataType": "string",
+                              "signal": "metrics"
+                            }
+                          ],
+                          "legend": "{{http.request.method}} {{http.route}}",
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_query",
+                        "spec": {
+                          "name": "B",
+                          "signal": "metrics",
+                          "aggregations": [
+                            {
+                              "metricName": "http.server.request.duration.count",
+                              "timeAggregation": "increase",
+                              "spaceAggregation": "sum"
+                            }
+                          ],
+                          "filter": {
+                            "expression": "service.name IN $service_name AND service.version IN $service_version"
+                          },
+                          "groupBy": [
+                            {
+                              "name": "http.request.method",
+                              "fieldContext": "attribute",
+                              "fieldDataType": "string",
+                              "signal": "metrics"
+                            },
+                            {
+                              "name": "http.route",
+                              "fieldContext": "attribute",
+                              "fieldDataType": "string",
+                              "signal": "metrics"
+                            }
+                          ],
+                          "legend": "{{http.request.method}} {{http.route}}",
+                          "disabled": true
+                        }
+                      },
+                      {
+                        "type": "builder_formula",
+                        "spec": {
+                          "name": "F1",
+                          "expression": "A / B * 100",
+                          "legend": "{{http.request.method}} {{http.route}}",
+                          "order": [
+                            {
+                              "key": {
+                                "name": "__result"
+                              },
+                              "direction": "desc"
+                            }
+                          ],
+                          "limit": 100
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "http-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Server failures by route",
+            "description": "503 is shown here although it raises no alert: Studio was busy or still loading."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "http.server.request.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND error.type EXISTS"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "http.request.method",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "http.route",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "http.response.status_code",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How tool calls ended",
+            "description": "Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.mcp.tool.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp-latency": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tool duration p95, ten slowest",
+            "description": "Includes the queue wait and the work inside the call."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.mcp.tool.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.tool",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.tool}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 10
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp-calls": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Calls by tool",
+            "description": "All outcomes."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.mcp.tool.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.tool",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Failures by tool",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.mcp.tool.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.tool",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "transfer-throughput": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Transferred bytes per second",
+            "description": "Each transfer counts when it ends, so a large one shows as a peak."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "By/s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.media.transfer.bytes.sum",
+                        "timeAggregation": "rate",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.direction}} {{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "transfer-size": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Transfer size p95",
+            "description": "Size buckets end at 1 GiB."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "By",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.media.transfer.bytes.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.direction}} {{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "transfer-duration": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Transfer duration p95",
+            "description": "By direction and kind."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "formatting": {
+                "unit": "s",
+                "decimalPrecision": "1"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.media.transfer.duration.bucket",
+                        "spaceAggregation": "p95"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.direction}} {{studio.kind}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "transfer-outcomes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How transfers ended",
+            "description": "Counts per step. Cancelled and rejected work is expected and raises no alert."
+          },
+          "plugin": {
+            "kind": "signoz/BarChartPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom",
+                "customColors": {
+                  "ok": "#2E9E6B",
+                  "error": "#F1575F",
+                  "timeout": "#E8833A",
+                  "rejected": "#E5B93C",
+                  "cancelled": "#8A94A6"
+                }
+              },
+              "axes": {
+                "softMin": 0
+              },
+              "visualization": {
+                "stackedBarChart": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.media.transfer.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.outcome",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.outcome}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "job-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Job failures",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.job.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.queue",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "inference-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Inference failures",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.inference.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "load-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Model load failures",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.load.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "evict-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Model eviction failures",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.model.evict.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "transfer-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Transfer failures",
+            "description": "Errors and timeouts."
+          },
+          "plugin": {
+            "kind": "signoz/TablePanel",
+            "spec": {
+              "formatting": {
+                "decimalPrecision": "0"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "scalar",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.media.transfer.duration.count",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum",
+                        "reduceTo": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND studio.outcome IN ('error', 'timeout')"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.direction",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "failures",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "failed-spans": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Latest failed spans",
+            "description": "Search the Studio log for the trace_id to get the traceback."
+          },
+          "plugin": {
+            "kind": "signoz/ListPanel",
+            "spec": {
+              "selectFields": [
+                {
+                  "name": "name",
+                  "fieldContext": "span",
+                  "fieldDataType": "string",
+                  "signal": "traces"
+                },
+                {
+                  "name": "duration_nano",
+                  "fieldContext": "span",
+                  "signal": "traces"
+                },
+                {
+                  "name": "studio.kind",
+                  "fieldContext": "attribute",
+                  "fieldDataType": "string",
+                  "signal": "traces"
+                },
+                {
+                  "name": "studio.engine",
+                  "fieldContext": "attribute",
+                  "fieldDataType": "string",
+                  "signal": "traces"
+                },
+                {
+                  "name": "error.type",
+                  "fieldContext": "attribute",
+                  "fieldDataType": "string",
+                  "signal": "traces"
+                },
+                {
+                  "name": "trace_id",
+                  "fieldContext": "span",
+                  "fieldDataType": "string",
+                  "signal": "traces"
+                }
+              ]
+            }
+          },
+          "queries": [
+            {
+              "kind": "raw",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "traces",
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version AND has_error = true"
+                    },
+                    "selectFields": [
+                      {
+                        "name": "name",
+                        "fieldContext": "span",
+                        "fieldDataType": "string",
+                        "signal": "traces"
+                      },
+                      {
+                        "name": "duration_nano",
+                        "fieldContext": "span",
+                        "signal": "traces"
+                      },
+                      {
+                        "name": "studio.kind",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "traces"
+                      },
+                      {
+                        "name": "studio.engine",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "traces"
+                      },
+                      {
+                        "name": "error.type",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "traces"
+                      },
+                      {
+                        "name": "trace_id",
+                        "fieldContext": "span",
+                        "fieldDataType": "string",
+                        "signal": "traces"
+                      }
+                    ],
+                    "order": [
+                      {
+                        "key": {
+                          "name": "timestamp"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 50
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "telemetry-failures": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Lost telemetry batches",
+            "description": "By signal. Total outages appear only after metrics arrive again."
+          },
+          "plugin": {
+            "kind": "signoz/TimeSeriesPanel",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "axes": {
+                "softMin": 0
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "time_series",
+              "spec": {
+                "name": "A",
+                "plugin": {
+                  "kind": "signoz/BuilderQuery",
+                  "spec": {
+                    "name": "A",
+                    "signal": "metrics",
+                    "aggregations": [
+                      {
+                        "metricName": "studio.telemetry.export.failures",
+                        "timeAggregation": "increase",
+                        "spaceAggregation": "sum"
+                      }
+                    ],
+                    "filter": {
+                      "expression": "service.name IN $service_name AND service.version IN $service_version"
+                    },
+                    "groupBy": [
+                      {
+                        "name": "studio.signal",
+                        "fieldContext": "attribute",
+                        "fieldDataType": "string",
+                        "signal": "metrics"
+                      }
+                    ],
+                    "legend": "{{studio.signal}}",
+                    "order": [
+                      {
+                        "key": {
+                          "name": "__result"
+                        },
+                        "direction": "desc"
+                      }
+                    ],
+                    "limit": 100
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "layouts": [
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Overview",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/guide"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/http-requests"
+              }
+            },
+            {
+              "x": 2,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/http-failed"
+              }
+            },
+            {
+              "x": 4,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/jobs-waiting"
+              }
+            },
+            {
+              "x": 6,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/jobs-active"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/inference-failed"
+              }
+            },
+            {
+              "x": 10,
+              "y": 4,
+              "width": 2,
+              "height": 3,
+              "content": {
+                "$ref": "#/spec/panels/export-failed"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Queue",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-waiting"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-active"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-wait"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-wait-by-queue"
+              }
+            },
+            {
+              "x": 0,
+              "y": 14,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-contention"
+              }
+            },
+            {
+              "x": 6,
+              "y": 14,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/queue-wait-outcomes"
+              }
+            },
+            {
+              "x": 0,
+              "y": 21,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/job-duration"
+              }
+            },
+            {
+              "x": 6,
+              "y": 21,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/job-outcomes"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Models",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/model-lifecycle"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/model-load-outcomes"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/model-load"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/model-evict"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Inference",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/ttft"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/ttft-by-engine"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/tokens"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/token-total"
+              }
+            },
+            {
+              "x": 0,
+              "y": 14,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/inference-duration"
+              }
+            },
+            {
+              "x": 6,
+              "y": 14,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/inference-outcomes"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "HTTP",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/http-rate"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/http-active"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/http-latency"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/http-failure-rate"
+              }
+            },
+            {
+              "x": 0,
+              "y": 14,
+              "width": 12,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/http-failures"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "MCP",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/mcp-outcomes"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/mcp-latency"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/mcp-calls"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/mcp-failures"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Media transfers",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/transfer-throughput"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/transfer-size"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/transfer-duration"
+              }
+            },
+            {
+              "x": 6,
+              "y": 7,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/transfer-outcomes"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Failures",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/job-failures"
+              }
+            },
+            {
+              "x": 6,
+              "y": 0,
+              "width": 6,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/inference-failures"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 4,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/load-failures"
+              }
+            },
+            {
+              "x": 4,
+              "y": 7,
+              "width": 4,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/evict-failures"
+              }
+            },
+            {
+              "x": 8,
+              "y": 7,
+              "width": 4,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/transfer-failures"
+              }
+            },
+            {
+              "x": 0,
+              "y": 14,
+              "width": 12,
+              "height": 9,
+              "content": {
+                "$ref": "#/spec/panels/failed-spans"
+              }
+            },
+            {
+              "x": 0,
+              "y": 23,
+              "width": 12,
+              "height": 6,
+              "content": {
+                "$ref": "#/spec/panels/telemetry-failures"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

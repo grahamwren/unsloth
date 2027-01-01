@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio MCP tool is failing",
+  "alertType": "METRIC_BASED_ALERT",
+  "ruleType": "promql_rule",
+  "description": "More than 25% of a tool's finished calls failed or timed out for 5 minutes. Needs 10 finished and 5 failed in 30 minutes. Cancelled and rejected calls count on neither side.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "mcp"
+  },
+  "annotations": {
+    "summary": "MCP tool {{$studio.tool}}: {{$value}} of calls fail",
+    "description": "1. Dashboard section MCP: read error.type for the tool. 2. Open a failed studio.mcp.tool span. A failed inference or model load inside it is the cause. 3. timeout: see the queue wait inside the call. 4. Only this tool fails: find the trace_id in the Studio log for the traceback.",
+    "runbook": "studio/observability/README.md#mcp-tool-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "promql",
+      "panelType": "graph",
+      "unit": "percent",
+      "queries": [
+        {
+          "type": "promql",
+          "spec": {
+            "name": "A",
+            "query": "100 * sum by (\"service.name\", \"studio.tool\") (increase({\"studio.mcp.tool.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[30m])) / sum by (\"service.name\", \"studio.tool\") (increase({\"studio.mcp.tool.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[30m])) and sum by (\"service.name\", \"studio.tool\") (increase({\"studio.mcp.tool.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"ok|error|timeout\"}[30m])) >= 10 and sum by (\"service.name\", \"studio.tool\") (increase({\"studio.mcp.tool.duration.count\", \"service.name\"=\"unsloth-studio\", \"studio.outcome\"=~\"error|timeout\"}[30m])) >= 5",
+            "step": 60,
+            "legend": "{{studio.tool}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above",
+          "matchType": "all_the_times",
+          "target": 25
+        }
+      ]
+    },
+    "requireMinPoints": true,
+    "requiredNumPoints": 3
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "5m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}

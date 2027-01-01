@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "v2alpha1",
+  "alert": "Studio cannot load or unload models",
+  "alertType": "TRACES_BASED_ALERT",
+  "ruleType": "threshold_rule",
+  "description": "Three model loads, or three evictions, failed or timed out within 30 minutes. Cancelled and rejected loads do not count.",
+  "disabled": true,
+  "labels": {
+    "severity": "warning",
+    "service": "unsloth-studio",
+    "component": "model"
+  },
+  "annotations": {
+    "summary": "{{$name}}: {{$value}} failures in 30 minutes",
+    "description": "1. Dashboard section Models: read error.type and the engine. 2. out_of_memory: another model or process holds the memory. Unload it, or use a smaller model. 3. timeout: a slow disk or a stuck engine process. 4. An eviction failure keeps memory in use, so later loads fail too. Fix it first.",
+    "runbook": "studio/observability/README.md#model-failures"
+  },
+  "condition": {
+    "compositeQuery": {
+      "queryType": "builder",
+      "panelType": "graph",
+      "queries": [
+        {
+          "type": "builder_query",
+          "spec": {
+            "name": "A",
+            "signal": "traces",
+            "stepInterval": 60,
+            "aggregations": [
+              {
+                "expression": "count()"
+              }
+            ],
+            "filter": {
+              "expression": "service.name = 'unsloth-studio' AND name IN ('studio.model.load', 'studio.model.evict') AND studio.outcome IN ('error', 'timeout')"
+            },
+            "groupBy": [
+              {
+                "name": "service.name",
+                "fieldContext": "resource",
+                "fieldDataType": "string"
+              },
+              {
+                "name": "name",
+                "fieldContext": "span",
+                "fieldDataType": "string"
+              }
+            ],
+            "legend": "{{name}}"
+          }
+        }
+      ]
+    },
+    "selectedQueryName": "A",
+    "thresholds": {
+      "kind": "basic",
+      "spec": [
+        {
+          "name": "warning",
+          "op": "above_or_equal",
+          "matchType": "in_total",
+          "target": 3
+        }
+      ]
+    }
+  },
+  "evaluation": {
+    "kind": "rolling",
+    "spec": {
+      "evalWindow": "30m",
+      "frequency": "1m"
+    }
+  },
+  "notificationSettings": {
+    "groupBy": [
+      "service.name"
+    ],
+    "usePolicy": true,
+    "renotify": {
+      "enabled": true,
+      "interval": "4h",
+      "alertStates": [
+        "firing"
+      ]
+    }
+  }
+}
