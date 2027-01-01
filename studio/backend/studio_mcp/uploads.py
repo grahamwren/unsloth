@@ -31,6 +31,7 @@ from studio_mcp.tools import try_json
 from utils import mcp_access
 
 ORIGINS_ENV = "UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS"
+REDIRECTS_ENV = "UNSLOTH_STUDIO_MCP_UPLOAD_REDIRECTS"
 # Shared with media downloads. A pin only says where a host is; the origin list still decides access.
 MASTER_TOOL = "upload_media"
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
@@ -55,7 +56,7 @@ MESSAGES = {
     "tls_failed": "The storage's TLS certificate could not be verified.",
     "timeout": "The upload ran out of time.",
     "connection_lost": "The storage closed the connection before it took the whole file.",
-    "redirect_refused": "The storage answered with a redirect, which is never followed.",
+    "redirect_refused": "The storage answered with a redirect the server owner does not allow.",
     "rejected": "The storage refused the upload. The URL may have expired or been signed for another method or Content-Type.",
     "unconfirmed": "The whole file was sent but the storage did not confirm it. Check there before trying again.",
 }
@@ -85,6 +86,22 @@ def _allowed_origins() -> frozenset[Origin]:
     return frozenset(origins)
 
 
+def _redirects(allowed: frozenset[Origin]) -> dict[Origin, Origin]:
+    """The owner's ``from=to`` pairs. A pair never allows an origin, so both must be listed already."""
+    pairs: dict[Origin, Origin] = {}
+    for entry in _entries(REDIRECTS_ENV):
+        source, _, target = (signed_put.parse_origin(part) for part in entry.partition("="))
+        if source == target or not {source, target} <= allowed or (
+            pairs.setdefault(source, target) != target
+        ):
+            raise tool_error(
+                f"Uploads are off: {REDIRECTS_ENV} takes https://from=https://to pairs of two "
+                f"different origins that are both in {ORIGINS_ENV}, one per first origin.",
+                tag = "uploads_off",
+            )
+    return pairs
+
+
 def narrow(parameters: dict[str, Any], profile: CallerProfile) -> dict[str, Any]:
     """The schema without ``upload_urls`` for a caller that may not send media out."""
     if SENDS_MEDIA_OUT not in profile.refused:
@@ -101,13 +118,20 @@ def _pins() -> dict[Origin, str]:
 
 
 def _permitted(account_id: str, destination: Destination) -> bool:
+    """Whether the account may use the destination and, if it can hand off, where that leads."""
     from utils import network_firewall
     from utils.account_context import OWNER_ACCOUNT_ID
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
-    return not network_firewall.blocks(destination.origin[0]) and (
-        destination.pin is None or account_id == OWNER_ACCOUNT_ID
-        or get_managed_private_provider_urls_allowed()
+    return all(
+        not network_firewall.blocks(hop.origin[0])
+        and (
+            hop.pin is None
+            or account_id == OWNER_ACCOUNT_ID
+            or get_managed_private_provider_urls_allowed()
+        )
+        for hop in (destination, destination.handoff)
+        if hop is not None
     )
 
 
@@ -120,6 +144,7 @@ async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
             f"Uploads are off: {MASTER_TOOL} is turned off in Settings > Agents.", tag = "uploads_off"
         )
     allowed, pins = _allowed_origins(), _pins()
+    redirects = _redirects(allowed)
     destinations: list[Destination] = []
     seen: dict[Any, int] = {}
     for index, url in enumerate(urls):
@@ -129,6 +154,9 @@ async def plan(caller: Caller, urls: Sequence[Any]) -> list[Destination]:
                 f"Upload URL {index} is not a signed https:// URL of an object, without user info, "
                 f"a fragment or spaces, up to {signed_put.MAX_URL_CHARS} characters."
             )
+        target = redirects.get(destination.origin)
+        if target is not None:
+            destination = replace(destination, handoff = Destination(target, b"", pins.get(target)))
         if destination.origin not in allowed or not await asyncio.to_thread(
             _permitted, caller.account_id, destination
         ):

@@ -988,6 +988,28 @@ itself, and one bad entry turns uploads off. Path-style URLs such as
 Managed accounts need the owner to allow private addresses before using a pinned origin.
 The same pins apply to downloads and uploads, each with its own origin list.
 
+**Storage behind a files server.** Some servers check a signed `PUT` themselves, then answer
+`307` with a signed URL on the object store that takes the file. Redirects are refused
+unless the owner pairs the two origins:
+
+```sh
+UNSLOTH_STUDIO_MCP_UPLOAD_ORIGINS="https://files.example.com,https://objects.example.com"
+UNSLOTH_STUDIO_MCP_UPLOAD_REDIRECTS="https://files.example.com=https://objects.example.com"
+```
+
+Entries are separated by commas, with no spaces around `=`. Both origins must also be in the
+upload list, and each needs its own pin if it is on your tailnet. Each first origin has one
+pair, and one bad entry turns uploads off. An account that may not use the second origin,
+because of a blocked site or a private address, cannot upload to the first either.
+
+Only one `307` per upload is followed, and its single `Location` must be an absolute
+`https://` URL of an object on the paired origin. The same `PUT` is then sent there, to
+exactly the path and query it names, with the same bytes, `Content-Type` and `Content-Length`,
+so the second URL must be signed for that type too. Every other redirect fails with
+`redirect_refused`. The files server should answer as soon as it has the headers: Unsloth
+Studio waits up to 5 s for that before it sends the body, and both requests share the
+upload's 120 s. Image links never follow redirects.
+
 **Which tool to use**
 
 | Files | Call |
@@ -1038,7 +1060,8 @@ four at a time across the server. A call takes up to 32 URLs for images or clips
 for masks. A long batch can need a longer client timeout.
 
 **Security.** Connections use verified TLS to public addresses or a pinned Tailscale
-address, so other storage on your LAN or behind a proxy does not work. Redirects are not followed, and no credentials are sent.
+address, so other storage on your LAN or behind a proxy does not work. No redirect is followed
+except one `307` between origins the owner paired, and no credentials are sent.
 Signed URLs are never logged, saved or repeated in results and errors, but your agent's
 own transcript may keep them, so give them short lifetimes. Unsloth Studio's own chat
 has no upload tools or options.

@@ -16,6 +16,8 @@ from studio_mcp.media_pins import MediaPinError, parse_media_pins
 from studio_mcp.signed_put import PutError, is_public, parse_destination, parse_origin
 
 HOST = "storage.example.com"
+# Where test_mcp_upload_redirects.py hands uploads off to.
+OBJECTS_HOST = "objects.example.com"
 PIN = "100.64.0.10"
 # Escapes, case and order a normalizing client would change.
 TARGET = "/my-bucket/a%2Fb%2fc//../fox.png?X-Amz-Signature=ab%2B%2f&X-Amz-Expires=60&empty=&a=1+2"
@@ -41,7 +43,10 @@ def certificate(tmp_path_factory):
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days = 1))
         .not_valid_after(now + datetime.timedelta(days = 1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical = False)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName(OBJECTS_HOST)]),
+            critical = False,
+        )
         .add_extension(x509.BasicConstraints(ca = True, path_length = None), critical = True)
         # macOS, whose trust store Studio uses there, insists on it.
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical = False)

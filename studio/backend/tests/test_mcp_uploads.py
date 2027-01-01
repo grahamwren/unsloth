@@ -66,6 +66,7 @@ def bucket(monkeypatch):
     monkeypatch.setattr(uploads.signed_put, "put", bucket.put)
     monkeypatch.setenv(uploads.ORIGINS_ENV, ORIGIN)
     monkeypatch.delenv(uploads.PINS_ENV, raising = False)
+    monkeypatch.delenv(uploads.REDIRECTS_ENV, raising = False)
     mcp_access._reset_cache()
     yield bucket
     mcp_access._reset_cache()
