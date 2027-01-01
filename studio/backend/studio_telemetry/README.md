@@ -41,7 +41,7 @@ during a traced request have `trace_id` and `span_id`. Uvicorn's own lines do no
   its oldest spans and work continues. Studio logs the outage once, and once more when it recovers.
 - Stopping Studio waits at most 3 seconds for the last batch.
 - Requests are at most 2 MiB and redirects are not followed, so headers reach only your collector.
-  The SDK counts a redirect as delivered: if nothing arrives, check that the URL is the final one.
+  Studio reports a redirect as an export failure. Configure the final collector URL directly.
 - Only the server process exports. Training, export and inference workers do not, so their time
   appears in the span of the job that runs them.
 - Requests the UI repeats every few seconds have metrics but no spans.

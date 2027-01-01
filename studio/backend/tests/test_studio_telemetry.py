@@ -204,6 +204,10 @@ def test_configured_export_reaches_only_the_base_url(monkeypatch, collector):
 
 def test_a_redirect_is_not_followed(monkeypatch, collector):
     """The collector key must not travel to another origin."""
+    failures = []
+    monkeypatch.setattr(
+        sdk.logger, "warning", lambda message, **fields: failures.append(fields.get("signal"))
+    )
     monkeypatch.setenv(sdk.ENDPOINT, collector.url)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-key=abc")
     collector.answer = (307, {"location": collector.url + "/stolen"})
@@ -212,6 +216,7 @@ def test_a_redirect_is_not_followed(monkeypatch, collector):
         pass
     telemetry.shutdown()
     assert {path for path, _, _ in collector.got} == {"/v1/traces", "/v1/metrics"}
+    assert sorted(failures) == ["metrics", "traces"]
 
 
 def test_a_dead_collector_never_blocks_work_or_shutdown(monkeypatch, capfd):

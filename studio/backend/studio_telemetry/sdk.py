@@ -116,6 +116,20 @@ def _quiet_sdk_logs():
             log.addHandler(logging.NullHandler())
 
 
+def _collector_session():
+    import requests
+
+    def reject_redirect(response, **kwargs):
+        # The SDK treats 3xx as success even when it does not follow the redirect.
+        if 300 <= response.status_code < 400:
+            response.close()
+            raise requests.TooManyRedirects("Collector redirects are disabled")
+
+    session = requests.Session()
+    session.hooks["response"].append(reject_redirect)
+    return session
+
+
 def _build(endpoint, version):
     from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -131,9 +145,14 @@ def _build(endpoint, version):
     _quiet_sdk_logs()
     resource = _resource(version)
     # Explicit endpoints, so the per-signal variables cannot send data anywhere else.
-    spans = OTLPSpanExporter(endpoint = f"{endpoint}/v1/traces", max_request_size = MAX_REQUEST_BYTES)
+    spans = OTLPSpanExporter(
+        endpoint = f"{endpoint}/v1/traces",
+        session = _collector_session(),
+        max_request_size = MAX_REQUEST_BYTES,
+    )
     metrics = OTLPMetricExporter(
         endpoint = f"{endpoint}/v1/metrics",
+        session = _collector_session(),
         max_request_size = MAX_REQUEST_BYTES,
         max_export_batch_size = 1000,
     )
