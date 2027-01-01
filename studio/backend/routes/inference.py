@@ -71,6 +71,7 @@ from utils.account_context import (
     via_api_key_context,
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
+import studio_telemetry as telemetry
 from loggers import get_logger
 from utils.scan_memo import in_scan_memo, scan_memo
 from loggers.media_progress import (
@@ -206,7 +207,7 @@ from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
-from core.inference import model_slots
+from core.inference import inference_telemetry, model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
@@ -940,7 +941,7 @@ def _raise_unsupported_n(path_label: str, monitor_id: Optional[str] = None) -> N
     """Pass monitor_id to fail an open row, or a refused generation keeps being reported."""
     message = f"n > 1 is not supported for {path_label}."
     if monitor_id:
-        api_monitor.fail(monitor_id, message)
+        api_monitor.fail(monitor_id, message, 400)
     _raise_unsupported_openai_parameter("n", message)
 
 
@@ -5815,7 +5816,7 @@ def _reject_confirm_gate_without_channel(
     if not _confirm_gate_has_no_channel(payload, ui_events, selected_names):
         return
     if monitor_id is not None:
-        api_monitor.fail(monitor_id, "confirm_tool_calls requires an event channel")
+        api_monitor.fail(monitor_id, "confirm_tool_calls requires an event channel", 400)
     raise HTTPException(
         status_code = 400,
         detail = openai_error_body(
@@ -9692,6 +9693,16 @@ def _monitor_openai_sse_line(
     return _monitor_openai_sse_data(monitor_id, data, context_length)
 
 
+def _reported_status(data: Any) -> Optional[int]:
+    """The HTTP status an error object names in its ``code``."""
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    # Studio's own provider error line writes the status as text.
+    if isinstance(code, str) and len(code) == 3 and code.isdecimal():
+        code = int(code)
+    return code if type(code) is int and 400 <= code < 600 else None
+
+
 def _monitor_openai_sse_data(
     monitor_id: Optional[str],
     data: Any,
@@ -9702,7 +9713,7 @@ def _monitor_openai_sse_data(
     if isinstance(data, dict):
         error_message = _monitor_openai_error_message(data)
         if error_message:
-            api_monitor.fail(monitor_id, error_message)
+            api_monitor.fail(monitor_id, error_message, _reported_status(data))
             return "error"
         try:
             _monitor_openai_chunk(monitor_id, data, context_length, streaming = True)
@@ -27299,12 +27310,75 @@ def _monitor_serving_model() -> Optional[str]:
     return model
 
 
+def _device_class(device: Any) -> Optional[str]:
+    """``cuda:0`` and the like as telemetry's gpu. None for a device it cannot place."""
+    name = device.partition(":")[0].lower() if isinstance(device, str) else None
+    if name in ("cuda", "mlx", "mps", "metal", "xpu", "rocm", "vulkan", "gpu"):
+        return "gpu"
+    return "cpu" if name == "cpu" else None
+
+
+def _describe_image_engine(status: dict) -> None:
+    """``status`` is the image engine's own, read just before it renders."""
+    if not telemetry.enabled():
+        return
+    from core.inference.diffusion_engine_router import active_engine_name
+
+    inference_telemetry.describe(
+        engine = active_engine_name(), device = _device_class(status.get("device"))
+    )
+
+
+def _serving_engine() -> dict:
+    """Telemetry's engine and device for the resident chat model. What is not known is left out."""
+    if not telemetry.enabled():
+        return {}
+    try:
+        npu_model = _resident_npu_model()
+        if npu_model is not None:
+            return {"engine": "fastflowlm" if npu_model.uses_flm else "lemonade", "device": "npu"}
+        llama_backend = get_llama_cpp_backend()
+        if getattr(llama_backend, "is_loaded", False):
+            offloaded = getattr(llama_backend, "_gpu_offload_active", None)
+            device = {True: "gpu", False: "cpu"}.get(offloaded)
+            return {"engine": "llama_cpp", **({"device": device} if device else {})}
+        backend = _peek_inference_backend()
+        if backend is None or not backend.active_model_name:
+            return {}
+        info = backend.models.get(backend.active_model_name) or {}
+        if is_managed_engine(info.get("engine")):
+            return {"engine": info["engine"], "device": "gpu"}
+        settings = getattr(backend, "_worker_load_settings", None)
+        config = settings[1] if settings and settings[0] is backend._proc else {}
+        device = "cpu" if info.get("audio_cpu") else _device_class(config.get("device_backend"))
+        if info.get("is_mlx"):
+            return {"engine": "mlx", "device": "gpu"}
+        engine = "audio_cpp" if config.get("audio_cpp") else "transformers"
+        return {"engine": engine, **({"device": device} if device else {})}
+    except Exception:  # noqa: BLE001 - a label must never fail the request
+        return {}
+
+
+def _connection_engine(base_url: Optional[str]) -> dict:
+    # A connection to a server on this machine is not remote, and its device is not known.
+    remote = usage_cap.source_of(base_url) != usage_cap.LOCAL
+    return {"engine": "external", **({"device": "remote"} if remote else {})}
+
+
+def _describe_inference(monitor_id: Optional[str], dims: dict) -> None:
+    """A wrapper opens its row before it is known who answers, and hides the inner row."""
+    target = monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
+    if target and dims:
+        api_monitor.describe_inference(target, **dims)
+
+
 def _bind_monitor_owner() -> None:
     """A wrapper opens its row before the model switch: name the server once it is known."""
     sink = _monitor_perf_sink.get() or {}
     if sink.get("monitor_id"):
         sink["context_length"] = _monitor_context_length()
         api_monitor.set_server(sink["monitor_id"], _monitor_serving_model(), sink["context_length"])
+        _describe_inference(None, _serving_engine())
 
 
 def _monitor_additional_models() -> list[dict]:
@@ -27665,6 +27739,12 @@ async def generate_stream(
     async def stream():
         gen = None
         completed = False
+        # No usage reaches this route, so it has no token counts.
+        operation = telemetry.start(
+            inference_telemetry.OPERATION, kind = "chat", **_serving_engine()
+        )
+        started = time.monotonic()
+        answered = False
         disconnect_watcher = asyncio.create_task(
             _await_disconnect_then_cancel(fastapi_request, cancel_event)
         )
@@ -27673,6 +27753,7 @@ async def generate_stream(
         try:
             await _tracker.admit(standard = backend)
         except BaseException as exc:
+            inference_telemetry.finish(operation, exc)
             await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             if not isinstance(exc, HTTPException):
                 raise
@@ -27718,11 +27799,16 @@ async def generate_stream(
                 if isinstance(chunk, GenStreamError):
                     # The 200 is already sent: flag failed so the middleware won't claim.
                     mark_response_failed(_gs_scope)
+                    inference_telemetry.finish_failed(operation)
                     yield f"data: {json.dumps({'error': _friendly_gen_stream_error(chunk)})}\n\n"
                     yield "data: [DONE]\n\n"
                     return
+                if chunk and not answered:
+                    answered = True
+                    inference_telemetry.record_ttft(operation, time.monotonic() - started)
                 yield f"data: {json.dumps({'content': chunk})}\n\n"
             if completed:
+                inference_telemetry.finish(operation)
                 yield "data: [DONE]\n\n"
 
         except asyncio.CancelledError:
@@ -27730,6 +27816,7 @@ async def generate_stream(
             backend.reset_generation_state(cancel_event)
             raise
         except Exception as e:
+            inference_telemetry.finish(operation, e)
             cancel_event.set()
             backend.reset_generation_state(cancel_event)
             logger.error(f"Error during generation: {e}", exc_info = True)
@@ -27737,6 +27824,8 @@ async def generate_stream(
             yield f"data: {json.dumps({'error': _friendly_error(e)})}\n\n"
             yield "data: [DONE]\n\n"
         finally:
+            # Only a stop or a client that left gets here with the operation still open.
+            operation.finish(outcome = "cancelled")
             # Nested so a teardown failure still unregisters; a phantom entry 409s swaps.
             try:
                 await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
@@ -28650,6 +28739,7 @@ def _chat_model_reads_aloud(info: dict) -> bool:
     )
 
 
+@inference_telemetry.traced("audio")
 async def _generate_tts_wav(
     text: str,
     payload: ChatCompletionRequest,
@@ -28695,6 +28785,7 @@ async def _generate_tts_wav(
     # Recheck after loading: with nothing loaded, the earlier check passes everything.
     _raise_if_prompt_leaves_no_speech_budget(text)
 
+    inference_telemetry.describe(**_serving_engine())
     # Created before the backend pick so the GGUF lambda can close over it.
     _audio_cancel = _audio_run_event()
     prompt_for_budget = text
@@ -30405,6 +30496,7 @@ def _refuse_media_connection(provider_type: Optional[str], api_type: Optional[st
         )
 
 
+@inference_telemetry.traced("audio", engine = "external")
 async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Response:
     provider_id = (body.provider_id or "").strip()
     external_model = (body.model or "").strip()
@@ -30430,6 +30522,7 @@ async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Re
             status_code = 400, detail = f"Provider '{config['display_name']}' is disabled."
         )
     base_url = config["base_url"] or get_base_url(config["provider_type"])
+    inference_telemetry.describe(**_connection_engine(base_url))
     if not base_url:
         raise HTTPException(status_code = 400, detail = "The connection has no base URL.")
     # Validate the destination before decrypting the key: a refused target sees no credential.
@@ -30729,6 +30822,7 @@ async def openai_audio_speech(
     return Response(content = content, media_type = media_type)
 
 
+@inference_telemetry.traced("audio", engine = "external")
 async def _external_stt_transcription(
     *,
     provider_id: str,
@@ -30768,6 +30862,7 @@ async def _external_stt_transcription(
             detail = f"Provider '{config['display_name']}' is disabled.",
         )
     base_url = config["base_url"] or get_base_url(config["provider_type"])
+    inference_telemetry.describe(**_connection_engine(base_url))
     if not base_url:
         raise HTTPException(status_code = 400, detail = "The connection has no base URL.")
     try:
@@ -31980,7 +32075,16 @@ async def _transcribe_audio_bytes(
     )
 
 
+_STT_TELEMETRY_ENGINES = {
+    "transformers": "transformers",
+    "gguf": "whisper_cpp",
+    "mtmd": "llama_cpp",
+    "audiocpp": "audio_cpp",
+}
+
+
 @holds_inference
+@inference_telemetry.traced("audio")
 async def _transcribe_audio_result(
     raw: bytes,
     model: Optional[str],
@@ -32033,6 +32137,7 @@ async def _transcribe_audio_result(
         source_path = None
         if not raw:
             raise HTTPException(status_code = 400, detail = "Audio is empty.")
+    inference_telemetry.describe(engine = _STT_TELEMETRY_ENGINES.get(serving_engine))
     _log_stt_engine_fallback(engine, serving_engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
@@ -32092,6 +32197,10 @@ async def _transcribe_audio_result(
                     load_stt, model, serving_engine, cancel_event, device = device, **load_options
                 )
             )
+        )
+        placed = getattr(sidecar, "device", None)
+        inference_telemetry.describe(
+            engine = "mlx" if placed == "mlx" else None, device = _device_class(placed)
         )
         loaded = getattr(sidecar, "loaded_model", None)
         if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
@@ -37143,7 +37252,11 @@ async def _proxy_to_external_provider(
             subject = current_subject,
             provider_id = None if managed is not None else payload.provider_id,
             provider_model = None if managed is not None else model,
+            inference = {"kind": "chat"},
         )
+    _describe_inference(
+        monitor_id, _serving_engine() if managed is not None else _connection_engine(base_url)
+    )
 
     _non_stream_custom_responses = (
         provider_type == "custom" and api_type == "responses" and payload.stream is False
@@ -38174,6 +38287,7 @@ async def _proxy_to_external_provider(
             api_monitor.fail(
                 monitor_id,
                 "External provider returned an invalid non-streaming response.",
+                502,
             )
             return JSONResponse(
                 status_code = 502,
@@ -38194,7 +38308,7 @@ async def _proxy_to_external_provider(
             content["context_truncated"] = _external_truncation
         retry_after_header = None
         if error_message:
-            api_monitor.fail(monitor_id, error_message)
+            api_monitor.fail(monitor_id, error_message, _reported_status(content))
             error = content.get("error") if isinstance(content, dict) else None
             raw_status = error.get("code") if isinstance(error, dict) else None
             retry_after_header = _safe_retry_after_header(
@@ -38312,7 +38426,9 @@ def _relay_to_remote_unsloth(
             subject = current_subject,
             provider_id = payload.provider_id,
             provider_model = model,
+            inference = {"kind": "chat"},
         )
+    _describe_inference(monitor_id, _connection_engine(base_url))
     if not payload.stream:
         _expect_terminal_usage(monitor_id)
     cancel_event = _external_cancel_event(request)
@@ -40432,6 +40548,7 @@ async def produce_openai_chat_completions(
                 context_length = _monitor_context_length(),
                 subject = current_subject,
                 server_model = _monitor_serving_model(),
+                inference = {"kind": "chat", **_serving_engine()},
             )
 
         # With auto-switch off the capability check never ran.
@@ -40439,15 +40556,15 @@ async def produce_openai_chat_completions(
             _audio_unsupported_detail = (
                 "The loaded model cannot read audio input. Load a model with audio support."
             )
-            api_monitor.fail(monitor_id, _audio_unsupported_detail)
+            api_monitor.fail(monitor_id, _audio_unsupported_detail, 400)
             raise HTTPException(status_code = 400, detail = _audio_unsupported_detail)
         # mlx-vlm drops or misplaces extra clips; bound clips before decoding.
         _audio_rejection = _request_audio_rejection(payload)
         if _audio_rejection is not None:
-            api_monitor.fail(monitor_id, _audio_rejection[1])
+            api_monitor.fail(monitor_id, _audio_rejection[1], _audio_rejection[0])
             raise HTTPException(status_code = _audio_rejection[0], detail = _audio_rejection[1])
         if payload.extra_audio_base64 and model_info.get("is_mlx") and not _mlx_chat_hears_audio:
-            api_monitor.fail(monitor_id, _MLX_MULTI_AUDIO_DETAIL)
+            api_monitor.fail(monitor_id, _MLX_MULTI_AUDIO_DETAIL, 400)
             raise HTTPException(status_code = 400, detail = _MLX_MULTI_AUDIO_DETAIL)
 
         _speak = "audio" in (payload.modalities or ())
@@ -40466,7 +40583,7 @@ async def produce_openai_chat_completions(
         elif _speak and _normalize_stop_sequences(payload.stop):
             _speak_detail = "Stop sequences do not apply to a spoken reply."
         if _speak_detail is not None:
-            api_monitor.fail(monitor_id, _speak_detail)
+            api_monitor.fail(monitor_id, _speak_detail, 400)
             raise HTTPException(status_code = 400, detail = _speak_detail)
 
         # ── Audio INPUT path: decode WAV and route to audio input generation ──
@@ -40478,7 +40595,7 @@ async def produce_openai_chat_completions(
 
                 if model_info.get("audio_type") == "whisper" or _speak:
                     _detail = "Tools do not apply to a transcription or a spoken reply."
-                    api_monitor.fail(monitor_id, _detail)
+                    api_monitor.fail(monitor_id, _detail, 400)
                     _raise_unsupported_openai_parameter("tools", _detail)
                 _forced = forced_tool_name(payload.tool_choice)
                 _audio_tools = [
@@ -40519,7 +40636,7 @@ async def produce_openai_chat_completions(
                         "support; the current model/template does not advertise tools.",
                     )
                 if _tool_refusal is not None:
-                    api_monitor.fail(monitor_id, _tool_refusal[1])
+                    api_monitor.fail(monitor_id, _tool_refusal[1], 400)
                     _raise_unsupported_openai_parameter(*_tool_refusal)
             # Alternating turns would drop tool calls and results, so send them to the template.
             _audio_tool_kwargs = (
@@ -40545,7 +40662,7 @@ async def produce_openai_chat_completions(
             # _reject is not bound this early, so call api_monitor directly.
             if _images_in_last_user_message(payload.messages) or _legacy_image_is_distinct(payload):
                 _audio_image_detail = _AUDIO_IMAGE_INPUT_DETAIL
-                api_monitor.fail(monitor_id, _audio_image_detail)
+                api_monitor.fail(monitor_id, _audio_image_detail, 400)
                 raise HTTPException(status_code = 400, detail = _audio_image_detail)
             try:
                 audio_arrays = (
@@ -40574,13 +40691,13 @@ async def produce_openai_chat_completions(
                     else _audio_input_system_prompt(system_prompt, request)
                 )
             except _DecodedAudioTooLongError as e:
-                api_monitor.fail(monitor_id, str(e))
+                api_monitor.fail(monitor_id, str(e), 413)
                 raise HTTPException(
                     status_code = 413,
                     detail = _audio_too_long_detail(),
                 )
             except _AudioTooShortError as e:
-                api_monitor.fail(monitor_id, str(e))
+                api_monitor.fail(monitor_id, str(e), 400)
                 raise HTTPException(status_code = 400, detail = str(e))
             except Exception as e:
                 api_monitor.fail(monitor_id, _friendly_error(e))
@@ -40956,12 +41073,13 @@ async def produce_openai_chat_completions(
             context_length = _monitor_context_length(),
             subject = current_subject,
             server_model = _monitor_serving_model(),
+            inference = {"kind": "chat", **_serving_engine()},
         )
 
     def _reject(status_code: int, detail: Any) -> "HTTPException":
         if monitor_id is not None:
             fail_detail = detail if isinstance(detail, str) else json.dumps(detail, default = str)
-            api_monitor.fail(monitor_id, fail_detail)
+            api_monitor.fail(monitor_id, fail_detail, status_code)
         return HTTPException(status_code = status_code, detail = detail)
 
     def _reject_missing_forced_tool(tool_choice, selected_tools) -> None:
@@ -44812,7 +44930,7 @@ async def produce_openai_chat_completions(
                         backend.reset_generation_state(cancel_event)
                         _refused = _refused_parameter(cumulative, payload)
                         _msg = _named_refusal(_friendly_gen_stream_error(cumulative), _refused)
-                        api_monitor.fail(monitor_id, _msg)
+                        api_monitor.fail(monitor_id, _msg, 400 if _refused else None)
                         yield _openai_stream_error_sse(
                             openai_error_body(
                                 _msg,
@@ -44960,7 +45078,7 @@ async def produce_openai_chat_completions(
                 backend.reset_generation_state(cancel_event)
                 _refused = _refused_parameter(exc, payload)
                 _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
-                api_monitor.fail(monitor_id, _msg)
+                api_monitor.fail(monitor_id, _msg, 400 if _refused else None)
                 yield _openai_stream_error_sse(
                     openai_error_body(
                         _msg, status = 400, code = "unsupported_parameter", param = _refused
@@ -45125,7 +45243,7 @@ async def produce_openai_chat_completions(
                     backend.reset_generation_state(cancel_event)
                     _refused = _refused_parameter(full_text, payload)
                     _msg = _named_refusal(_friendly_gen_stream_error(full_text), _refused)
-                    api_monitor.fail(monitor_id, _msg)
+                    api_monitor.fail(monitor_id, _msg, 400 if _refused else None)
                     if _refused:
                         raise _reject(
                             400,
@@ -45382,7 +45500,7 @@ async def produce_openai_chat_completions(
             backend.reset_generation_state(cancel_event)
             _refused = _refused_parameter(exc, payload)
             _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
-            api_monitor.fail(monitor_id, _msg)
+            api_monitor.fail(monitor_id, _msg, 400 if _refused else None)
             if _refused:
                 raise _reject(
                     400,
@@ -47728,6 +47846,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         context_length = _monitor_context_length(),
         subject = current_subject,
         server_model = _monitor_serving_model(),
+        inference = {"kind": "chat", **_serving_engine()},
     )
 
     n_probs = _llama_value(body, "n_probs") or 0
@@ -47948,15 +48067,17 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
     if failure is not None:
         backend.reset_generation_state(cancel_event)
         if isinstance(failure, usage_cap.TokenLimitReached):
-            api_monitor.fail(monitor_id, str(failure))
+            api_monitor.fail(monitor_id, str(failure), failure)
             raise failure
         message = (
             _friendly_gen_stream_error(failure)
             if isinstance(failure, GenStreamError)
             else _friendly_error(failure)
         )
-        api_monitor.fail(monitor_id, message)
         status, error = _mlx_completion_error(failure, message, body)
+        api_monitor.fail(
+            monitor_id, message, failure if isinstance(failure, BaseException) else status
+        )
         raise HTTPException(status_code = status, detail = message if status == 500 else error)
     usage = {
         "prompt_tokens": prompt_tokens,
@@ -48115,6 +48236,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         context_length = llama_backend.context_length,
         subject = current_subject,
         server_model = _monitor_serving_model(),
+        inference = {"kind": "chat", **_serving_engine()},
     )
 
     if is_stream:
@@ -48177,7 +48299,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                 if resp.status_code != 200:
                     err_bytes = await resp.aread()
                     err_text = err_bytes.decode("utf-8", errors = "replace")
-                    api_monitor.fail(monitor_id, err_text[:500])
+                    api_monitor.fail(monitor_id, err_text[:500], resp.status_code)
                     raise RuntimeError(f"llama-server returned {resp.status_code}: {err_text}")
                 disconnect_watcher = asyncio.create_task(
                     _await_disconnect_then_close(request, resp, disconnect_event)
@@ -48299,7 +48421,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             resp = await upstream.post(body, timeout = _llama_non_streaming_generation_timeout())
 
         if resp.status_code != 200:
-            api_monitor.fail(monitor_id, resp.text[:500])
+            api_monitor.fail(monitor_id, resp.text[:500], resp.status_code)
             raise _openai_passthrough_error(resp.status_code, resp.text)
         try:
             _monitor_openai_chunk(monitor_id, resp.json(), llama_backend.context_length)
@@ -48749,6 +48871,7 @@ async def _studio_embeddings(
             provider_id = provider_id,
             provider_model = provider_model,
             generates_text = False,
+            inference = {"kind": "embedding", **({"engine": "external"} if provider_id else {})},
         )
 
     async def before_deadline(operation):
@@ -48799,7 +48922,7 @@ async def _studio_embeddings(
     ) as exc:
         # The model name may be a local path, which must not leak in the error.
         detail = str(exc).replace(repr(model_name), repr(label))
-        api_monitor.fail(monitor_id, detail)
+        api_monitor.fail(monitor_id, detail, 409)
         raise HTTPException(status_code = 409, detail = detail) from exc
     except Exception as exc:
         api_monitor.fail(monitor_id, _friendly_error(exc))
@@ -49124,7 +49247,7 @@ async def _resident_embedding_turn(request, llama_backend, admission, monitor_id
         # The backend object outlives its model. Never answer from another vector space.
         if loaded() != before:
             detail = "The embedding model changed while this request was queued. Retry."
-            api_monitor.fail(monitor_id, detail)
+            api_monitor.fail(monitor_id, detail, 503)
             raise HTTPException(503, detail, headers = {"Retry-After": "1"})
         yield
     finally:
@@ -49154,6 +49277,7 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
             context_length = llama_backend.context_length,
             subject = current_subject,
             generates_text = False,
+            inference = {"kind": "embedding", **_serving_engine()},
         )
 
     hf_repo = gguf_path = None
@@ -49211,11 +49335,11 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
             raise
     if resp.status_code == 200 and not dimensions_match:
         detail = f"'dimensions' is not supported by {_llama_public_model_id(llama_backend)}."
-        api_monitor.fail(monitor_id, detail)
+        api_monitor.fail(monitor_id, detail, 400)
         raise HTTPException(status_code = 400, detail = detail)
     if resp.status_code != 200:
         metered.read({"error": True})
-        api_monitor.fail(monitor_id, resp.text[:500])
+        api_monitor.fail(monitor_id, resp.text[:500], resp.status_code)
     else:
         metered.read(data)
         if monitor_id and not isinstance(data, Exception):
@@ -50280,6 +50404,7 @@ async def _responses_non_streaming(
             prompt = _monitor_prompt_from_messages(messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
+            inference = {"kind": "chat"},
         )
     if request_state is not None:
         request_state.skip_api_monitor = True
@@ -50893,7 +51018,7 @@ class _ResponsesStreamTranslator:
             error_message = _monitor_openai_error_message(chunk_data)
             if error_message:
                 # A 200 SSE error is a failed generation: no response.completed or preview slot claim.
-                api_monitor.fail(monitor_id, error_message)
+                api_monitor.fail(monitor_id, error_message, _reported_status(chunk_data))
                 self.terminated = True
                 error = chunk_data.get("error")
                 yield self.failed(
@@ -51607,7 +51732,7 @@ async def _responses_stream(
                         resp.status_code,
                         err_text[:500],
                     )
-                    api_monitor.fail(monitor_id, err_text[:500])
+                    api_monitor.fail(monitor_id, err_text[:500], resp.status_code)
                     # 200 already sent: flag failed so the middleware does not claim a preview-owned model.
                     mark_response_failed(getattr(request, "scope", None))
                     yield _sse(
@@ -51940,6 +52065,10 @@ async def openai_responses(
                 provider_id = connection[0] if connection else None,
                 provider_model = connection[1] if connection else None,
                 server_model = None if connection else _monitor_serving_model(),
+                inference = {
+                    "kind": "chat",
+                    **({"engine": "external"} if connection else _serving_engine()),
+                },
             )
         try:
             response = await _responses_stream(
@@ -54994,6 +55123,7 @@ async def _anthropic_in_process_messages(
             context_length = context_length,
             subject = current_subject,
             server_model = _monitor_serving_model(),
+            inference = {"kind": "chat", **_serving_engine()},
         )
     cancel_event = threading.Event()
     try:
@@ -55463,6 +55593,7 @@ async def anthropic_messages(
             context_length = monitor_context_length,
             subject = current_subject,
             server_model = _monitor_serving_model(),
+            inference = {"kind": "chat", **_serving_engine()},
         )
 
     async def _monitored_anthropic(coro):
@@ -55823,7 +55954,7 @@ async def anthropic_messages(
         server_tool_choice = _anthropic_server_tool_choice(openai_tool_choice)
         message = _anthropic_server_tool_refusal(payload, server_tool_choice, openai_tools)
         if message:
-            api_monitor.fail(monitor_id, message)
+            api_monitor.fail(monitor_id, message, 400)
             raise HTTPException(
                 status_code = 400,
                 detail = anthropic_error_body(
@@ -58694,7 +58825,7 @@ async def _openai_passthrough_stream_admitted(
                 await client.aclose()
             except Exception:
                 pass
-            api_monitor.fail(monitor_id, err_text[:500])
+            api_monitor.fail(monitor_id, err_text[:500], upstream_status)
             raise _openai_passthrough_error(upstream_status, err_text)
 
         async def _stream():
@@ -58836,7 +58967,7 @@ async def _openai_passthrough_stream_admitted(
                             status = upstream_status,
                         )
                     )
-                    api_monitor.fail(monitor_id, err_text[:500])
+                    api_monitor.fail(monitor_id, err_text[:500], upstream_status)
                     yield _openai_stream_error_sse(error_payload)
                     return
 
@@ -59340,7 +59471,7 @@ async def _openai_passthrough_non_streaming_upstream(
                 _truncate_budget -= 1
                 await _resize_thought_budget(body, llama_backend, payload)
                 continue
-            api_monitor.fail(monitor_id, resp.text[:500])
+            api_monitor.fail(monitor_id, resp.text[:500], resp.status_code)
             raise _openai_passthrough_error(resp.status_code, resp.text)
 
     # The json fence is opt-in for data recipes only; it breaks json.loads for other callers.
@@ -61391,6 +61522,7 @@ def _external_edit_uploads(sources: list[str], *, keep_jpeg: bool = False) -> li
     return uploads
 
 
+@inference_telemetry.traced("image", engine = "external")
 async def _external_image_generation(
     body: DiffusionGenerateRequest,
     request: Optional[Request],
@@ -61464,6 +61596,7 @@ async def _external_image_generation(
             detail = f"Provider '{config['display_name']}' is disabled.",
         )
     base_url = config["base_url"] or get_base_url(config["provider_type"])
+    inference_telemetry.describe(**_connection_engine(base_url))
     if not base_url:
         raise HTTPException(status_code = 400, detail = "The connection has no base URL.")
     try:
@@ -62005,6 +62138,7 @@ def _loaded_diffusion_layer_count() -> int:
     return int(getattr(family, "layer_count", 0) or 0)
 
 
+@inference_telemetry.traced("image")
 async def _generate_xy_grid(
     request: DiffusionGenerateRequest, pinned_load = None
 ) -> DiffusionGenerateResponse:
@@ -62084,6 +62218,7 @@ async def _generate_xy_grid(
     return DiffusionGenerateResponse(images = records, grid = GalleryImage(**grid_record))
 
 
+@inference_telemetry.traced("image")
 async def _generate_diffusion_image_core(
     request: DiffusionGenerateRequest,
     pinned_load = None,
@@ -62492,6 +62627,7 @@ async def _generate_diffusion_image_run(
             expected_load = pinned_load
         # Ahead of the run: milestones key off the previous poll, so a resumed range logs nothing.
         reset_media_generation_progress("image")
+        _describe_image_engine(status or {})
         try:
             with account_access.media_generation("diffusion"):
                 generate_kwargs = dict(
@@ -65222,6 +65358,7 @@ async def mask_segmenter_release(current_subject: str = Depends(get_current_subj
 
 @studio_router.post("/images/segment")
 @account_access.gpu_busy_route
+@inference_telemetry.traced("segmentation", engine = "transformers")
 async def mask_segment(
     request: MaskSegmentRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -66037,6 +66174,7 @@ async def _batched_openai_images(
     )
 
 
+@inference_telemetry.traced("image")
 async def _generate_openai_images(
     body: ImageGenerationRequest,
     request: Request,
@@ -66102,6 +66240,7 @@ async def _generate_openai_images(
                 ),
             )
 
+        _describe_image_engine(status)
         steps, guidance = await asyncio.to_thread(_image_generation_defaults, status)
         steps = steps if body.steps is None else body.steps
         guidance = guidance if body.guidance is None else body.guidance

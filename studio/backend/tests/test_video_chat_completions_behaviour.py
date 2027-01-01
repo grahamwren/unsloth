@@ -1118,7 +1118,9 @@ def test_a_clip_still_over_the_forward_budget_after_transcoding_is_refused(monke
     )
     failed = []
     monkeypatch.setattr(
-        inference_route.api_monitor, "fail", lambda mid, detail: failed.append(detail)
+        inference_route.api_monitor,
+        "fail",
+        lambda mid, detail, cause = None: failed.append(detail),
     )
 
     returned["clip"] = "A" * limit

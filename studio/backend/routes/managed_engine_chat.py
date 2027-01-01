@@ -768,6 +768,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
         context_length = engine.context,
         subject = current_subject,
         server_model = api._monitor_serving_model(),
+        inference = {"kind": "chat", **api._serving_engine()},
     )
     if not stream:
         api.api_monitor.expect_terminal_usage(monitor_id)
@@ -820,7 +821,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
         raise
     if response.status_code != 200:
         await close()
-        api.api_monitor.fail(monitor_id, response.text[:500])
+        api.api_monitor.fail(monitor_id, response.text[:500], response.status_code)
         raise api._openai_passthrough_error(response.status_code, response.text)
 
     if not stream:
