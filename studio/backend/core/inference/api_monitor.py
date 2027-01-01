@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 import studio_telemetry as telemetry
+from core.inference import inference_telemetry
 from utils.account_context import current_account, current_account_id
 from storage.api_usage_db import (
     MAX_ENDPOINT_CHARS,
@@ -269,6 +270,10 @@ class ApiMonitorEntry:
     openai_stream_last_tool_indexes: dict[int, int] = field(default_factory = dict)
     openai_stream_last_segment_was_tool: bool = False
     prompt_complete: bool = True
+    # The open studio.inference operation. Not serialized.
+    inference: Any = field(default = None, repr = False, compare = False)
+    # TTFT was stamped by something the model did not generate, such as a tool card.
+    first_token_is_card: bool = False
 
     def _is_counted(self) -> bool:
         return (
@@ -524,7 +529,9 @@ class ApiMonitor:
         provider_model: Optional[str] = None,
         server_model: Optional[str] = None,
         generates_text: bool = True,
+        inference: Optional[dict[str, Any]] = None,
     ) -> str:
+        """``inference`` (kind, and engine and device when known) also measures the request as studio.inference."""
         if not self._enabled:
             return ""
         now = time.time()
@@ -546,6 +553,9 @@ class ApiMonitor:
             context_length = context_length,
             server_model = server_model,
             generates_text = generates_text,
+            inference = telemetry.start(inference_telemetry.OPERATION, **inference)
+            if inference
+            else None,
         )
         with self._lock:
             self._entries.appendleft(entry)
@@ -603,6 +613,37 @@ class ApiMonitor:
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
         return entry.id
+
+    def describe_inference(self, entry_id: Optional[str], **dims) -> None:
+        """The engine and device, where they are known only after the row opened."""
+        if not entry_id or not dims:
+            return
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            operation = entry.inference if entry is not None and entry.finished_at is None else None
+        if operation is not None:
+            operation.set(**dims)
+
+    def _measure_inference(self, entry: ApiMonitorEntry) -> Any:
+        """Once per request, after it ended. Returns the operation for the caller to finish."""
+        operation, entry.inference = entry.inference, None
+        if operation is None:
+            return None
+        if entry.generates_text:
+            first = (
+                entry.first_decode_monotonic
+                if entry.first_token_is_card
+                else entry.first_token_monotonic
+            )
+            if first is not None:
+                inference_telemetry.record_ttft(operation, first - entry.started_monotonic)
+        output = entry.completion_tokens
+        if output is None or entry.status != "completed":
+            # A reply cut short has the engine's live count, or a provider's opening placeholder.
+            output = max(output or 0, entry.predicted_n or 0)
+        inference_telemetry.record_tokens(operation, "input", entry.prompt_tokens)
+        inference_telemetry.record_tokens(operation, "output", output)
+        return operation
 
     def relabel(self, entry_id: Optional[str], model: str) -> None:
         if not entry_id or not model:
@@ -907,6 +948,7 @@ class ApiMonitor:
                 return
             if entry.first_token_monotonic is None:
                 entry.first_token_monotonic = now
+                entry.first_token_is_card = not decoded
             if decoded and entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
             # Reasoning deltas skip append_reply.
@@ -1096,9 +1138,12 @@ class ApiMonitor:
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
             notification = self._terminal_notification_locked(entry)
+        operation = self._measure_inference(entry)
+        if operation is not None:
+            operation.finish(outcome = {"completed": "ok"}.get(status, status))
         self._notify_terminal(notification)
 
-    def fail_open(self, entry_id: Optional[str], error: str) -> None:
+    def fail_open(self, entry_id: Optional[str], error: str, cause: Any = None) -> None:
         """Unlike fail, never stamps an error onto a finished request."""
         if not entry_id:
             return
@@ -1109,9 +1154,14 @@ class ApiMonitor:
                 return
             self._fail_locked(entry, error)
             notification = self._terminal_notification_locked(entry)
+        operation = self._measure_inference(entry)
+        if operation is not None:
+            inference_telemetry.finish_failed(operation, cause)
         self._notify_terminal(notification)
 
-    def fail(self, entry_id: Optional[str], error: str) -> None:
+    def fail(self, entry_id: Optional[str], error: str, cause: Any = None) -> None:
+        """``cause`` (an exception or HTTP status) sorts the failure for telemetry. By default it is the
+        exception being handled. ``error`` itself is never exported."""
         if not entry_id:
             return
         notification = None
@@ -1126,6 +1176,9 @@ class ApiMonitor:
                 return
             self._fail_locked(entry, error)
             notification = self._terminal_notification_locked(entry)
+        operation = self._measure_inference(entry)
+        if operation is not None:
+            inference_telemetry.finish_failed(operation, cause)
         self._notify_terminal(notification)
 
     def _fail_locked(self, entry: ApiMonitorEntry, error: str) -> None:
