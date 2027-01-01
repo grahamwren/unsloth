@@ -82,7 +82,11 @@ class Llama(FakeLlamaCppBackend):
     def __init__(self, *events):
         self.events = events
 
-    def generate_chat_completion(self, cancel_event = None, **kwargs):
+    def generate_chat_completion(
+        self,
+        cancel_event = None,
+        **kwargs,
+    ):
         for event in self.events:
             if isinstance(event, Exception):
                 raise event
@@ -109,7 +113,12 @@ def chat_client(monkeypatch, backend):
     return TestClient(app, raise_server_exceptions = False)
 
 
-def chat(client, stream, path = "chat/completions", **body):
+def chat(
+    client,
+    stream,
+    path = "chat/completions",
+    **body,
+):
     body = body or {"messages": [{"role": "user", "content": SECRET}]}
     return client.post(f"/v1/{path}", json = {"model": SECRET, "stream": stream, **body})
 
@@ -165,7 +174,11 @@ def test_a_client_that_leaves_mid_stream_is_cancelled(monkeypatch, seen):
     left = threading.Event()
 
     class Endless(Llama):
-        def generate_chat_completion(self, cancel_event = None, **kwargs):
+        def generate_chat_completion(
+            self,
+            cancel_event = None,
+            **kwargs,
+        ):
             text = ""
             try:
                 while not cancel_event.wait(0.01):
@@ -238,7 +251,6 @@ def test_chat_through_a_connection(monkeypatch, seen, status):
 @pytest.mark.parametrize("stream", [True, False])
 def test_a_chat_too_long_for_the_model_is_rejected(monkeypatch, seen, stream):
     from core.inference.context_refusal import ContextBudgetExceeded
-
     chat(chat_client(monkeypatch, Llama(ContextBudgetExceeded(9000, 4096))), stream)
     ended(seen, kind = "chat", outcome = "rejected", error = "invalid_request")
 
@@ -483,9 +495,7 @@ def test_a_failed_tagger(monkeypatch, seen, tag_client, tagger):
 
 def test_segmentation(seen, segment_client, segment_models):
     assert segment_client.post(segmenting.POST, json = segmenting.body()).status_code == 200
-    ended(
-        seen, kind = "segmentation", engine = "transformers", device = "cpu", outcome = "ok"
-    )
+    ended(seen, kind = "segmentation", engine = "transformers", device = "cpu", outcome = "ok")
 
 
 def test_a_client_that_leaves_cancels_segmentation(

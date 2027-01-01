@@ -17,7 +17,8 @@ def test_pins_map_exact_origins_to_one_address(monkeypatch):
     monkeypatch.delenv(MEDIA_PINS_ENV, raising = False)
     assert media_pins() == {}
     monkeypatch.setenv(
-        MEDIA_PINS_ENV, " https://Media.Example.com=100.64.0.10, https://b.example.com:443=100.127.1.2,"
+        MEDIA_PINS_ENV,
+        " https://Media.Example.com=100.64.0.10, https://b.example.com:443=100.127.1.2,",
     )
     assert media_pins() == {
         HttpsOrigin("media.example.com"): "100.64.0.10",
@@ -61,9 +62,17 @@ def test_origins_are_exact():
     assert parse_https_origin("HTTPS://Media.Example.COM") == ("media.example.com", 443)
     assert parse_https_origin("https://media.example.com:8443") == ("media.example.com", 8443)
     for bad in (
-        "https://localhost", "https://media.example.com.", "https://media.example.com/",
-        "https://media.example.com:0", "https://media.example.com:70000", "https://a..example.com",
-        "https://127.1", "https://1.0x7f", "https://-a.example.com", "https://m\u00e9dia.example.com", "",
+        "https://localhost",
+        "https://media.example.com.",
+        "https://media.example.com/",
+        "https://media.example.com:0",
+        "https://media.example.com:70000",
+        "https://a..example.com",
+        "https://127.1",
+        "https://1.0x7f",
+        "https://-a.example.com",
+        "https://m\u00e9dia.example.com",
+        "",
     ):
         with pytest.raises(MediaPinError):
             parse_https_origin(bad)

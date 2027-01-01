@@ -93,8 +93,11 @@ def _redirects(allowed: frozenset[Origin]) -> dict[Origin, Origin]:
     pairs: dict[Origin, Origin] = {}
     for entry in _entries(REDIRECTS_ENV):
         source, _, target = (signed_put.parse_origin(part) for part in entry.partition("="))
-        if None in (source, target) or source == target or source not in allowed or (
-            pairs.setdefault(source, target) != target
+        if (
+            None in (source, target)
+            or source == target
+            or source not in allowed
+            or (pairs.setdefault(source, target) != target)
         ):
             raise tool_error(
                 f"Uploads are off: {REDIRECTS_ENV} takes https://from=https://to pairs of two "
@@ -122,7 +125,6 @@ def _pins() -> dict[Origin, str]:
 def _private_allowed(account_id: str) -> bool:
     from utils.account_context import OWNER_ACCOUNT_ID
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
-
     return account_id == OWNER_ACCOUNT_ID or get_managed_private_provider_urls_allowed()
 
 
@@ -130,7 +132,6 @@ def _permitted(destination: Destination) -> bool:
     """Whether the account may use the destination and, if it can hand off, where that leads. What
     DNS says is checked when each is dialled, so a name is looked up once."""
     from utils import network_firewall
-
     return all(
         not network_firewall.blocks(hop.origin[0]) and (hop.pin is None or hop.private_allowed)
         for hop in (destination, destination.handoff)

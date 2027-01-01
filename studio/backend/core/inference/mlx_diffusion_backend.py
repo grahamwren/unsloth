@@ -1688,7 +1688,9 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = job_history.media_worker(self, token, carry_media_hub_cache(hub_replay.carry(self._run_load))),
+                target = job_history.media_worker(
+                    self, token, carry_media_hub_cache(hub_replay.carry(self._run_load))
+                ),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,

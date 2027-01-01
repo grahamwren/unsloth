@@ -28101,9 +28101,7 @@ async def generate_stream(
         gen = None
         completed = False
         # No usage reaches this route, so it has no token counts.
-        operation = telemetry.start(
-            inference_telemetry.OPERATION, kind = "chat", **_serving_engine()
-        )
+        operation = telemetry.start(inference_telemetry.OPERATION, kind = "chat", **_serving_engine())
         started = time.monotonic()
         answered = False
         disconnect_watcher = asyncio.create_task(
@@ -60968,7 +60966,10 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with job_history.track("image-load", request.model_path), preparing_load("image", request.load_token):
+        with (
+            job_history.track("image-load", request.model_path),
+            preparing_load("image", request.load_token),
+        ):
             folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
             with folder, hub_replay.load_request("image", request):
                 loaded = await load_diffusion_model_gated(

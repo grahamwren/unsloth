@@ -38,7 +38,9 @@ def parse_https_origin(text: str) -> HttpsOrigin:
     labels = host.split(".")
     # A last label with a digit first is how every spelling of an IPv4 address ends.
     if len(labels) < 2 or not all(map(_LABEL.fullmatch, labels)) or labels[-1][0].isdigit():
-        raise MediaPinError("An origin is https:// and an exact host name, such as https://media.example.com.")
+        raise MediaPinError(
+            "An origin is https:// and an exact host name, such as https://media.example.com."
+        )
     port = int(match.group(2) or HTTPS_PORT)
     if not 1 <= port <= 65535:
         raise MediaPinError("An origin's port is 1 to 65535.")
@@ -55,7 +57,9 @@ def _pinned_ip(text: str) -> str:
     except ValueError:
         address = None
     if address is None or address not in TAILNET or address in TAILNET_SERVICES:
-        raise MediaPinError("A pin's address is one machine's Tailscale IPv4 address, in 100.64.0.0/10.")
+        raise MediaPinError(
+            "A pin's address is one machine's Tailscale IPv4 address, in 100.64.0.0/10."
+        )
     return str(address)
 
 

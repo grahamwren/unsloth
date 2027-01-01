@@ -62,7 +62,12 @@ def _picture(size = (40, 20), fmt = "PNG"):
 PICTURE = _picture()
 
 
-def _answer(body = PICTURE, status = "200 OK", *headers, length = None):
+def _answer(
+    body = PICTURE,
+    status = "200 OK",
+    *headers,
+    length = None,
+):
     length = len(body) if length is None else length
     lines = [f"HTTP/1.1 {status}", f"Content-Length: {length}", *headers, "", ""]
     return "\r\n".join(lines).encode() + body
@@ -78,7 +83,8 @@ def certificate(tmp_path_factory):
     now = datetime.datetime.now(datetime.timezone.utc)
     ca_key, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
     ca_name, name = (
-        x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, text)]) for text in ("Test CA", HOST)
+        x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, text)])
+        for text in ("Test CA", HOST)
     )
 
     def issue(subject, public_key, *extensions):
@@ -97,8 +103,16 @@ def certificate(tmp_path_factory):
 
     # Python 3.13 checks chains strictly: key usage and key identifiers are required.
     signing = dict.fromkeys(
-        ("digital_signature", "content_commitment", "key_encipherment", "data_encipherment",
-         "key_agreement", "encipher_only", "decipher_only"), False,
+        (
+            "digital_signature",
+            "content_commitment",
+            "key_encipherment",
+            "data_encipherment",
+            "key_agreement",
+            "encipher_only",
+            "decipher_only",
+        ),
+        False,
     )
     ca = issue(
         ca_name,
@@ -204,8 +218,14 @@ def media(monkeypatch, certificate):
     host.close()
 
 
-def _tag(monkeypatch, url = URL, **client):
-    return run_tool(monkeypatch, {("POST", TAGS): TAGGED}, "tag_image", {"image": {"url": url}}, **client)
+def _tag(
+    monkeypatch,
+    url = URL,
+    **client,
+):
+    return run_tool(
+        monkeypatch, {("POST", TAGS): TAGGED}, "tag_image", {"image": {"url": url}}, **client
+    )
 
 
 def _refused(result, studio):
@@ -219,7 +239,9 @@ def _fetch(max_bytes = 1024 * 1024, caller = None):
     return asyncio.run(image_urls.fetch_image(caller or make_caller(), URL, max_bytes))
 
 
-def test_a_signed_link_is_fetched_once_with_its_path_and_query_untouched(monkeypatch, media, caplog):
+def test_a_signed_link_is_fetched_once_with_its_path_and_query_untouched(
+    monkeypatch, media, caplog
+):
     caplog.set_level(logging.DEBUG)
     result, studio = _tag(monkeypatch, **REMOTE)
     assert result["isError"] is False, result
@@ -230,7 +252,11 @@ def test_a_signed_link_is_fetched_once_with_its_path_and_query_untouched(monkeyp
     line, *headers = request.rstrip().split("\r\n")
     assert line == f"GET {TARGET} HTTP/1.1"
     assert {h.split(":")[0].lower() for h in headers} == {
-        "host", "user-agent", "accept", "accept-encoding", "connection",
+        "host",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "connection",
     }
     assert f"Host: {HOST}" in headers
     assert media.sni == [HOST] and media.dialled == [(PUBLIC_IP, 443)] and media.lookups == [HOST]
@@ -266,9 +292,17 @@ def test_a_pin_covers_only_its_own_origin(monkeypatch, media):
 
 PRIVATE = [[PIN], ["10.0.0.5"], ["192.168.1.9"], ["fd7a:115c:a1e0::1"], [PUBLIC_IP, "10.0.0.5"]]
 UNSAFE = [
-    ["127.0.0.1"], ["::1"], ["169.254.169.254"], ["198.18.0.7"], ["100.100.100.100"], ["fd00:ec2::254"],
-    ["::ffff:10.0.0.5"], ["64:ff9b::a00:5"], ["2002:a00:5::1"],
-    [PUBLIC_IP, "127.0.0.1"], ["10.0.0.5", "169.254.169.254"],
+    ["127.0.0.1"],
+    ["::1"],
+    ["169.254.169.254"],
+    ["198.18.0.7"],
+    ["100.100.100.100"],
+    ["fd00:ec2::254"],
+    ["::ffff:10.0.0.5"],
+    ["64:ff9b::a00:5"],
+    ["2002:a00:5::1"],
+    [PUBLIC_IP, "127.0.0.1"],
+    ["10.0.0.5", "169.254.169.254"],
 ]
 
 
@@ -310,7 +344,9 @@ def test_the_star_never_reaches_a_private_address(monkeypatch, media, addresses)
     assert media.dialled == []
 
 
-@pytest.mark.parametrize("entry", ["**", "https://*", "*.example.com", "https://*.example.com", "*:443"])
+@pytest.mark.parametrize(
+    "entry", ["**", "https://*", "*.example.com", "https://*.example.com", "*:443"]
+)
 def test_the_star_stands_alone(monkeypatch, media, entry):
     monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, f"*,{entry}")
     assert _refused(*_tag(monkeypatch)) == image_urls.MISCONFIGURED
@@ -333,10 +369,18 @@ def test_a_bad_setting_turns_links_off_and_logs_no_value(monkeypatch, media, cap
 @pytest.mark.parametrize(
     "url",
     [
-        f"http://{HOST}/a.png", f"https://user:pw@{HOST}/a.png", f"https://{HOST}\\@evil.example/a.png",
-        f"https://{HOST}/a b.png", f"https://{HOST}/a\r\nX: y", f"https://{HOST}/\u00e9.png",
-        f" https://{HOST}/a.png", "https://93.184.216.34/a.png", "https://[::1]/a.png",
-        "https://localhost/a.png", "file:///etc/passwd", f"https://{HOST}/{'a' * 8192}",
+        f"http://{HOST}/a.png",
+        f"https://user:pw@{HOST}/a.png",
+        f"https://{HOST}\\@evil.example/a.png",
+        f"https://{HOST}/a b.png",
+        f"https://{HOST}/a\r\nX: y",
+        f"https://{HOST}/\u00e9.png",
+        f" https://{HOST}/a.png",
+        "https://93.184.216.34/a.png",
+        "https://[::1]/a.png",
+        "https://localhost/a.png",
+        "file:///etc/passwd",
+        f"https://{HOST}/{'a' * 8192}",
     ],
 )
 def test_other_links_are_refused_before_any_lookup(monkeypatch, media, url):
@@ -353,8 +397,10 @@ def test_the_origin_match_is_exact(monkeypatch, media, url):
 
 def test_the_target_keeps_odd_but_legal_spellings():
     for url, target in (
-        ("https://a.example.com", "/"), ("https://a.example.com?x=1", "/?x=1"),
-        ("https://A.example.com/b?", "/b?"), ("https://a.example.com/b?q#frag", "/b?q"),
+        ("https://a.example.com", "/"),
+        ("https://a.example.com?x=1", "/?x=1"),
+        ("https://A.example.com/b?", "/b?"),
+        ("https://a.example.com/b?q#frag", "/b?q"),
     ):
         parsed = image_urls.parse_url(url)
         assert parsed.origin.host == "a.example.com" and parsed.target == target
@@ -396,7 +442,9 @@ def test_a_bad_answer_is_an_error_without_the_link(monkeypatch, media, answer, m
 
 def test_an_undeclared_length_is_still_capped(media):
     body = b"%x\r\n" % 4096 + b"x" * 4096 + b"\r\n"
-    media.answer = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body * 8 + b"0\r\n\r\n"
+    media.answer = (
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body * 8 + b"0\r\n\r\n"
+    )
     assert len(_fetch(64 * 1024)) == 8 * 4096
     with pytest.raises(Exception, match = "larger than"):
         _fetch(8 * 4096 - 1)
@@ -429,7 +477,9 @@ def test_a_server_that_trickles_is_cut_off_at_the_deadline(monkeypatch, media, s
     assert time.monotonic() - began < 2.5
 
 
-def test_managed_accounts_reach_a_pin_only_when_the_owner_allows_private_addresses(monkeypatch, media):
+def test_managed_accounts_reach_a_pin_only_when_the_owner_allows_private_addresses(
+    monkeypatch, media
+):
     from utils import managed_provider_url_settings as settings
 
     managed = make_caller(account_id = "acct-2")
@@ -474,7 +524,14 @@ def test_a_chat_neither_sees_nor_may_use_links(monkeypatch, media):
 
 
 IMAGE_TOOLS = {
-    "tag_image", "segment_image", "segment_and_upload", "chat", "system_one", "generate_image", "generate_video", "datasets",
+    "tag_image",
+    "segment_image",
+    "segment_and_upload",
+    "chat",
+    "system_one",
+    "generate_image",
+    "generate_video",
+    "datasets",
 }
 
 
@@ -482,7 +539,9 @@ IMAGE_TOOLS = {
 def test_image_tools_disclose_external_reads_and_writes(monkeypatch, media, on):
     monkeypatch.setenv(image_urls.IMAGE_URL_ORIGINS_ENV, on)
     tools = {t.name: t for t in asyncio.run(mcp_server.create_studio_mcp(AGENT).list_tools())}
-    assert {name for name, tool in tools.items() if takes_image_urls(tool.parameters)} == IMAGE_TOOLS
+    assert {
+        name for name, tool in tools.items() if takes_image_urls(tool.parameters)
+    } == IMAGE_TOOLS
     for name in IMAGE_TOOLS:
         can_upload = name in {"segment_and_upload", "generate_image"}
         assert tools[name].annotations.openWorldHint is (bool(on) or can_upload), name
@@ -498,11 +557,27 @@ VIDEO = {"id": "v", "status": "queued"}
 USES = [
     ("segment_image", {"image": LINK, "labels": ["cat"]}, "/v1/images/segments", SEGMENTED, 1),
     ("chat", {"prompt": "x", "images": [LINK, LINK]}, "/v1/chat/completions", {}, 2),
-    ("system_one", {"state": "x", "questions": {"q": {"type": "noul", "instructions": "?"}}, "images": [LINK]},
-     "/v1/systemone", {"answers": {}}, 1),
-    ("generate_image", {"prompt": "x", "init_image": LINK, "mask_image": LINK, "reference_images": [LINK]},
-     "/api/inference/images/generate", {}, 3),
-    ("generate_video", {"prompt": "x", "first_frame": LINK, "last_frame": LINK}, "/v1/videos", VIDEO, 2),
+    (
+        "system_one",
+        {"state": "x", "questions": {"q": {"type": "noul", "instructions": "?"}}, "images": [LINK]},
+        "/v1/systemone",
+        {"answers": {}},
+        1,
+    ),
+    (
+        "generate_image",
+        {"prompt": "x", "init_image": LINK, "mask_image": LINK, "reference_images": [LINK]},
+        "/api/inference/images/generate",
+        {},
+        3,
+    ),
+    (
+        "generate_video",
+        {"prompt": "x", "first_frame": LINK, "last_frame": LINK},
+        "/v1/videos",
+        VIDEO,
+        2,
+    ),
     ("generate_video", {"prompt": "x", "reference_images": [LINK]}, "/v1/videos", VIDEO, 1),
 ]
 
@@ -536,8 +611,12 @@ def test_one_call_takes_a_bounded_number_of_links(monkeypatch, media):
 @pytest.mark.parametrize(
     "image",
     [
-        {"url": URL, "gallery_id": "a"}, {"url": URL, "frame": 3}, {"url": URL, "typo": 1},
-        {"url": [URL]}, {"image_url": URL}, URL,
+        {"url": URL, "gallery_id": "a"},
+        {"url": URL, "frame": 3},
+        {"url": URL, "typo": 1},
+        {"url": [URL]},
+        {"image_url": URL},
+        URL,
     ],
 )
 def test_a_refused_argument_does_not_quote_the_link(monkeypatch, media, image, caplog):

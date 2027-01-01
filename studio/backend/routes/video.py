@@ -455,7 +455,10 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with job_history.track("video-load", request.model_path), preparing_load("video", request.load_token):
+        with (
+            job_history.track("video-load", request.model_path),
+            preparing_load("video", request.load_token),
+        ):
             folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
             with folder, hub_replay.load_request("video", request):
                 loaded = await load_video_model_gated(request, current_subject, user_initiated = True)

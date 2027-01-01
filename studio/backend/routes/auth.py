@@ -720,7 +720,11 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
     )
 
 
-@router.post("/desktop-path-key", response_model = DesktopPathKeyResponse, dependencies = [Depends(_require_local_login)])
+@router.post(
+    "/desktop-path-key",
+    response_model = DesktopPathKeyResponse,
+    dependencies = [Depends(_require_local_login)],
+)
 def desktop_path_key(
     payload: DesktopLoginRequest, request: Request, response: Response
 ) -> DesktopPathKeyResponse:

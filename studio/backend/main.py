@@ -1906,7 +1906,11 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     _OPENAI_FILES_UPLOAD_PATH,
 )
 # Pre-auth: only small capped uploads may omit Content-Length.
-_CHUNKED_UPLOAD_EXACT_PATHS = (*_VIDEO_MULTIPART_UPLOAD_PATHS, *_VISION_UPLOAD_PATHS, *_IMAGE_EDIT_UPLOAD_PATHS)
+_CHUNKED_UPLOAD_EXACT_PATHS = (
+    *_VIDEO_MULTIPART_UPLOAD_PATHS,
+    *_VISION_UPLOAD_PATHS,
+    *_IMAGE_EDIT_UPLOAD_PATHS,
+)
 
 
 def _get_upload_passthrough_request_max_bytes(path: str) -> int:

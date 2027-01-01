@@ -19450,7 +19450,13 @@ def _fetch_hop_timeout(timeout, deadline):
     return remaining if timeout is None else min(timeout, remaining)
 
 
-def _resolve_with_budget(hostname, port, deadline, cancel_event, resolve = None):
+def _resolve_with_budget(
+    hostname,
+    port,
+    deadline,
+    cancel_event,
+    resolve = None,
+):
     """getaddrinfo has no deadline of its own. ``resolve`` replaces _validate_and_resolve_host for a
     caller with its own address rules."""
     resolve = resolve or _validate_and_resolve_host

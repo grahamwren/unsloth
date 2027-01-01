@@ -43,7 +43,14 @@ class FilesServer(Storage):
     """Answers from the headers alone, then closes or just sits there. Reads no more of the body
     than it takes to record in ``body`` whether any came before the answer."""
 
-    def __init__(self, folder, answer, *, close = True, delay = 0.0):
+    def __init__(
+        self,
+        folder,
+        answer,
+        *,
+        close = True,
+        delay = 0.0,
+    ):
         super().__init__(folder, answer)
         self.close, self.delay = close, delay
 
@@ -101,7 +108,9 @@ def upload(
             dialled.append((address, asked, server_hostname))
             server = servers.get(server_hostname, servers[OBJECTS_HOST])
             port = server.sockets[0].getsockname()[1]
-            return await OPEN_CONNECTION("127.0.0.1", port, server_hostname = server_hostname, **kwargs)
+            return await OPEN_CONNECTION(
+                "127.0.0.1", port, server_hostname = server_hostname, **kwargs
+            )
 
         async def lookup(host, port, **kwargs):
             return [(0, 0, 0, "", ((resolved or {}).get(host, "93.184.216.34"), port))]
@@ -260,9 +269,7 @@ def test_a_managed_account_needs_private_access_for_what_dns_says(
     from utils import managed_provider_url_settings as settings
 
     def attempt(allowed):
-        monkeypatch.setattr(
-            settings, "get_managed_private_provider_urls_allowed", lambda: allowed
-        )
+        monkeypatch.setattr(settings, "get_managed_private_provider_urls_allowed", lambda: allowed)
         files, objects = FilesServer(trusted, moved(LOCATION)), Storage(trusted)
         return upload(
             monkeypatch, files, objects, resolved = {private_host: OBJECTS_PIN}, account = "managed"
@@ -331,7 +338,9 @@ def test_the_registered_tool_uploads_through_private_dns_without_pins(
     assert lookups == [FILES_HOST, OBJECTS_HOST]
     assert dialled == [(FILES_PIN, 443, FILES_HOST), ("10.96.0.10", 443, OBJECTS_HOST)]
     for storage in storages.values():
-        assert b"authorization" not in storage.head.lower() and b"cookie" not in storage.head.lower()
+        assert (
+            b"authorization" not in storage.head.lower() and b"cookie" not in storage.head.lower()
+        )
     assert "s3cr3t" not in caplog.text and "Amz" not in caplog.text
 
 
@@ -351,9 +360,7 @@ def test_the_object_store_needs_its_own_valid_certificate(monkeypatch, trusted, 
     ],
 )
 def test_the_object_store_has_the_last_word(monkeypatch, trusted, configured, answer, expected):
-    row, _ = upload(
-        monkeypatch, FilesServer(trusted, moved(LOCATION)), Storage(trusted, answer)
-    )
+    row, _ = upload(monkeypatch, FilesServer(trusted, moved(LOCATION)), Storage(trusted, answer))
     assert outcome(row) == expected
 
 
@@ -368,13 +375,13 @@ def test_both_requests_share_one_timeout(monkeypatch, trusted, configured):
 def test_the_location_is_never_logged_or_printed(monkeypatch, trusted, configured, caplog):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
-    upload(monkeypatch, FilesServer(trusted, moved(LOCATION)), FilesServer(trusted, moved(LOCATION)))
+    upload(
+        monkeypatch, FilesServer(trusted, moved(LOCATION)), FilesServer(trusted, moved(LOCATION))
+    )
     assert "Amz" not in caplog.text and "s3cr3t" not in caplog.text
     answer = signed_put._Answer(307, (LOCATION.encode(),))
     (destination,) = asyncio.run(uploads.plan(make_caller(), [FILES_URL]))
-    assert not any(
-        part in repr((answer, destination)) for part in ("Amz", "s3cr3t", "example.com")
-    )
+    assert not any(part in repr((answer, destination)) for part in ("Amz", "s3cr3t", "example.com"))
 
 
 @pytest.mark.parametrize(
@@ -408,7 +415,6 @@ def test_one_bad_pair_turns_uploads_off(monkeypatch, configured, redirects):
 
 def test_a_blocked_object_store_refuses_the_files_server(monkeypatch, configured):
     from utils import network_firewall
-
     monkeypatch.setattr(network_firewall, "blocks", lambda host: host == OBJECTS_HOST)
     with pytest.raises(ToolError, match = "upload_origin_refused"):
         asyncio.run(uploads.plan(make_caller(), [FILES_URL]))

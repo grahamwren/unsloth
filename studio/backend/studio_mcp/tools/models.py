@@ -139,7 +139,15 @@ TRAINING_DEFAULT_KEYS = {
 
 
 # from_route reads a missing bool as False, so fields /v1/models never sends stay None by name.
-NOT_IN_LISTING = ("size_bytes", "low_vram", "fits_now", "source", "available", "recommended", "video_limits")
+NOT_IN_LISTING = (
+    "size_bytes",
+    "low_vram",
+    "fits_now",
+    "source",
+    "available",
+    "recommended",
+    "video_limits",
+)
 
 
 def kind_of(entry: dict) -> str:

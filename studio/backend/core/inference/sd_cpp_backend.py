@@ -5700,7 +5700,9 @@ class SdCppDiffusionBackend:
 
         account_thread(
             target = job_history.media_worker(
-                self, token, carry_load_budget(carry_media_hub_cache(hub_replay.carry(self._run_load)))
+                self,
+                token,
+                carry_load_budget(carry_media_hub_cache(hub_replay.carry(self._run_load))),
             ),
             kwargs = dict(
                 repo_id = repo_id,

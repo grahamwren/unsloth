@@ -1143,7 +1143,12 @@ class ApiMonitor:
             operation.finish(outcome = {"completed": "ok"}.get(status, status))
         self._notify_terminal(notification)
 
-    def fail_open(self, entry_id: Optional[str], error: str, cause: Any = None) -> None:
+    def fail_open(
+        self,
+        entry_id: Optional[str],
+        error: str,
+        cause: Any = None,
+    ) -> None:
         """Unlike fail, never stamps an error onto a finished request."""
         if not entry_id:
             return
@@ -1159,7 +1164,12 @@ class ApiMonitor:
             inference_telemetry.finish_failed(operation, cause)
         self._notify_terminal(notification)
 
-    def fail(self, entry_id: Optional[str], error: str, cause: Any = None) -> None:
+    def fail(
+        self,
+        entry_id: Optional[str],
+        error: str,
+        cause: Any = None,
+    ) -> None:
         """``cause`` (an exception or HTTP status) sorts the failure for telemetry. By default it is the
         exception being handled. ``error`` itself is never exported."""
         if not entry_id:

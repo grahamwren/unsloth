@@ -627,7 +627,6 @@ async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[s
     except HTTPException as exc:
         from fastmcp.exceptions import ToolError
         from studio_mcp.telemetry import because
-
         raise because(ToolError(exc.detail["message"]), exc.status_code) from None
 
 

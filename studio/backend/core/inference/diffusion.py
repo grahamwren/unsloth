@@ -9899,7 +9899,9 @@ class DiffusionBackend:
 
         worker = account_thread(
             target = carry_load_budget(
-                job_history.media_worker(self, token, carry_media_hub_cache(hub_replay.carry(self._run_load)), loading)
+                job_history.media_worker(
+                    self, token, carry_media_hub_cache(hub_replay.carry(self._run_load)), loading
+                )
             ),
             kwargs = dict(
                 **picked,

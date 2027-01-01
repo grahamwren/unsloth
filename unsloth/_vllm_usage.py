@@ -40,7 +40,11 @@ def vllm_usage_stats_off():
     finally:
         with _lock:
             _builders -= 1
-            if not _builders and not (_previous or "").strip() and os.environ.get(_NO_USAGE_STATS) == "1":
+            if (
+                not _builders
+                and not (_previous or "").strip()
+                and os.environ.get(_NO_USAGE_STATS) == "1"
+            ):
                 if _previous is None:
                     os.environ.pop(_NO_USAGE_STATS, None)
                 else:

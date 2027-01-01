@@ -1980,7 +1980,12 @@ class _Monitor:
     def start(self, **_kwargs):
         return "mid"
 
-    def fail(self, monitor_id, detail, cause = None):
+    def fail(
+        self,
+        monitor_id,
+        detail,
+        cause = None,
+    ):
         self.calls.append(("fail", detail))
 
     def finish(self, monitor_id, *args):

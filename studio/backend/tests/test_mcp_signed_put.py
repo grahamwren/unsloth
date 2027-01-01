@@ -246,13 +246,17 @@ def test_no_answer_in_time_is_unconfirmed(monkeypatch, trusted):
 @pytest.mark.parametrize("private", [True, False])
 @pytest.mark.parametrize(
     "addresses",
-    [["127.0.0.1"], ["::1"], ["93.184.216.34", "169.254.169.254"], [PIN, "127.0.0.1"],
-     ["10.0.0.5", "fe80::1"], ["100.100.100.100"]],
+    [
+        ["127.0.0.1"],
+        ["::1"],
+        ["93.184.216.34", "169.254.169.254"],
+        [PIN, "127.0.0.1"],
+        ["10.0.0.5", "fe80::1"],
+        ["100.100.100.100"],
+    ],
 )
 def test_one_unsafe_address_refuses_the_name(monkeypatch, trusted, addresses, private):
-    outcome, dialled, _ = upload(
-        monkeypatch, Storage(trusted), resolved = addresses, private = private
-    )
+    outcome, dialled, _ = upload(monkeypatch, Storage(trusted), resolved = addresses, private = private)
     assert outcome == ("address_refused", None) and not dialled
 
 
@@ -263,9 +267,7 @@ def test_a_private_address_needs_permission_and_is_dialled_from_one_lookup(
     outcome, dialled, _ = upload(monkeypatch, Storage(trusted), resolved = addresses)
     assert outcome == ("private_refused", None) and not dialled
     storage = Storage(trusted)
-    outcome, dialled, looked_up = upload(
-        monkeypatch, storage, resolved = addresses, private = True
-    )
+    outcome, dialled, looked_up = upload(monkeypatch, storage, resolved = addresses, private = True)
     assert outcome == 200 and looked_up == [HOST] and storage.sni == HOST
     assert dialled == [(addresses[0], 443, HOST)]
     assert f"host: {HOST}\r\n" in storage.head.decode().lower()
