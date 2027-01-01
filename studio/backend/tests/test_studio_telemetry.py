@@ -332,6 +332,7 @@ def test_operation_reports_outcome_and_measurements(monkeypatch):
 
 
 def test_undeclared_dimensions_and_values_stay_inside(monkeypatch):
+    monkeypatch.setitem(signals.VALUES, "tool", set())
     with recording(monkeypatch) as seen:
         with telemetry.operation("studio.inference", kind = SECRET, model = SECRET, engine = ["x"]):
             telemetry.count("studio.model.lifecycle", event = "load", reason = SECRET, path = SECRET)
@@ -344,7 +345,6 @@ def test_undeclared_dimensions_and_values_stay_inside(monkeypatch):
         assert seen.one("studio.mcp.tool").attributes["studio.tool"] == "good_tool"
         assert seen.total("studio.model.lifecycle", reason = "other") == 1
         assert SECRET not in seen.exported_text()
-    signals.VALUES["tool"].clear()
 
 
 def test_finish_counts_once_and_context_crosses_threads(monkeypatch):
