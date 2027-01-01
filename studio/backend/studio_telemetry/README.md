@@ -82,6 +82,19 @@ does not confirm that storage accepted the file. Check the per-file upload resul
 Studio's own dimensions carry a `studio.` prefix on the wire, such as `studio.queue`. `outcome` is
 `ok`, `error`, `cancelled`, `timeout` or `rejected`.
 
+### Reading the inference signals
+
+- Chat and tagging durations include time waiting for a turn. Queue spans can overlap
+  inference spans, so adding those durations double-counts the wait.
+- Token counts come from the engine. Missing counts and time to first token on
+  non-streaming calls are omitted. The generate stream does not report token counts.
+- Chat and embedding measurements rely on the API monitor. Disabling it removes those
+  inference signals. Early refusals may appear only in HTTP metrics.
+- Long transcriptions count once per part. Internal retrieval embeddings and video
+  generation have no inference span. Video still has queue measurements.
+- The Decisions MCP endpoint records the tool call and the inference it invokes.
+  Engine and device labels are omitted when placement is unknown.
+
 ### Reading the queue signals
 
 - `queue` is the turn that was waited for: `gpu`, `cpu` and `npu` (the scheduler), `llama` (slots of a

@@ -60,11 +60,6 @@ async def read_body(request: Request, schema):
         _readers.release()
 
 
-def _gpu_engine(model):
-    # The plain torch worker has no name in telemetry's engine list.
-    return {"engine": "onnx"} if image_tagging.TAGGERS[model].gpu.engine == "onnx" else {}
-
-
 async def run_vision(
     request: Request,
     kind: str,
@@ -162,7 +157,9 @@ async def tags(request: Request, response: Response):
                 if target is None:
                     inference_telemetry.describe(engine = "onnx", device = "cpu")
                     return await run(on_host, cpu = True)
-                inference_telemetry.describe(device = "gpu", **_gpu_engine(model))
+                inference_telemetry.describe(
+                    device = "gpu", engine = image_tagging.TAGGERS[model].gpu.engine
+                )
                 return await run(
                     lambda cancellation: image_tagging.predict(body, cancellation, target),
                     devices = {tagging_gpu.gpu_index(target)},

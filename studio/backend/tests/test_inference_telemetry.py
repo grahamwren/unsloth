@@ -420,6 +420,20 @@ def test_embeddings(monkeypatch, seen, result, outcome, error):
 # Decisions
 
 
+def test_decisions_mcp_traces_the_tool_and_its_inference(seen, decision_runtime):
+    result = deciding._mcp_decide({"state": SECRET, "questions": deciding.QUESTIONS})
+    assert not result.is_error
+    tool = seen.one("studio.mcp.tool")
+    assert tool.attributes["studio.tool"] == "decide"
+    assert seen.one(OPERATION).parent.span_id == tool.context.span_id
+    ended(seen, kind = "decision", outcome = "ok")
+
+
+def test_decisions_mcp_records_a_refusal(seen, decision_runtime):
+    assert deciding._mcp_decide({"state": SECRET, "questions": {}}).is_error
+    assert seen.one("studio.mcp.tool").attributes["studio.outcome"] == "rejected"
+
+
 def test_decisions(seen, decision_runtime, decision_client):
     assert deciding._post(decision_client, state = SECRET).status_code == 200
     ended(seen, kind = "decision", engine = "laya", outcome = "ok")

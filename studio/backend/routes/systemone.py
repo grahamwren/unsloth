@@ -626,12 +626,16 @@ async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[s
         return result
     except HTTPException as exc:
         from fastmcp.exceptions import ToolError
-        raise ToolError(exc.detail["message"]) from None
+        from studio_mcp.telemetry import because
+
+        raise because(ToolError(exc.detail["message"]), exc.status_code) from None
 
 
 def _build_decisions_mcp():
     from fastmcp import FastMCP
     from fastmcp.server.middleware import Middleware
+    from studio_mcp.telemetry import ToolTelemetry
+    from studio_telemetry import register_values
 
     class DecisionsAvailability(Middleware):
         async def on_list_tools(self, context, call_next):
@@ -640,6 +644,8 @@ def _build_decisions_mcp():
             return await call_next(context)
 
     mcp = FastMCP("Unsloth Decisions")
+    register_values("tool", (decide.__name__,))
+    mcp.add_middleware(ToolTelemetry())
     mcp.add_middleware(DecisionsAvailability())
     mcp.tool(decide)
     return mcp

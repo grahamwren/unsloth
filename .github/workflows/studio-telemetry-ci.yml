@@ -17,6 +17,11 @@ on:
       - 'studio/backend/mcp_server.py'
       - 'studio/backend/tests/mcp_harness.py'
       - 'studio/backend/tests/test_mcp*telemetry.py'
+      - 'studio/backend/core/inference/inference_telemetry.py'
+      - 'studio/backend/tests/test_inference_telemetry.py'
+      - 'studio/backend/routes/grounded_sam.py'
+      - 'studio/backend/routes/image_tagging.py'
+      - 'studio/backend/routes/managed_engine_chat.py'
       - 'studio/backend/routes/inference.py'
       - 'studio/backend/routes/systemone.py'
       - 'studio/backend/routes/video.py'
@@ -47,6 +52,11 @@ on:
       - 'studio/backend/mcp_server.py'
       - 'studio/backend/tests/mcp_harness.py'
       - 'studio/backend/tests/test_mcp*telemetry.py'
+      - 'studio/backend/core/inference/inference_telemetry.py'
+      - 'studio/backend/tests/test_inference_telemetry.py'
+      - 'studio/backend/routes/grounded_sam.py'
+      - 'studio/backend/routes/image_tagging.py'
+      - 'studio/backend/routes/managed_engine_chat.py'
       - 'studio/backend/routes/inference.py'
       - 'studio/backend/routes/systemone.py'
       - 'studio/backend/routes/video.py'
@@ -118,7 +128,7 @@ jobs:
         run: >-
           python -m pytest tests/test_studio_telemetry*.py
           tests/test_mcp_telemetry.py tests/test_mcp_upload_telemetry.py
-          tests/test_usage_analytics_defaults.py -q -rs --tb=short --timeout=120
+          tests/test_inference_telemetry.py tests/test_usage_analytics_defaults.py -q -rs --tb=short --timeout=120
 
       - name: Dashboard and alerts match the signals
         run: python -m pytest studio/observability/tests -q -rs --tb=short --timeout=120

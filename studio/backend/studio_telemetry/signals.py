@@ -40,6 +40,8 @@ VALUES: dict[str, set[str]] = {
         "audio_cpp",
         "whisper_cpp",
         "onnx",
+        "torch",
+        "sam3",
         "lemonade",
         "fastflowlm",
         "laya",

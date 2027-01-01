@@ -58,6 +58,7 @@ async def _on_gpu(request, body, admission):
         None,
         admission,
         schedule = place,
+        engine = sam3.RUNTIME.engine,
     )
 
 
