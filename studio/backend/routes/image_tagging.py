@@ -9,7 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from auth.authentication import authenticated_without_credential, get_current_subject
-from core.inference import image_tagging, job_history, service_tier, tagging_gpu
+from core.inference import (
+    image_tagging,
+    inference_telemetry,
+    job_history,
+    service_tier,
+    tagging_gpu,
+)
 from core.inference.gpu_scheduler import scheduler
 
 
@@ -54,6 +60,11 @@ async def read_body(request: Request, schema):
         _readers.release()
 
 
+def _gpu_engine(model):
+    # The plain torch worker has no name in telemetry's engine list.
+    return {"engine": "onnx"} if image_tagging.TAGGERS[model].gpu.engine == "onnx" else {}
+
+
 async def run_vision(
     request: Request,
     kind: str,
@@ -61,6 +72,7 @@ async def run_vision(
     work,
     admission = service_tier.AUTO,
     *,
+    engine = None,
     schedule = None,
 ):
     """Schedule local image analysis and retain its slot until the worker exits.
@@ -103,7 +115,12 @@ async def run_vision(
 
     watcher = asyncio.create_task(watch_disconnect())
     try:
-        return await (schedule(run) if schedule else run(work, cpu = True))
+        # From here to the answer, so it includes the wait for a turn.
+        with inference_telemetry.measured(kind, engine = engine):
+            if schedule:
+                return await schedule(run)
+            inference_telemetry.describe(device = "cpu")
+            return await run(work, cpu = True)
     except asyncio.CancelledError:
         cancellation.cancel()
         raise
@@ -136,13 +153,16 @@ async def tags(request: Request, response: Response):
     async def place(run):
         # One history entry, even if auto mode moves the job to the CPU.
         if image_tagging.uses_xdna(model):
+            inference_telemetry.describe(engine = "onnx", device = "npu")
             return await run(on_host, npu = True)
         with job_history.track(tagging_gpu.KIND, model):
             try:
                 # Only owner settings choose the device. The first call probes the runtime.
                 target = await asyncio.to_thread(image_tagging.gpu_target, model)
                 if target is None:
+                    inference_telemetry.describe(engine = "onnx", device = "cpu")
                     return await run(on_host, cpu = True)
+                inference_telemetry.describe(device = "gpu", **_gpu_engine(model))
                 return await run(
                     lambda cancellation: image_tagging.predict(body, cancellation, target),
                     devices = {tagging_gpu.gpu_index(target)},
@@ -152,6 +172,7 @@ async def tags(request: Request, response: Response):
                 if tagging_gpu.mode() != "auto":
                     raise exc.as_http_exception() from None
                 reason = exc.code
+            inference_telemetry.describe(engine = "onnx", device = "cpu")
             return {**await run(on_host, cpu = True), "fallback_reason": reason}
 
     with service_tier.admit(service_tier.admission(body)) as admission:

@@ -6,7 +6,14 @@ import asyncio
 from fastapi import APIRouter, Depends, Request, Response
 
 from auth.authentication import get_current_subject
-from core.inference import grounded_sam, job_history, sam3, service_tier, tagging_gpu
+from core.inference import (
+    grounded_sam,
+    inference_telemetry,
+    job_history,
+    sam3,
+    service_tier,
+    tagging_gpu,
+)
 from routes import image_tagging
 
 router = APIRouter(
@@ -33,6 +40,7 @@ async def _on_gpu(request, body, admission):
     async def place(run):
         # One history entry, even if the GPU is refused before the job is queued.
         with job_history.track(grounded_sam.KIND, sam3.MODEL):
+            inference_telemetry.describe(device = "gpu")
             try:
                 target = await asyncio.to_thread(sam3.gpu_target)
                 return await run(
@@ -83,4 +91,5 @@ async def segments(request: Request, response: Response):
             grounded_sam.MODEL,
             lambda cancellation: grounded_sam.predict(body, cancellation),
             admission,
+            engine = "transformers",
         )

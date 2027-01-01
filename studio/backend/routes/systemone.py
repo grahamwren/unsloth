@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
-from core.inference import usage_cap
+from core.inference import inference_telemetry, usage_cap
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.load_policy import LoadPolicy, current_load_policy
 from core.inference.photo_details import drop_photo_details
@@ -339,6 +339,17 @@ def _decodes(raw: bytes) -> bool:
     return True
 
 
+def _decision_engine(checkpoint: catalog.Checkpoint, backend: str | None) -> dict[str, str]:
+    """Telemetry's engine, and its device where the engine implies one."""
+    if backend == catalog.FASTFLOWLM:
+        return {"engine": "fastflowlm", "device": "npu"}
+    if backend == laya_runtime.MLX:
+        return {"engine": "mlx", "device": "gpu"}
+    if backend == laya_runtime.LLAMA_CPP:
+        return {"engine": "llama_cpp"}
+    return {"engine": checkpoint.layout} if checkpoint.layout in ("laya", "clef") else {}
+
+
 def _decision_call(
     source,
     state,
@@ -354,6 +365,7 @@ def _decision_call(
     return usage_cap.ModelCall(source, {"prompt": prompt})
 
 
+@inference_telemetry.traced("decision")
 async def _decide(
     checkpoint: catalog.Checkpoint | catalog.Connection,
     state: JSONContent,
@@ -395,6 +407,7 @@ async def _decide(
             )
 
     if isinstance(checkpoint, catalog.Connection):
+        inference_telemetry.describe(engine = "external")
         return await _connection_decide(
             checkpoint,
             state,
@@ -425,6 +438,8 @@ async def _decide(
                     "Shorten the state or use fewer/shorter criteria.",
                 )
             metered.read(result)
+            inference_telemetry.describe(**_decision_engine(checkpoint, result.get("_backend")))
+            inference_telemetry.record_usage(result.get("usage"))
     except laya_runtime.Unavailable as exc:
         raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
     return result
@@ -457,6 +472,8 @@ async def _connection_decide(
         )
     if not config["is_enabled"]:
         raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
+    remote = usage_cap.source_of(config["base_url"]) != usage_cap.LOCAL
+    inference_telemetry.describe(engine = "external", device = "remote" if remote else None)
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -480,6 +497,7 @@ async def _connection_decide(
                     f"'{config['display_name']}' did not answer in the System One format.",
                 )
             metered.read(result)
+            inference_telemetry.record_usage(result.get("usage"))
     except httpx.HTTPStatusError as exc:
         raise _upstream_error(config["display_name"], exc.response) from None
     except (httpx.HTTPError, ValueError) as exc:
