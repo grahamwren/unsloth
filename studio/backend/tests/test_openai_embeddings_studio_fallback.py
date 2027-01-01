@@ -2101,7 +2101,9 @@ def test_configured_gpu_embedder_reports_retryable_contention(studio_embedder):
         inference_route, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
     )
     studio_embedder.setattr(rag_embeddings, "_get", lambda name: SimpleNamespace(device = "cuda"))
-    studio_embedder.setattr(rag_embeddings, "encode", rag_embeddings._SentenceTransformersBackend().encode)
+    studio_embedder.setattr(
+        rag_embeddings, "encode", rag_embeddings._SentenceTransformersBackend().encode
+    )
     studio_embedder.setattr(rag_config, "EMBED_DEVICE", "gpu")
     studio_embedder.setattr(inference_route, "_STUDIO_EMBED_WAIT_S", 0.1)
     with scheduler.chat_swap():
@@ -2124,7 +2126,6 @@ def gpu_embedder(studio_embedder):
 
 async def _wait_for_embedding(queue, state):
     from utils.account_context import current_account_id
-
     async def wait():
         while {"kind": "embedding", "state": state} not in queue.snapshot(current_account_id()):
             await asyncio.sleep(0.005)
@@ -2169,7 +2170,9 @@ async def test_gpu_embedding_waits_before_any_backend_work(gpu_embedder, monkeyp
 
 
 @pytest.mark.anyio
-async def test_cancelled_live_embedding_keeps_lease_and_allows_compatible_work(gpu_embedder, monkeypatch):
+async def test_cancelled_live_embedding_keeps_lease_and_allows_compatible_work(
+    gpu_embedder, monkeypatch
+):
     from utils.account_context import current_account_id
 
     entered, release = threading.Event(), threading.Event()
@@ -2203,7 +2206,9 @@ async def test_embedding_queue_backpressure_precedes_model_work(gpu_embedder, mo
     monkeypatch.setattr(gpu_embedder, "_per_account", 1)
     monkeypatch.setattr(rag_embeddings, "max_tokens", lambda *_: pytest.fail("backend reached"))
     with gpu_embedder.chat_swap():
-        first = asyncio.create_task(inference_route.openai_embeddings(_Request({"input": "x"}), "t"))
+        first = asyncio.create_task(
+            inference_route.openai_embeddings(_Request({"input": "x"}), "t")
+        )
         try:
             await _wait_for_embedding(gpu_embedder, "waiting")
             with pytest.raises(HTTPException) as error:

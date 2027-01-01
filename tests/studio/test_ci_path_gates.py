@@ -63,7 +63,8 @@ def test_the_job_locks_what_does_not_trigger_it_before_its_first_test(name):
 @pytest.mark.parametrize("name", sorted(GATED))
 def test_push_to_main_and_a_nightly_run_everything(name):
     on = _on(name)
-    assert on["push"]["branches"] == ["main"]
+    expected = ["main"] if name == "studio-installer-tests-ci.yml" else ["main", "develop"]
+    assert on["push"]["branches"] == expected
     assert "studio/**" in on["push"]["paths"] and "unsloth/**" in on["push"]["paths"]
     assert on["schedule"][0]["cron"].endswith(
         "* * *"

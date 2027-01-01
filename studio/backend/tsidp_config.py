@@ -122,7 +122,12 @@ def _read(path: Path):
     return cfg
 
 
-def read(root, marker, *, fresh = False):
+def read(
+    root,
+    marker,
+    *,
+    fresh = False,
+):
     try:
         cfg = _read(root / "tsidp.json")
     except (OSError, ValueError, TypeError, RecursionError):

@@ -81,7 +81,8 @@ def llama_cpp_only(name: Any) -> bool:
 
     entry = CHECKPOINTS.get(name)
     return getattr(entry, "layout", None) == "gguf" or getattr(entry, "backend", None) in (
-        "mlx", "fastflowlm"
+        "mlx",
+        "fastflowlm",
     )
 
 

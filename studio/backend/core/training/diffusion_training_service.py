@@ -597,7 +597,6 @@ class DiffusionTrainingService:
     def claim_start(self, cancel: threading.Event) -> None:
         """Stop and admission race under the same lock, before any teardown."""
         from core.inference.gpu_scheduler import Busy
-
         with self._lock:
             if self._queued_cancel is not cancel or cancel.is_set():
                 raise RuntimeError("Diffusion training start cancelled")
@@ -818,7 +817,12 @@ class DiffusionTrainingService:
             self._download_phase[1] if self._download_phase else contextlib.nullcontext(),
         ):
             pending = self._queued_cancel or self._starting_cancel
-            if pending is not None and job_id is None and not download_only and download_generation is None:
+            if (
+                pending is not None
+                and job_id is None
+                and not download_only
+                and download_generation is None
+            ):
                 pending.set()
                 return True
             # Check under the signalling lock: never cancel a different run or its training.

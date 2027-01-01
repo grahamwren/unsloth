@@ -489,7 +489,7 @@ def main() -> None:
         # A download shows its size in the Downloads box, and nowhere else on the page.
         expect(companion_row).to_contain_text(COMPANION_SIZE)
         expect(page.locator("[data-sonner-toast]").filter(has_text = "Downloading")).to_have_count(0)
-        assert page.get_by_text("Loading to GPU…", exact = True).count() == 0
+        assert page.get_by_text("Loading image model…", exact = True).count() == 0
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)
 
@@ -525,11 +525,13 @@ def main() -> None:
                 "PASS download-only cancel, retry and completion preserve the generation settings"
             )
             return
-        page.locator("[data-sonner-toast]").filter(has_text = "Loading to GPU").wait_for(
+        page.locator("[data-sonner-toast]").filter(has_text = "Loading image model").wait_for(
             state = "visible", timeout = 20_000
         )
-        finalizing_toast = page.locator("[data-sonner-toast]").filter(has_text = "Loading to GPU")
-        assert "100%" in finalizing_toast.inner_text()
+        finalizing_toast = page.locator("[data-sonner-toast]").filter(
+            has_text = "Loading image model"
+        )
+        assert "100%" not in finalizing_toast.inner_text()  # file completion is not load completion
         page.screenshot(path = str(ART_DIR / "image-download-retry-finalizing.png"), full_page = True)
 
         page.get_by_text("Model loaded", exact = True).wait_for(state = "visible", timeout = 15_000)

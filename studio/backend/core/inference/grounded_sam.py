@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from utils.lazy_model import BaseModel
+from pydantic import ConfigDict, Field, field_validator
 
 from core.inference.image_tagging import decode_image
 from core.inference.service_tier import AdmissionFields
@@ -49,7 +50,9 @@ Label = Annotated[str, Field(min_length = 1, max_length = 64)]
 class SegmentRequest(AdmissionFields):
     model_config = ConfigDict(extra = "forbid", strict = True, allow_inf_nan = False)
     model: Optional[str] = Field(
-        default = None, min_length = 1, max_length = 128,
+        default = None,
+        min_length = 1,
+        max_length = 128,
         description = "Omit for the recommended segmenter in GET /v1/images/segmenters.",
     )
     image: str
@@ -75,7 +78,10 @@ class Segment(BaseModel):
     box: tuple[float, float, float, float]
     mask: str
     mask_score: Optional[float] = Field(
-        default = None, ge = 0, le = 1, description = "Omitted by models that do not estimate mask quality.",
+        default = None,
+        ge = 0,
+        le = 1,
+        description = "Omitted by models that do not estimate mask quality.",
     )
 
 
@@ -86,7 +92,8 @@ class SegmentResult(BaseModel):
     segments: list[Segment]
     truncated: bool
     device: Optional[Literal["gpu"]] = Field(
-        default = None, description = "Where this inference ran. Omitted by Grounded SAM, which uses the CPU.",
+        default = None,
+        description = "Where this inference ran. Omitted by Grounded SAM, which uses the CPU.",
     )
 
 

@@ -69,15 +69,22 @@ INVALID_BEARER_DETAIL = "Invalid Bearer token in Authorization header"
 
 
 def _inference_key_may_call(credentials: HTTPAuthorizationCredentials) -> bool:
-    from utils.keyless_api_access import KEYLESS_SCOPE_INFERENCE, normalize_request_path, scope_covers
+    from utils.keyless_api_access import (
+        KEYLESS_SCOPE_INFERENCE,
+        normalize_request_path,
+        scope_covers,
+    )
+
     route = getattr(credentials, "route", None)
     if route is None:
         return False
     method, path, root = route
     # Owner-provisioned taggers accept inference keys even with keyless access off.
     return (method, normalize_request_path(path, root)) in {
-        ("GET", "/v1/images/taggers"), ("POST", "/v1/images/tags"),
-        ("GET", "/v1/images/segmenters"), ("POST", "/v1/images/segments"),
+        ("GET", "/v1/images/taggers"),
+        ("POST", "/v1/images/tags"),
+        ("GET", "/v1/images/segmenters"),
+        ("POST", "/v1/images/segments"),
     } or scope_covers(KEYLESS_SCOPE_INFERENCE, *route)
 
 

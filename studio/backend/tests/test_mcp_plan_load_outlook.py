@@ -21,7 +21,12 @@ ASK = {"model": QWEN, "variant": "Q4_K_M"}
 BESIDE = {**ASK, "alongside": True}
 
 
-def _gpu(index = 0, used = 4.0, total = 24.0, pct = 0.0):
+def _gpu(
+    index = 0,
+    used = 4.0,
+    total = 24.0,
+    pct = 0.0,
+):
     return {
         "index": index,
         "vram_used_gb": used,
@@ -30,11 +35,23 @@ def _gpu(index = 0, used = 4.0, total = 24.0, pct = 0.0):
     }
 
 
-def _job(kind = "generation", state = "running", on = ("gpu:0",)):
+def _job(
+    kind = "generation",
+    state = "running",
+    on = ("gpu:0",),
+):
     return {"id": "opaque", "kind": kind, "state": state, "resource_ids": list(on)}
 
 
-def _seen(world, *, jobs = (), gpus = None, need = 6 * GIB, detail = "24 GiB", estimate = None):
+def _seen(
+    world,
+    *,
+    jobs = (),
+    gpus = None,
+    need = 6 * GIB,
+    detail = "24 GiB",
+    estimate = None,
+):
     gpus = [_gpu()] if gpus is None else gpus
     resources = [{"id": "cpu", "kind": "cpu", "name": "CPU"}] + [
         {"id": f"gpu:{g['index']}", "kind": "gpu", "name": "GPU", "detail": detail} for g in gpus

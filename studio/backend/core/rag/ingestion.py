@@ -25,7 +25,11 @@ from contextlib import closing, contextmanager
 
 from core.inference.gpu_scheduler import EmbeddingBusy
 from core.rag import account_db as rag_db
-from core.rag.embedding_admission import EmbeddingWaitCancelled, embedding_wait_check, wait_for_embeddings
+from core.rag.embedding_admission import (
+    EmbeddingWaitCancelled,
+    embedding_wait_check,
+    wait_for_embeddings,
+)
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 from .page_text import merge_page_text
@@ -336,7 +340,10 @@ class _EmbedQueue:
         except Exception as exc:  # noqa: BLE001 - delivered to the owning documents
             # Admission already used the batch's wait budget. Splitting it
             # would multiply that delay by the number of documents.
-            if isinstance(exc, EmbeddingBusy) or len({id(request) for request, _, _ in pieces}) == 1:
+            if (
+                isinstance(exc, EmbeddingBusy)
+                or len({id(request) for request, _, _ in pieces}) == 1
+            ):
                 with self._cond:
                     for request, _, _ in pieces:
                         self._fail(request, exc)

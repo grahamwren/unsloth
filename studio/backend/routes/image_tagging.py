@@ -13,14 +13,14 @@ from core.inference import image_tagging, job_history, service_tier, tagging_gpu
 from core.inference.gpu_scheduler import scheduler
 
 
-async def require_credential(
-    keyless: bool = Depends(authenticated_without_credential),
-):
+async def require_credential(keyless: bool = Depends(authenticated_without_credential)):
     if keyless:
         raise HTTPException(401, "Image analysis requires authentication.")
 
 
-router = APIRouter(prefix = "/images", dependencies = [Depends(require_credential), Depends(get_current_subject)])
+router = APIRouter(
+    prefix = "/images", dependencies = [Depends(require_credential), Depends(get_current_subject)]
+)
 _readers = threading.BoundedSemaphore(4)
 
 
@@ -54,7 +54,15 @@ async def read_body(request: Request, schema):
         _readers.release()
 
 
-async def run_vision(request: Request, kind: str, model, work, admission = service_tier.AUTO, *, schedule = None):
+async def run_vision(
+    request: Request,
+    kind: str,
+    model,
+    work,
+    admission = service_tier.AUTO,
+    *,
+    schedule = None,
+):
     """Schedule local image analysis and retain its slot until the worker exits.
 
     ``schedule`` receives a runner accepting (work, placement). The default uses the CPU."""
@@ -84,7 +92,13 @@ async def run_vision(request: Request, kind: str, model, work, admission = servi
             return result
 
         return await scheduler.run(
-            kind, execute, model = model, timeout = remaining, admission = admission, check = cancellation.check, **placement,
+            kind,
+            execute,
+            model = model,
+            timeout = remaining,
+            admission = admission,
+            check = cancellation.check,
+            **placement,
         )
 
     watcher = asyncio.create_task(watch_disconnect())
@@ -98,11 +112,19 @@ async def run_vision(request: Request, kind: str, model, work, admission = servi
         await asyncio.gather(watcher, return_exceptions = True)
 
 
-@router.post("/tags", response_model = image_tagging.TagResult, response_model_exclude_none = True, openapi_extra = {
-    "requestBody": {
-        "required": True, "content": {"application/json": {"schema": image_tagging.TagRequest.model_json_schema()}},
+@router.post(
+    "/tags",
+    response_model = image_tagging.TagResult,
+    response_model_exclude_none = True,
+    openapi_extra = {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": image_tagging.TagRequest.model_json_schema()}
+            },
+        },
     },
-})
+)
 async def tags(request: Request, response: Response):
     """Classify a PNG or JPEG data URL, returning independent tags and any supported ratings."""
     body = await read_body(request, image_tagging.TagRequest)
@@ -123,7 +145,8 @@ async def tags(request: Request, response: Response):
                     return await run(on_host, cpu = True)
                 return await run(
                     lambda cancellation: image_tagging.predict(body, cancellation, target),
-                    devices = {tagging_gpu.gpu_index(target)}, beside_chat = True,
+                    devices = {tagging_gpu.gpu_index(target)},
+                    beside_chat = True,
                 )
             except tagging_gpu.GpuUnavailable as exc:
                 if tagging_gpu.mode() != "auto":
@@ -133,4 +156,6 @@ async def tags(request: Request, response: Response):
 
     with service_tier.admit(service_tier.admission(body)) as admission:
         response.headers.update(admission.headers)
-        return await run_vision(request, tagging_gpu.KIND, model, on_host, admission, schedule = place)
+        return await run_vision(
+            request, tagging_gpu.KIND, model, on_host, admission, schedule = place
+        )

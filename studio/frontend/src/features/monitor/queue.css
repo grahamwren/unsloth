@@ -2,7 +2,7 @@
   --line: color-mix(in srgb, var(--border) 65%, transparent);
   --dim: var(--muted-foreground);
   container-type: inline-size;
-  font-size: .8125rem;
+  font-size: calc(.8125rem * var(--ui-font-scale, 1));
   overflow-wrap: anywhere;
 }
 .sched button {
@@ -16,7 +16,7 @@
 .sq-job dt,
 .sq-columns {
   color: var(--dim);
-  font-size: .75rem;
+  font-size: calc(.75rem * var(--ui-font-scale, 1));
 }
 .sched > p {
   padding: 0 1rem 1rem;
@@ -64,7 +64,7 @@
 }
 .sq-state {
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--ui-font-scale, 1));
   font-weight: 500;
 }
 .sq-state[data-active="true"] {
@@ -72,7 +72,7 @@
 }
 .sq-target,
 .sq-time {
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--ui-font-scale, 1));
 }
 .sq-time,
 .sq-columns span:last-child {
@@ -88,7 +88,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 1.125rem 2.625rem;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--ui-font-scale, 1));
 }
 .sq-job dd {
   margin: 0.25rem 0 0;

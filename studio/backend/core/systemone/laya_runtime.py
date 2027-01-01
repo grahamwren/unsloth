@@ -14,7 +14,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .catalog import CHECKPOINTS, FASTFLOWLM, GGUF_COMPANIONS, LOCAL_NAME, MLX_COMPANIONS, Checkpoint
+from .catalog import (
+    CHECKPOINTS,
+    FASTFLOWLM,
+    GGUF_COMPANIONS,
+    LOCAL_NAME,
+    MLX_COMPANIONS,
+    Checkpoint,
+)
 from .laya_worker import LayaWorker, LayaWorkerError
 
 logger = logging.getLogger(__name__)
@@ -501,7 +508,9 @@ def select(
         from utils.systemone_settings import get_device, npu_mode
 
         if not npu_mode() or get_device() != "npu" or preference not in (None, "auto", FASTFLOWLM):
-            raise Unavailable(400, "api_usage_error", "Select FastFlowLM on the NPU in Settings > API.")
+            raise Unavailable(
+                400, "api_usage_error", "Select FastFlowLM on the NPU in Settings > API."
+            )
         if state_images:
             raise Unavailable(400, "api_usage_error", "Send pictures in the images field.")
         if audio and not checkpoint.audio:
@@ -511,7 +520,9 @@ def select(
             for q in questions.values()
         ):
             # FLM interprets audio instructions as local paths. Only accept route-validated media.
-            raise Unavailable(422, "invalid_request_error", "FastFlowLM requires text instructions.")
+            raise Unavailable(
+                422, "invalid_request_error", "FastFlowLM requires text instructions."
+            )
         return checkpoint, None
 
     # Only route-checked images reach MLX: state images would be decoded unvalidated in this process.
@@ -929,7 +940,12 @@ def hub_variants():
             if _is_flm(entry):
                 # The local manifest supplies both the exact package size and completeness.
                 plan = download_plan(entry)
-                yield entry, not plan.get("error"), plan["cached"], plan["size_bytes"] or entry.download_bytes
+                yield (
+                    entry,
+                    not plan.get("error"),
+                    plan["cached"],
+                    plan["size_bytes"] or entry.download_bytes,
+                )
                 continue
             if entry.backend == "pytorch":
                 available = torch and (entry.layout != "clef" or clef)
@@ -971,7 +987,6 @@ def variant_error(checkpoint: Checkpoint, preference: str | None) -> str | None:
     if preference == "pytorch" and checkpoint.backend == "pytorch":
         from utils.systemone_settings import runtime_unavailable_reason
         from .catalog import clef_unsupported_reason
-
         return runtime_unavailable_reason() or (
             clef_unsupported_reason(wait = False) if checkpoint.layout == "clef" else None
         )
@@ -1721,7 +1736,6 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
     except Exception as exc:
         if _is_flm(checkpoint):
             from core.inference.npu_backend import NpuBusy
-
             if isinstance(exc, NpuBusy):
                 with _state_lock:
                     if _loader is threading.current_thread():
@@ -1900,7 +1914,9 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> _Load
             remaining = _last_used + NPU_FIRST_REQUEST_GRACE_S - time.monotonic()
             if remaining > 0:
                 raise Unavailable(
-                    503, "model_loading", "The newly loaded NPU model is awaiting its first request.",
+                    503,
+                    "model_loading",
+                    "The newly loaded NPU model is awaiting its first request.",
                     retry_after = min(remaining, 5),
                 )
         if _wants_gpu(checkpoint):
@@ -2546,7 +2562,6 @@ def decide(
     audio: list[str] | None = None,
 ) -> dict[str, Any]:
     from core.inference.schedule import decision, decision_wait
-
     if not _admission.acquire(blocking = False):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
@@ -2558,12 +2573,18 @@ def decide(
                 try:
                     decision_wait(None)
                     select(
-                        checkpoint, images, questions, state_images = _state_has_images(state), audio = audio
+                        checkpoint,
+                        images,
+                        questions,
+                        state_images = _state_has_images(state),
+                        audio = audio,
                     )
                     from .fastflowlm import has_media_reference
 
                     if has_media_reference(state) or has_media_reference(questions):
-                        raise Unavailable(422, "invalid_request_error", "Send media in images or audio.")
+                        raise Unavailable(
+                            422, "invalid_request_error", "Send media in images or audio."
+                        )
                     return _decide(checkpoint, state, questions, images, audio)
                 finally:
                     _npu_transition.release()
@@ -2653,8 +2674,11 @@ def _decide(
         agent = _agent
         if _loaded != checkpoint or agent is None:
             raise Unavailable(
-                503, "model_unavailable", "The requested NPU model is not resident. "
-                "An authorized caller must load it first.", retry_after = 5
+                503,
+                "model_unavailable",
+                "The requested NPU model is not resident. "
+                "An authorized caller must load it first.",
+                retry_after = 5,
             )
     else:
         agent = _agent_for(checkpoint, LOAD_WAIT_S)
@@ -2723,7 +2747,14 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
     }
 
 
-def _decide_native(checkpoint: Checkpoint, agent, state, questions, images, audio = None) -> dict[str, Any]:
+def _decide_native(
+    checkpoint: Checkpoint,
+    agent,
+    state,
+    questions,
+    images,
+    audio = None,
+) -> dict[str, Any]:
     from .native_worker import NativeContextOverflow, NativeError
     try:
         result = agent.decide(

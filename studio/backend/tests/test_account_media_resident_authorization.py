@@ -462,13 +462,14 @@ def test_resident_owner_can_eject_while_gpu_claim_names_replacement(monkeypatch)
     with backend._load_cancel_lock:
         run_as(ALICE, backend._publish_state_locked, SimpleNamespace(repo_id = "org/old"))
     run_as(
-        BOB, backend.begin_load, "unsloth/Z-Image-Turbo-GGUF",
+        BOB,
+        backend.begin_load,
+        "unsloth/Z-Image-Turbo-GGUF",
         gguf_filename = "z-image-turbo-Q4_K_S.gguf",
     )
 
     def eject():
         import asyncio
-
         return asyncio.run(inference.unload_diffusion_model(via_api_key = False))
 
     try:

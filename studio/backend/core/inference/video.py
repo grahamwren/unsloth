@@ -10531,7 +10531,9 @@ class VideoBackend:
             (transformer_cache, transformer_cache_threshold),
         )
         account_thread(
-            target = carry_load_budget(job_history.media_worker(self, token, hub_replay.carry(self._run_load))),
+            target = carry_load_budget(
+                job_history.media_worker(self, token, hub_replay.carry(self._run_load))
+            ),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -24998,22 +25000,41 @@ def scheduled_clips():
         return []
     clips = []
 
-    def add(owner, key, submitted, start, encoding = False):
+    def add(
+        owner,
+        key,
+        submitted,
+        start,
+        encoding = False,
+    ):
         clips.append((owner, key, start if submitted is None else submitted, start, encoding))
 
     with backend._lock:
         if backend._generate_job_active:
             start = backend._schedule_started_at
             add(
-                backend._generate_job_account, backend._gen_video_id,
-                getattr(backend, "_schedule_created_at", None), start,
+                backend._generate_job_account,
+                backend._gen_video_id,
+                getattr(backend, "_schedule_created_at", None),
+                start,
             )
             for rider in backend._job_riders_locked():
                 if rider.outcome is None:
-                    add(rider.account_id, rider.video_id, rider.created_at, rider.started_at or start)
+                    add(
+                        rider.account_id,
+                        rider.video_id,
+                        rider.created_at,
+                        rider.started_at or start,
+                    )
         tail = backend._encode_tail
         if tail is not None and tail.started_at is not None:
-            add(tail.account, tail.video_id, getattr(tail, "created_at", None), tail.started_at, True)
+            add(
+                tail.account,
+                tail.video_id,
+                getattr(tail, "created_at", None),
+                tail.started_at,
+                True,
+            )
     return clips
 
 

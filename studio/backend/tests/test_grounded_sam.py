@@ -430,7 +430,8 @@ def test_provisioned_models_through_the_route(owner_auth, monkeypatch):
     try:
         assert client.get(LIST).json()["data"][0]["available"]
         response = client.post(
-            POST, content = b" " * (1024 * 1024) + json.dumps(payload).encode(),
+            POST,
+            content = b" " * (1024 * 1024) + json.dumps(payload).encode(),
             headers = {"Content-Type": "application/json"},
         )
         assert response.status_code == 200, response.text

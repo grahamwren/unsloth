@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DisclosureSummary } from "@/components/context-summary";
 import { authFetch } from "@/features/auth";
 import { useState, useEffect } from "react";
 import { Segmented } from "./monitor-controls";
@@ -183,9 +184,9 @@ export function JobHistory({
               </span>
               {j.reason && (
                 <details className="col-span-full min-w-0 text-muted-foreground">
-                  <summary className="cursor-pointer truncate">
+                  <DisclosureSummary className="text-muted-foreground">
                     {j.reason.split("\n")[0]}
-                  </summary>
+                  </DisclosureSummary>
                   <p className="whitespace-pre-wrap break-words py-2">
                     {j.reason}
                   </p>

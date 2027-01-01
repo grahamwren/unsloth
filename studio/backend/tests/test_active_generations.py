@@ -2993,23 +2993,32 @@ def test_gpu_handoff_returns_slots_before_any_decode(monkeypatch, route):
         if route == "responses":
             _install_responses_stream_mock(monkeypatch, [])
             payload = ResponsesRequest(input = "hi", stream = True, model = model)
-            response = await inference._responses_stream(payload, messages, _NeverDisconnectedRequest())
+            response = await inference._responses_stream(
+                payload, messages, _NeverDisconnectedRequest()
+            )
         elif route == "completions":
             _install_completions_stream_mock(monkeypatch, [])
-            request = _CompletionsRequest({"prompt": "hi", "stream": True, "model": model, "max_tokens": 8})
+            request = _CompletionsRequest(
+                {"prompt": "hi", "stream": True, "model": model, "max_tokens": 8}
+            )
             response = await inference.openai_completions(request, "tester")
         elif route == "messages":
             response = await inference._anthropic_plain_stream(
                 *_anthropic_stream_args(["33"]), "msg_1", model
             )
         else:
-            _standard_chat_stubs(monkeypatch, SimpleNamespace(
-                active_model_name = "org/M",
-                models = {"org/M": {"chat_template_info": {"template": "chatml"}}},
-            ))
+            _standard_chat_stubs(
+                monkeypatch,
+                SimpleNamespace(
+                    active_model_name = "org/M",
+                    models = {"org/M": {"chat_template_info": {"template": "chatml"}}},
+                ),
+            )
             payload = ChatCompletionRequest(model = "org/M", messages = messages)
             with pytest.raises(HTTPException) as exc:
-                await inference.openai_chat_completions(payload, _ChatRequest(), current_subject = "tester")
+                await inference.openai_chat_completions(
+                    payload, _ChatRequest(), current_subject = "tester"
+                )
             assert exc.value.status_code == 409
             return
         body = "".join([str(chunk) async for chunk in response.body_iterator])

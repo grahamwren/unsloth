@@ -121,7 +121,9 @@ def build_memory_estimate(
     )
 
 
-def project_estimate_memory_response(estimate: MemoryEstimate) -> dict:
+def project_estimate_memory_response(
+    estimate: MemoryEstimate, *, lookup_table_upper_bound: bool = False
+) -> dict:
     """Here weights_bytes is the resident-files total, which this route has always meant by it."""
     return {
         "available": estimate.available,
@@ -153,6 +155,7 @@ def project_estimate_memory_response(estimate: MemoryEstimate) -> dict:
         "moe_offload_unmodelled": estimate.moe_offload_unmodelled,
         "lookup_table_bytes": estimate.lookup_table_bytes,
         "lookup_table_on_disk": estimate.lookup_table_on_disk,
+        "lookup_table_upper_bound": lookup_table_upper_bound,
         "mlx_offload": estimate.mlx_offload,
     }
 

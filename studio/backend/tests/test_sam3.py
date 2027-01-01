@@ -19,7 +19,13 @@ from PIL import Image
 
 from auth import storage
 from core.inference import (
-    gpu_arbiter as arb, gpu_residency, grounded_sam, sam3, schedule, tagging_gpu, tagging_gpu_worker,
+    gpu_arbiter as arb,
+    gpu_residency,
+    grounded_sam,
+    sam3,
+    schedule,
+    tagging_gpu,
+    tagging_gpu_worker,
 )
 from core.inference.image_tagging import Cancellation
 from routes.grounded_sam import router
@@ -36,7 +42,7 @@ GPU = 3
 SIZE = (40, 20)
 
 # Runs the real worker with its SAM 3 engine replaced. The process, protocol and signals are real.
-BOOT = '''
+BOOT = """
 import importlib.util, json, os, pathlib, sys, time
 import numpy as np
 here = pathlib.Path(__file__).parent
@@ -87,11 +93,16 @@ def load(header):
 worker.FEATURES["sam3"] = lambda: ["aotriton"] if (here / "tested-device").exists() else []
 worker.ENGINES["sam3"] = (lambda: json.loads((here / "backends").read_text()), load)
 worker.main(sys.argv[3:])
-'''
+"""
 
 
 def body(**changes):
-    return {"model": sam3.MODEL, "image": image_url(SIZE), "labels": ["Cat", "dog", "bird"], **changes}
+    return {
+        "model": sam3.MODEL,
+        "image": image_url(SIZE),
+        "labels": ["Cat", "dog", "bird"],
+        **changes,
+    }
 
 
 @pytest.fixture
@@ -113,14 +124,24 @@ def gpu(monkeypatch, tmp_path):
     monkeypatch.setenv(sam3.RUNTIME.python_env, str(python))
     monkeypatch.setenv("HF_TOKEN", "secret-token")
     for name in (
-        sam3.RUNTIME.aotriton_env, tagging_gpu.MODE_ENV, tagging_gpu.GPU_ENV, tagging_gpu.IDLE_ENV, sam3.RUNTIME.limit_env,
-        grounded_sam.DETECTOR_ENV, grounded_sam.SEGMENTER_ENV,
+        sam3.RUNTIME.aotriton_env,
+        tagging_gpu.MODE_ENV,
+        tagging_gpu.GPU_ENV,
+        tagging_gpu.IDLE_ENV,
+        sam3.RUNTIME.limit_env,
+        grounded_sam.DETECTOR_ENV,
+        grounded_sam.SEGMENTER_ENV,
     ):
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
-        "backend": "rocm", "index_kind": "physical",
-        "devices": [{"index": GPU, "name": "Radeon", "memory_total_gb": 64}],
-    })
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {
+            "backend": "rocm",
+            "index_kind": "physical",
+            "devices": [{"index": GPU, "name": "Radeon", "memory_total_gb": 64}],
+        },
+    )
     state = SimpleNamespace(root = root, directory = directory, free = 20480)
 
     def log(name):
@@ -128,7 +149,9 @@ def gpu(monkeypatch, tmp_path):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     state.loads, state.calls = (lambda: log("loads")), (lambda: log("calls"))
-    monkeypatch.setattr(gpu_residency, "_free_mib_by_gpu", lambda: ({GPU: {"free_mib": state.free}}, None))
+    monkeypatch.setattr(
+        gpu_residency, "_free_mib_by_gpu", lambda: ({GPU: {"free_mib": state.free}}, None)
+    )
     monkeypatch.setattr(tagging_gpu, "_held_mib", lambda pid, backend: 1536)
     monkeypatch.setattr(tagging_gpu, "_standard", set())
     for name in ("_discovered", "_broken"):
@@ -138,7 +161,9 @@ def gpu(monkeypatch, tmp_path):
     for name in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
         monkeypatch.setattr(arb, name, {})
     for owner in arb._EVICTORS:
-        monkeypatch.setitem(arb._EVICTORS, owner, lambda: pytest.fail("segmentation evicted a model"))
+        monkeypatch.setitem(
+            arb._EVICTORS, owner, lambda: pytest.fail("segmentation evicted a model")
+        )
     schedule.inventory.cache_clear()
     yield state
     (root / "hold").unlink(missing_ok = True)
@@ -162,7 +187,10 @@ def entry(client):
 
 def test_segments_on_the_gpu_with_the_grounded_sam_contract(client, gpu):
     ready = {
-        "status": "ready", "backend": "rocm", "engine": "sam3", "verified": sam3.RUNTIME.verified,
+        "status": "ready",
+        "backend": "rocm",
+        "engine": "sam3",
+        "verified": sam3.RUNTIME.verified,
         "attention_policy": "auto",
     }
     row = entry(client)
@@ -170,9 +198,17 @@ def test_segments_on_the_gpu_with_the_grounded_sam_contract(client, gpu):
     assert row["capabilities"]["device"] == "gpu" and row["capabilities"]["mask_score"] is False
     result = client.post(POST, json = body()).json()
     segments = result.pop("segments")
-    assert result == {"model": sam3.MODEL, "device": "gpu", "width": 40, "height": 20, "truncated": False}
+    assert result == {
+        "model": sam3.MODEL,
+        "device": "gpu",
+        "width": 40,
+        "height": 20,
+        "truncated": False,
+    }
     assert [(s["label"], round(s["score"], 4), s["box"]) for s in segments] == [
-        ("cat", 0.9, [0, 0, 20, 20]), ("dog", 0.75, [20, 0, 40, 20]), ("cat", 0.6, [20, 0, 40, 20]),
+        ("cat", 0.9, [0, 0, 20, 20]),
+        ("dog", 0.75, [20, 0, 40, 20]),
+        ("cat", 0.6, [20, 0, 40, 20]),
     ]
     # SAM 3 has no mask quality estimate, so none is reported.
     assert all("mask_score" not in s for s in segments)
@@ -183,16 +219,29 @@ def test_segments_on_the_gpu_with_the_grounded_sam_contract(client, gpu):
     assert load["header"]["path"] == str(gpu.directory) and load["header"]["limit_mib"] == 8192
     assert not load["header"]["flash"] and "HF_TOKEN" not in load["env"]
     assert load["env"]["HIP_VISIBLE_DEVICES"] == str(GPU) and load["env"]["HF_HUB_OFFLINE"] == "1"
-    assert entry(client)["acceleration"] == {**ready, "status": "loaded", "precision": "bfloat16", "attention": "standard"}
+    assert entry(client)["acceleration"] == {
+        **ready,
+        "status": "loaded",
+        "precision": "bfloat16",
+        "attention": "standard",
+    }
 
 
 def test_omitted_model_prefers_sam3_and_never_hides_its_failure(client, gpu, monkeypatch):
     for name in (grounded_sam.DETECTOR_ENV, grounded_sam.SEGMENTER_ENV):
         monkeypatch.setenv(name, str(gpu.directory))
     monkeypatch.setattr(grounded_sam, "available", lambda directories: True)
-    monkeypatch.setattr(grounded_sam, "predict", lambda request, cancellation: {
-        "model": request.model, "width": 1, "height": 1, "segments": [], "truncated": False,
-    })
+    monkeypatch.setattr(
+        grounded_sam,
+        "predict",
+        lambda request, cancellation: {
+            "model": request.model,
+            "width": 1,
+            "height": 1,
+            "segments": [],
+            "truncated": False,
+        },
+    )
     default = {key: value for key, value in body().items() if key != "model"}
 
     def recommended():
@@ -202,7 +251,13 @@ def test_omitted_model_prefers_sam3_and_never_hides_its_failure(client, gpu, mon
     assert client.post(POST, json = default).json()["model"] == sam3.MODEL
     # An explicit choice still wins, and its response has no new fields.
     explicit = client.post(POST, json = body(model = grounded_sam.MODEL)).json()
-    assert explicit == {"model": grounded_sam.MODEL, "width": 1, "height": 1, "segments": [], "truncated": False}
+    assert explicit == {
+        "model": grounded_sam.MODEL,
+        "width": 1,
+        "height": 1,
+        "segments": [],
+        "truncated": False,
+    }
     (gpu.directory / "config.json").unlink()
     assert recommended()[sam3.MODEL] and client.post(POST, json = default).status_code == 503
     # Not enabled, or not allowed for this account.
@@ -211,33 +266,48 @@ def test_omitted_model_prefers_sam3_and_never_hides_its_failure(client, gpu, mon
     assert client.post(POST, json = default).json()["model"] == grounded_sam.MODEL
 
 
-@pytest.mark.parametrize("backend, tested, value, policy, enabled", [
-    ("rocm", True, None, "auto", True), ("rocm", False, None, "auto", False),
-    ("rocm", True, "0", "off", False), ("rocm", False, "1", "on", True),
-    ("rocm", True, "yes", "off", False), ("cuda", True, "1", "on", False),
-])
+@pytest.mark.parametrize(
+    "backend, tested, value, policy, enabled",
+    [
+        ("rocm", True, None, "auto", True),
+        ("rocm", False, None, "auto", False),
+        ("rocm", True, "0", "off", False),
+        ("rocm", False, "1", "on", True),
+        ("rocm", True, "yes", "off", False),
+        ("cuda", True, "1", "on", False),
+    ],
+)
 def test_accelerated_attention_defaults_on_for_tested_devices_only(
-    client, gpu, monkeypatch, backend, tested, value, policy, enabled,
+    client, gpu, monkeypatch, backend, tested, value, policy, enabled
 ):
     if tested:
         (gpu.root / "tested-device").touch()
-    monkeypatch.setenv(tagging_gpu_worker.FLASH_ENV, "1")  # Studio's own value must not reach the worker
+    monkeypatch.setenv(
+        tagging_gpu_worker.FLASH_ENV, "1"
+    )  # Studio's own value must not reach the worker
     if value is not None:
         monkeypatch.setenv(sam3.RUNTIME.aotriton_env, value)
     (gpu.root / "backends").write_text(json.dumps([backend]))
     info = hardware.get_backend_visible_gpu_info()
-    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {**info, "backend": backend})
+    monkeypatch.setattr(
+        hardware, "get_backend_visible_gpu_info", lambda: {**info, "backend": backend}
+    )
     assert client.post(POST, json = body()).status_code == 200
     [load] = gpu.loads()
     assert load["env"].get(tagging_gpu_worker.FLASH_ENV) == ("1" if enabled else None)
     assert load["header"]["flash"] is enabled
     status = entry(client)["acceleration"]
-    assert (status["attention_policy"], status["attention"]) == (policy, "aotriton" if enabled else "standard")
+    assert (status["attention_policy"], status["attention"]) == (
+        policy,
+        "aotriton" if enabled else "standard",
+    )
     assert "attention_fallback" not in status
 
 
 @pytest.mark.parametrize("fault", ["crash", "wrong", "hang"])
-def test_a_failed_default_falls_back_once_and_an_explicit_choice_does_not(client, gpu, monkeypatch, fault):
+def test_a_failed_default_falls_back_once_and_an_explicit_choice_does_not(
+    client, gpu, monkeypatch, fault
+):
     (gpu.root / "tested-device").touch()
     (gpu.root / f"flash-{fault}").touch()
     if fault == "hang":
@@ -250,7 +320,9 @@ def test_a_failed_default_falls_back_once_and_an_explicit_choice_does_not(client
     assert status["attention"] == "standard" and status["attention_fallback"] is True
     # The failed kernels are not tried again after the model is released.
     tagging_gpu.release()
-    assert client.post(POST, json = body()).status_code == 200 and not gpu.loads()[-1]["header"]["flash"]
+    assert (
+        client.post(POST, json = body()).status_code == 200 and not gpu.loads()[-1]["header"]["flash"]
+    )
 
     tagging_gpu.release()
     tagging_gpu._standard.clear()
@@ -282,16 +354,25 @@ def test_mask_budget(client, gpu, monkeypatch):
     assert client.post(POST, json = body()).status_code == 413
 
 
-@pytest.mark.parametrize("change", [
-    {"device": "cpu"}, {"path": "/x"}, {"labels": []}, {"labels": ["a."]}, {"max_detections": 51},
-    {"image": "https://example.com/a.png"},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"device": "cpu"},
+        {"path": "/x"},
+        {"labels": []},
+        {"labels": ["a."]},
+        {"max_detections": 51},
+        {"image": "https://example.com/a.png"},
+    ],
+)
 def test_invalid_requests_never_load(client, gpu, change):
     assert client.post(POST, json = body(**change)).status_code == 422 and not gpu.loads()
 
 
 def test_access_is_checked_before_anything_is_probed(client, gpu, monkeypatch):
-    monkeypatch.setattr(tagging_gpu, "discover", lambda runtime: pytest.fail("probed for a hidden model"))
+    monkeypatch.setattr(
+        tagging_gpu, "discover", lambda runtime: pytest.fail("probed for a hidden model")
+    )
     monkeypatch.setattr(sam3.account_access, "model_allowed", lambda model: model != sam3.MODEL)
     assert client.get(LIST).json()["data"] == []
     assert client.post(POST, json = body()).status_code == 404
@@ -301,11 +382,19 @@ def test_access_is_checked_before_anything_is_probed(client, gpu, monkeypatch):
     assert client.post(POST, json = body()).status_code == 404
 
 
-@pytest.mark.parametrize("fault, reason", [
-    ("runtime", "provider-missing"), ("weights", "mismatch"), ("file", "files"),
-    ("error", "failed"), ("memory", "memory"),
-])
-def test_an_unavailable_gpu_is_refused_with_a_reason_and_never_uses_the_cpu(client, gpu, caplog, fault, reason):
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        ("runtime", "provider-missing"),
+        ("weights", "mismatch"),
+        ("file", "files"),
+        ("error", "failed"),
+        ("memory", "memory"),
+    ],
+)
+def test_an_unavailable_gpu_is_refused_with_a_reason_and_never_uses_the_cpu(
+    client, gpu, caplog, fault, reason
+):
     if fault == "runtime":
         (gpu.root / "backends").write_text("[]")
     elif fault == "weights":
@@ -318,7 +407,9 @@ def test_an_unavailable_gpu_is_refused_with_a_reason_and_never_uses_the_cpu(clie
         gpu.free = 8192
     response = client.post(POST, json = body())
     assert response.status_code == 503
-    assert response.json()["detail"] == f"GPU segmentation unavailable. {tagging_gpu._REASONS[reason]}"
+    assert (
+        response.json()["detail"] == f"GPU segmentation unavailable. {tagging_gpu._REASONS[reason]}"
+    )
     assert "private" not in response.text + caplog.text and not list(tagging_gpu.residents())
     assert not grounded_sam.cached_models() and all(exited(load["pid"]) for load in gpu.loads())
     # Free memory can come back. Anything else needs the owner.
@@ -339,7 +430,11 @@ def test_a_warm_model_needs_room_for_its_working_memory_again(client, gpu):
 def test_running_out_of_memory_releases_the_worker_and_the_next_request_recovers(client, gpu):
     (gpu.root / "oom").touch()
     response = client.post(POST, json = body())
-    assert response.status_code == 503 and "private" not in response.text and response.headers["Retry-After"]
+    assert (
+        response.status_code == 503
+        and "private" not in response.text
+        and response.headers["Retry-After"]
+    )
     assert exited(gpu.loads()[0]["pid"])
     (gpu.root / "oom").unlink()
     assert client.post(POST, json = body()).status_code == 200
@@ -368,7 +463,11 @@ def test_cancellation_stops_before_the_next_label(gpu, monkeypatch, grace, survi
     if survives:
         (gpu.root / "hold").unlink()
     thread.join(10)
-    assert outcome == [499] and [call["op"] for call in gpu.calls()] == ["begin", "find", *["end"] * survives]
+    assert outcome == [499] and [call["op"] for call in gpu.calls()] == [
+        "begin",
+        "find",
+        *["end"] * survives,
+    ]
     assert bool(list(tagging_gpu.residents())) == survives == (not exited(gpu.loads()[0]["pid"]))
 
 
@@ -376,7 +475,9 @@ def test_deadline_covers_all_labels(client, gpu, monkeypatch):
     monkeypatch.setattr(sam3, "DEADLINE", 1)
     (gpu.root / "hold").touch()
     response = client.post(POST, json = body())
-    assert response.status_code == 504 and response.json()["detail"] == "Image segmentation timed out."
+    assert (
+        response.status_code == 504 and response.json()["detail"] == "Image segmentation timed out."
+    )
     assert exited(gpu.loads()[0]["pid"])
 
 
@@ -385,9 +486,11 @@ def test_monitor_shows_the_gpu_and_its_memory_to_the_owner_only(gpu):
     results = {}
     with client_for(OWNER) as owner, client_for(ALICE) as alice:
         alice.app.include_router(router, prefix = "/v1")
-        request = threading.Thread(target = lambda: results.update(
-            done = alice.post(POST, json = body(service_tier = "priority")),
-        ))
+        request = threading.Thread(
+            target = lambda: results.update(
+                done = alice.post(POST, json = body(service_tier = "priority")),
+            )
+        )
         request.start()
         wait_for((gpu.root / "running").exists)
         view = owner.get(PATH).json()
@@ -403,7 +506,10 @@ def test_monitor_shows_the_gpu_and_its_memory_to_the_owner_only(gpu):
         assert results["done"].status_code == 200
         assert results["done"].headers["X-Unsloth-Service-Tier"] == "priority"
         [row] = alice.get(PATH + "/history").json()["jobs"]
-        assert (row["kind"], row["state"]) == (grounded_sam.KIND, "completed") and "cat" not in repr(row)
+        assert (row["kind"], row["state"]) == (
+            grounded_sam.KIND,
+            "completed",
+        ) and "cat" not in repr(row)
 
 
 def test_a_model_load_and_training_take_the_memory_back(client, gpu, monkeypatch):
@@ -414,7 +520,10 @@ def test_a_model_load_and_training_take_the_memory_back(client, gpu, monkeypatch
     assert client.post(POST, json = body()).status_code == 200 and arb.holds(arb.CHAT)
     assert arb.release_tagger([GPU]) and exited(gpu.loads()[0]["pid"])
     monkeypatch.setattr(cache_inventory, "_any_training_active", lambda: True)
-    assert tagging_gpu._REASONS["training"] in client.post(POST, json = body()).text and len(gpu.loads()) == 1
+    assert (
+        tagging_gpu._REASONS["training"] in client.post(POST, json = body()).text
+        and len(gpu.loads()) == 1
+    )
 
 
 @pytest.fixture
@@ -432,13 +541,24 @@ def checkpoint(tmp_path, monkeypatch):
         vision_config = {
             "fpn_hidden_size": 32,
             "backbone_config": {
-                **small, "num_hidden_layers": 2, "image_size": 112, "patch_size": 14, "window_size": 4,
-                "global_attn_indexes": [1], "pretrain_image_size": 56,
+                **small,
+                "num_hidden_layers": 2,
+                "image_size": 112,
+                "patch_size": 14,
+                "window_size": 4,
+                "global_attn_indexes": [1],
+                "pretrain_image_size": 56,
             },
         },
         text_config = {
-            **small, "vocab_size": 600, "projection_dim": 32, "num_hidden_layers": 1, "max_position_embeddings": 32,
-            "bos_token_id": 598, "eos_token_id": 599, "pad_token_id": 599,
+            **small,
+            "vocab_size": 600,
+            "projection_dim": 32,
+            "num_hidden_layers": 1,
+            "max_position_embeddings": 32,
+            "bos_token_id": 598,
+            "eos_token_id": 599,
+            "pad_token_id": 599,
         },
         geometry_encoder_config = {**small, "num_layers": 1},
         detr_encoder_config = {**small, "num_layers": 1},
@@ -460,16 +580,22 @@ def checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(tagging_gpu_worker, "TORCH_DEVICE", "cpu")
     limits, device = [], SimpleNamespace(total_memory = 16384 * 2**20, gcnArchName = "gfx1151")
     for name, stand_in in {
-        "is_available": lambda: True, "is_bf16_supported": lambda: True, "synchronize": lambda: None,
-        "get_device_properties": lambda index: device, "get_device_name": lambda index: "CPU",
-        "set_per_process_memory_fraction": limits.append, "empty_cache": lambda: None,
+        "is_available": lambda: True,
+        "is_bf16_supported": lambda: True,
+        "synchronize": lambda: None,
+        "get_device_properties": lambda index: device,
+        "get_device_name": lambda index: "CPU",
+        "set_per_process_memory_fraction": limits.append,
+        "empty_cache": lambda: None,
         "memory_reserved": lambda: 250 * 2**20,
     }.items():
         monkeypatch.setattr(torch.cuda, name, stand_in)
     monkeypatch.setattr(torch.version, "hip", "7.2", raising = False)
     grad, threads = torch.is_grad_enabled(), torch.get_num_threads()
     yield SimpleNamespace(
-        path = path, device = device, limits = limits,
+        path = path,
+        device = device,
+        limits = limits,
         header = {"backend": "rocm", "path": str(path), "limit_mib": 8192, "flash": False},
     )
     torch.set_grad_enabled(grad)
@@ -488,7 +614,9 @@ class InProcess:
         return self.run(json.loads(json.dumps(header)), payload)
 
 
-@pytest.mark.parametrize("architecture, precision", [("gfx1151", "bfloat16"), ("gfx1201", "float32")])
+@pytest.mark.parametrize(
+    "architecture, precision", [("gfx1151", "bfloat16"), ("gfx1201", "float32")]
+)
 def test_engine_matches_transformers_post_processing(checkpoint, architecture, precision):
     import torch
     from transformers import Sam3Model, Sam3Processor
@@ -510,11 +638,14 @@ def test_engine_matches_transformers_post_processing(checkpoint, architecture, p
         for name in ("pred_masks", "pred_boxes", "pred_logits", "presence_logits"):
             output[name] = output[name].float()
         [found] = processor.post_process_instance_segmentation(
-            output, threshold = 0.05, target_sizes = [(90, 150)],
+            output,
+            threshold = 0.05,
+            target_sizes = [(90, 150)],
         )
-        expected += [(score.item(), label, box, mask) for score, box, mask in zip(*(
-            found[key] for key in ("scores", "boxes", "masks")
-        ))]
+        expected += [
+            (score.item(), label, box, mask)
+            for score, box, mask in zip(*(found[key] for key in ("scores", "boxes", "masks")))
+        ]
     assert expected, "the random model found nothing to compare"
 
     request = SimpleNamespace(labels = labels, box_threshold = 0.05, max_detections = 50)
@@ -524,14 +655,26 @@ def test_engine_matches_transformers_post_processing(checkpoint, architecture, p
     assert np.allclose([match[0] for match in found], [match[0] for match in expected], atol = 1e-3)
     for score, label, box, mask in found:
         # Equal scores can swap places, so pair each match by its label and box.
-        same = [e for e in expected if e[1] == label and np.allclose(e[2].clamp(min = 0), box, atol = 0.5)]
+        same = [
+            e for e in expected if e[1] == label and np.allclose(e[2].clamp(min = 0), box, atol = 0.5)
+        ]
         ours = mask_pixels(sam3.render(mask, image.size))
         assert any((ours == e[3].numpy().astype(bool)).mean() > 0.99 for e in same)
 
     # A label the text encoder cannot hold is refused, not cut short.
-    assert sam3.detect(InProcess(run), image, SimpleNamespace(
-        labels = ["cat", "a " * 31], box_threshold = 0.5, max_detections = 1,
-    ), Cancellation()) is None
+    assert (
+        sam3.detect(
+            InProcess(run),
+            image,
+            SimpleNamespace(
+                labels = ["cat", "a " * 31],
+                box_threshold = 0.5,
+                max_detections = 1,
+            ),
+            Cancellation(),
+        )
+        is None
+    )
 
 
 def test_engine_checks_accelerated_attention_against_plain_attention(checkpoint, monkeypatch):
@@ -558,11 +701,17 @@ def test_engine_checks_accelerated_attention_against_plain_attention(checkpoint,
     assert math == [torch.nn.attention.SDPBackend.MATH]
 
 
-@pytest.mark.parametrize("architecture, hip, version, supported", [
-    ("gfx1151", "7.2.53211-abc", "2.11.0+rocm7.2", True), ("gfx1151:xnack-", "7.10.1", "2.13.0", True),
-    ("gfx1151", "7.1.2", "2.11.0", False), ("gfx1151", "7.2.0", "2.10.1", False),
-    ("gfx1100", "7.2.0", "2.11.0", False), ("gfx1151", None, "2.11.0", False),
-])
+@pytest.mark.parametrize(
+    "architecture, hip, version, supported",
+    [
+        ("gfx1151", "7.2.53211-abc", "2.11.0+rocm7.2", True),
+        ("gfx1151:xnack-", "7.10.1", "2.13.0", True),
+        ("gfx1151", "7.1.2", "2.11.0", False),
+        ("gfx1151", "7.2.0", "2.10.1", False),
+        ("gfx1100", "7.2.0", "2.11.0", False),
+        ("gfx1151", None, "2.11.0", False),
+    ],
+)
 def test_tested_devices(checkpoint, monkeypatch, architecture, hip, version, supported):
     import torch
 

@@ -258,7 +258,7 @@ def test_the_worker_loads_and_scans_the_downloaded_copy(tmp_path):
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = SimpleNamespace(current_checkpoint = None),
+            return_value = SimpleNamespace(current_checkpoint = None, is_export_active = lambda: False),
         ),
     ):
         response = asyncio.run(

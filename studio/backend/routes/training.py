@@ -3330,7 +3330,10 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
 
 def _coordinate_after_gpu_admission(keeping_chat, can_keep):
     from core.inference import gpu_arbiter
-    from routes.training_vram import coordinate_models_for_training, free_prompt_upsampler_for_training
+    from routes.training_vram import (
+        coordinate_models_for_training,
+        free_prompt_upsampler_for_training,
+    )
 
     if keeping_chat and gpu_arbiter.holds(gpu_arbiter.CHAT):
         # Concurrent decodes were admitted on this basis. A later memory
@@ -3466,12 +3469,14 @@ async def start_training(
         batch_members = _batch_members_for_start(training_kwargs)
 
         from utils.hardware import hardware
+
         cpu_training = hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
             hardware.current_chat_only_verdict()[0]
         )
 
         def _can_keep_resident_models():
             from routes.training_vram import can_keep_chat_during_training
+
             if (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
                 # Per-card sizing below assumes one process: free resident models rather than guess.
                 return False, {"mode": "multi_process", "reason": "multi_process"}
@@ -3498,7 +3503,11 @@ async def start_training(
 
             keeping_chat = False
             resident = summarize_resident_chat()
-            if resident["any"] and not resident.get("managed_engine") and not resident.get("loading"):
+            if (
+                resident["any"]
+                and not resident.get("managed_engine")
+                and not resident.get("loading")
+            ):
                 try:
                     keeping_chat, _ = _can_keep_resident_models()
                 except Exception as exc:
@@ -3621,7 +3630,9 @@ async def start_training(
 
         def check_start():
             if disconnected.is_set():
-                _reject_start_request(backend, reserved_start_request_id, "Training start was cancelled")
+                _reject_start_request(
+                    backend, reserved_start_request_id, "Training start was cancelled"
+                )
                 raise HTTPException(409, "Training start was cancelled")
             if reserved_start_request_id:
                 record = backend.peek_start_request(reserved_start_request_id)
@@ -4710,7 +4721,9 @@ def _free_images_for_training(reason: str) -> None:
             "Image model cleanup failed. Restart Studio before training."
         ) from exc
     if pending:
-        raise ManagedEngineStillRunning("The previous image load is still cancelling. Retry training.")
+        raise ManagedEngineStillRunning(
+            "The previous image load is still cancelling. Retry training."
+        )
     gpu_arbiter.release(gpu_arbiter.DIFFUSION)
 
 
@@ -5054,7 +5067,6 @@ async def start_diffusion_training(
     training_repos = [normalized_cfg.fetch_base_model or normalized_cfg.base_model or ""]
     if normalized_cfg.zimage_training_adapter != "off":
         from core.training.diffusion_zimage_adapter import REPO
-
         training_repos.append(REPO)
     # A cached local base bypasses both checks above, so authorize the EFFECTIVE target as the LLM
     # start does; authorizing the original base too could refuse a public mirror.
@@ -5110,7 +5122,6 @@ async def start_diffusion_training(
         # A missing offline adapter must not evict models for a run that cannot start.
         if normalized_cfg.zimage_training_adapter == "ostris-v2" and hf_env_offline():
             from core.training.diffusion_zimage_adapter import download_adapter
-
             try:
                 await asyncio.to_thread(download_adapter, normalized_cfg.hf_token)
             except RuntimeError as e:
@@ -5204,7 +5215,9 @@ async def diffusion_training_status(current_subject: str = Depends(get_current_s
 
 @router.get("/diffusion/runs", response_model = DiffusionTrainingRunsResponse)
 async def list_diffusion_training_runs(
-    limit: int = 20, failed_only: bool = False, current_subject: str = Depends(get_current_subject)
+    limit: int = 20,
+    failed_only: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Previous diffusion training runs (terminal), newest first, from the persisted
     per-run records. Summaries only; fetch one run for its config + metric logs."""

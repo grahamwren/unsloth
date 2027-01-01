@@ -285,7 +285,6 @@ class ImageGenerationQueue:
 
     async def _run(self, job: ImageJob) -> None:
         from core.inference.schedule import gallery_request
-
         try:
             with gallery_request(job.id):
                 job.image_ids = list(await self._runner(job))

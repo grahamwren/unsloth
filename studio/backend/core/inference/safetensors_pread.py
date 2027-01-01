@@ -543,7 +543,6 @@ def pread_safetensors(
                 _depth -= 1
                 if not _depth:
                     import transformers.modeling_utils as modeling_utils
-
                     if getattr(modeling_utils.safe_open, "__wrapped__", None) is _original:
                         modeling_utils.safe_open = _original
                     _original = None

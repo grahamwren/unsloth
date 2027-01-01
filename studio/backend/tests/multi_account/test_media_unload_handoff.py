@@ -249,7 +249,13 @@ def test_pending_caller_cannot_block_load_owner_eject(
             assert backend._state is None
         assert gpu_arbiter.current_owner() is None
         start("bob", load)
-        assert pending.wait(10), errors
+        if phase == "resident":
+            assert pending.wait(10), errors
+        else:
+            # A concurrent load must be refused before validation or waiting on construction.
+            threads[-1].join(5)
+            assert errors == ["A diffusion load is already in progress."]
+            assert not pending.is_set()
         token, cancel = backend._load_token, backend._cancel_event
         start(unloader, lambda: unload(unloader))
         can_eject = unloader == "alice" or (phase == "resident" and accounts[unloader].is_owner)
@@ -274,7 +280,8 @@ def test_pending_caller_cannot_block_load_owner_eject(
     assert backend._state is None
     assert backend._loading is None
     assert not backend._load_accounts
-    assert errors and all("cancelled" in error for error in errors)
+    if phase == "resident":
+        assert errors and all("cancelled" in error for error in errors)
 
 
 @pytest.mark.parametrize("unloader", ["alice", "unsloth"])

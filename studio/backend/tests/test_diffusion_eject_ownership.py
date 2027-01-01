@@ -304,7 +304,9 @@ def test_background_cancel_holds_slot_and_history_through_worker_and_cleanup(bac
     cleanup, cleaned = threading.Event(), threading.Event()
     finished = []
     monkeypatch.setattr(diffusion, "_diffusion_backend", backend)
-    monkeypatch.setattr(job_history._Attempt, "finish", lambda self, error = None: finished.append(error))
+    monkeypatch.setattr(
+        job_history._Attempt, "finish", lambda self, error = None: finished.append(error)
+    )
 
     snapshots = []
 
@@ -432,7 +434,9 @@ def test_eviction_does_not_join_worker_restoring_arbiter_owner(backend, monkeypa
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_replacement_worker_transfers_eject_authority_at_publication(backend, monkeypatch, committed):
+def test_replacement_worker_transfers_eject_authority_at_publication(
+    backend, monkeypatch, committed
+):
     from utils.account_context import AccountContext, run_as
 
     def publish(repo):
@@ -458,7 +462,7 @@ def test_replacement_worker_transfers_eject_authority_at_publication(backend, mo
     )
     assert ready.wait(5)
     try:
-        for foreign in (["c" * 32, BOB] if committed else ["c" * 32]):
+        for foreign in ["c" * 32, BOB] if committed else ["c" * 32]:
             with pytest.raises(account_access.GpuBusyForAnotherAccountError):
                 backend.request_unload(expected_account = foreign)
         assert not backend._cancel_event.is_set()

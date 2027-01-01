@@ -318,7 +318,11 @@ def retire_media_load(modality: str, account_id: str, engine) -> bool:
             if hasattr(engine, "has_load_for_account"):
                 return engine.has_load_for_account(account_id)
             resident = _resident_accounts.get(modality)
-            return resident is not None and resident[0] == account_id and bool(engine.loading_repo_ids())
+            return (
+                resident is not None
+                and resident[0] == account_id
+                and bool(engine.loading_repo_ids())
+            )
 
         if not owned():
             return False

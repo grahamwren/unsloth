@@ -86,7 +86,11 @@ def _torch_thread_main(jobs: queue.SimpleQueue) -> None:
         _run_torch_job(jobs)
 
 
-def _on_torch_thread(fn: Callable, *args, gpu_encode: bool = False):
+def _on_torch_thread(
+    fn: Callable,
+    *args,
+    gpu_encode: bool = False,
+):
     """Never call while holding _lock: a load on the torch thread takes it."""
     global _torch_thread, _torch_jobs
     if threading.current_thread() is _torch_thread:
@@ -107,7 +111,6 @@ def _on_torch_thread(fn: Callable, *args, gpu_encode: bool = False):
                 # The thread is kept: a second one could use the model while the first still does.
                 if not done.cancel() and gpu_encode and done.running():
                     from core.inference.gpu_scheduler import scheduler
-
                     scheduler.retain_embedding_until_done(done)
                 raise EmbedderTimeoutError(
                     f"the embedding model has not answered for {silent:.0f}s", stopped = True
@@ -136,7 +139,9 @@ def _load_device() -> str:
     device = _device()
     if device == "cpu":
         if config.embed_device_requires_gpu():
-            raise TorchDeviceUnusableError("A GPU was required but torch has no supported accelerator")
+            raise TorchDeviceUnusableError(
+                "A GPU was required but torch has no supported accelerator"
+            )
         return device
 
     from utils.torch_device_probe import device_can_allocate
@@ -834,7 +839,7 @@ def _st_token_counter(model_name: str | None = None) -> Callable[[str], int]:
         for start in range(0, len(texts), _ST_COUNT_BATCH):
             # A resident ST tokenizer runs on CPU. Only a reload needs GPU admission.
             reload = _model is None or _name != (model_name or config.effective_embedding_model())
-            with (indexing_batch(model_name) if reload else nullcontext()), _compute_lock:
+            with indexing_batch(model_name) if reload else nullcontext(), _compute_lock:
                 tok = _get(model_name).tokenizer
                 owner = counted_by[0]
                 if owner is None or owner() is not tok:
@@ -1106,6 +1111,7 @@ def sentence_transformers_runtime_available() -> bool:
 def _llama_server_runtime_available() -> bool:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
+
         if not LlamaCppBackend._find_llama_server_binary():
             return False
         if config.embed_device_requires_gpu():
@@ -1243,7 +1249,12 @@ def _build_st_backend_or_fallback(model_name: str | None = None):
     try:
         backend.warm(model_name = model_name)
         return backend
-    except (HTTPException, UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError, EmbedderTimeoutError):
+    except (
+        HTTPException,
+        UnsafeEmbeddingModelError,
+        EmbeddingModelDownloadRequiredError,
+        EmbedderTimeoutError,
+    ):
         raise
     except Exception as st_err:  # noqa: BLE001 - any ST/torch import or load failure
         if config.embed_device_requires_gpu():

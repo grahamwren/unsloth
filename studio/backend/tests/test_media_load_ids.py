@@ -424,7 +424,9 @@ def test_cancelled_diffusion_epoch_is_named_only_until_its_worker_drains():
         return {"outcome": "cancelling", "unloaded": False}
 
     for _ in range(2):
-        assert media_load_ids.unload_if_current("diffusion", engine, "first", drain)[0] == "cancelling"
+        assert (
+            media_load_ids.unload_if_current("diffusion", engine, "first", drain)[0] == "cancelling"
+        )
         assert media_load_ids.current_id("diffusion", engine) == "first"
     engine._loading = None
     engine.loading = ()

@@ -29,8 +29,22 @@ current_chat = ContextVar("schedule_chat", default = None)
 _active = ContextVar("schedule_history", default = None)
 _logger = logging.getLogger(__name__)
 _KINDS = {
-    "audio", "chat", "decision", "decisions", "diffusion", "embedding", "export", "training",
-    "image-training", "image-tagging", "image-segmentation", "video", "model-load", "image-load", "video-load", "stt-load",
+    "audio",
+    "chat",
+    "decision",
+    "decisions",
+    "diffusion",
+    "embedding",
+    "export",
+    "training",
+    "image-training",
+    "image-tagging",
+    "image-segmentation",
+    "video",
+    "model-load",
+    "image-load",
+    "video-load",
+    "stt-load",
 }
 _MEMORY = "Insufficient memory. Free memory or try a smaller model."
 _REASONS = {
@@ -59,13 +73,26 @@ def _outcome(error):
     text = message[:4096].lower() if isinstance(message, str) else ""
     if status == 409 and "an image or video model took the gpu" in text:
         return "failed", "Unload the image or video model and retry the load."
-    if isinstance(error, asyncio.CancelledError) or status == 499 or (
-        (status == 409 or isinstance(error, RuntimeError)) and "cancelled" in text
+    if (
+        isinstance(error, asyncio.CancelledError)
+        or status == 499
+        or ((status == 409 or isinstance(error, RuntimeError)) and "cancelled" in text)
     ):
         return "cancelled", None
-    if isinstance(error, MemoryError) or code in ("unified-memory-load", "out_of_memory") or any(
-        word in text for word in ("out of memory", "insufficient memory", "insufficient free memory",
-                                 "not enough memory", "not enough free", "insufficient vram")
+    if (
+        isinstance(error, MemoryError)
+        or code in ("unified-memory-load", "out_of_memory")
+        or any(
+            word in text
+            for word in (
+                "out of memory",
+                "insufficient memory",
+                "insufficient free memory",
+                "not enough memory",
+                "not enough free",
+                "insufficient vram",
+            )
+        )
     ):
         return "failed", _MEMORY
     if code == "multi_model_always" or "loading this model would unload" in text:
@@ -101,7 +128,10 @@ def _visible_label(candidate):
             return None
         if not account_access.model_allowed(candidate):
             return None
-        if current_account().is_owner and not account_access.policy.installation_has_managed_accounts():
+        if (
+            current_account().is_owner
+            and not account_access.policy.installation_has_managed_accounts()
+        ):
             return candidate
         if account_access.repo_is_public(candidate, offline = True):
             return candidate
@@ -112,7 +142,6 @@ def _visible_label(candidate):
 
 def _write(kind, state, reason, candidate, ended, duration):
     from storage.studio_db import get_connection
-
     label = _visible_label(candidate)
     with closing(get_connection(busy_timeout_seconds = 0.15, _manage_keeper = False)) as db, db:
         db.execute(
@@ -124,7 +153,8 @@ def _write(kind, state, reason, candidate, ended, duration):
             """DELETE FROM schedule_history WHERE rowid IN (
                 SELECT rowid FROM schedule_history WHERE (state = 'failed') = ?
                 ORDER BY rowid DESC LIMIT -1 OFFSET ?
-            )""", (state == "failed", _KEEP),
+            )""",
+            (state == "failed", _KEEP),
         )
 
 
@@ -134,7 +164,6 @@ def _persist(slot, account, *fields):
             # An explicit scheduler owner may differ from the dispatcher's account.
             # Resolve it off-loop. A deleted account must never fall back to owner.
             from auth.storage import get_account_by_id
-
             account = get_account_by_id(account)
             if account is None:
                 return
@@ -175,16 +204,26 @@ async def recent(failed_only, limit):
 
 
 class _Attempt:
-    def __init__(self, kind, model, *, account = None, start = None):
+    def __init__(
+        self,
+        kind,
+        model,
+        *,
+        account = None,
+        start = None,
+    ):
         self.account = account or current_account()
         self.kind = kind if kind in _KINDS else "gpu"
         self.start = time.monotonic() if start is None else start
         self.deferred = False
         self._lock = threading.Lock()
         self.finished = False
-        self.candidate = model if isinstance(model, str) and re.fullmatch(
-            r"[a-zA-Z0-9][\w.-]{0,95}/[a-zA-Z0-9][\w.-]{0,95}", model, re.ASCII
-        ) else None
+        self.candidate = (
+            model
+            if isinstance(model, str)
+            and re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,95}/[a-zA-Z0-9][\w.-]{0,95}", model, re.ASCII)
+            else None
+        )
 
     def finish(self, error = None):
         with self._lock:
@@ -201,8 +240,15 @@ class _Attempt:
                 return
             try:
                 _writer.submit(
-                    _persist, slot, self.account, self.kind, state, reason, self.candidate,
-                    time.time(), time.monotonic() - self.start,
+                    _persist,
+                    slot,
+                    self.account,
+                    self.kind,
+                    state,
+                    reason,
+                    self.candidate,
+                    time.time(),
+                    time.monotonic() - self.start,
                 )
             except Exception:
                 slot.release()
@@ -230,7 +276,6 @@ class VideoAttempt(_Attempt):
 
     def rendered(self, error):
         from core.inference.video_families import VIDEO_CANCELLED_MSG
-
         self.finish(asyncio.CancelledError() if error == VIDEO_CANCELLED_MSG else error)
 
 
@@ -248,10 +293,19 @@ def image_finished(job):
 
 
 @contextmanager
-def track(kind, model = None, *, account = None):
+def track(
+    kind,
+    model = None,
+    *,
+    account = None,
+):
     # A live chat owns any nested chat leases, but a model load is a separate job.
     chat = current_chat.get()
-    if kind == "chat" and chat is not None and chat.owns_lease(account or current_account().account_id):
+    if (
+        kind == "chat"
+        and chat is not None
+        and chat.owns_lease(account or current_account().account_id)
+    ):
         yield None
         return
     parent = _active.get()
@@ -276,6 +330,7 @@ def track(kind, model = None, *, account = None):
 
 def load(kind):
     """Cover automatic switches too. An explicit route may already own the attempt."""
+
     def decorate(run):
         @wraps(run)
         async def wrapper(request, *args, **kwargs):
@@ -300,7 +355,12 @@ def scheduled(run):
     return wrapper
 
 
-def media_worker(engine, epoch, run, load = None):
+def media_worker(
+    engine,
+    epoch,
+    run,
+    load = None,
+):
     """The POST only starts a thread. Engines report errors via progress, including
     when the prior model remains resident. A superseding load owns a different epoch."""
     attempt = _active.get()

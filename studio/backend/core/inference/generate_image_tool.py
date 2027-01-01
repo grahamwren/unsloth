@@ -715,7 +715,6 @@ async def _generate(
         await media_keepwarm.begin_request(DIFFUSION)
     try:
         from core.inference.schedule import image_request
-
         with image_request(), generation_ticket(ticket), cache_only_loras():
             if pinned_resident is None:
                 return await _generate_diffusion_image_core(request)

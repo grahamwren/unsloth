@@ -1609,7 +1609,9 @@ class TestArchCrashRetryOntoAnApu:
             vendor = "amd",
         )
 
-    @pytest.mark.parametrize("free_mib, warned", [(None, True), (6 * 1024, True), (30 * 1024, False)])
+    @pytest.mark.parametrize(
+        "free_mib, warned", [(None, True), (6 * 1024, True), (30 * 1024, False)]
+    )
     def test_retry_prices_the_surviving_apu_reservation(
         self, tmp_path, monkeypatch, probe_env, free_mib, warned
     ):
@@ -1623,14 +1625,19 @@ class TestArchCrashRetryOntoAnApu:
         monkeypatch.setattr(
             LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda **kw: free_mib)
         )
-        torch = _fake_torch([
-            _device("gfx1030", free_mib = 40000, total_bytes = 48 * GIB),
-            _device("gfx1151", free_mib = 30720, total_bytes = 32 * GIB, is_integrated = 1),
-        ])
+        torch = _fake_torch(
+            [
+                _device("gfx1030", free_mib = 40000, total_bytes = 48 * GIB),
+                _device("gfx1151", free_mib = 30720, total_bytes = 32 * GIB, is_integrated = 1),
+            ]
+        )
         backend = LlamaCppBackend()
         backend._gguf_tensor_scan = lambda _path: ("llama", {"token_embd.weight": GIB}, 0)
         launches = _run_auto_load(
-            monkeypatch, tmp_path, torch, None,
+            monkeypatch,
+            tmp_path,
+            torch,
+            None,
             output = "ROCm error: device kernel image is invalid",
             model_bytes = 20 * GIB,
             backend = backend,

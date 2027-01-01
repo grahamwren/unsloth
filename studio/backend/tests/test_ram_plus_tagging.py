@@ -38,8 +38,12 @@ def provision(monkeypatch, tmp_path):
     monkeypatch.setenv(ENV, str(tmp_path))
     monkeypatch.setattr(tagging, "find_spec", lambda name: True)
     session = SimpleNamespace(
-        logits = logit(0.7, 0.8, 0.6, 0.99), directory = tmp_path, created = 0,
-        get_inputs = lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 3, 384, 384], name = "input")],
+        logits = logit(0.7, 0.8, 0.6, 0.99),
+        directory = tmp_path,
+        created = 0,
+        get_inputs = lambda: [
+            SimpleNamespace(type = "tensor(float)", shape = [1, 3, 384, 384], name = "input")
+        ],
         get_outputs = lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 4])],
     )
 
@@ -53,9 +57,15 @@ def provision(monkeypatch, tmp_path):
         return session
 
     session.run = run
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
-        SessionOptions = SimpleNamespace, RunOptions = SimpleNamespace, InferenceSession = create_session,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(
+            SessionOptions = SimpleNamespace,
+            RunOptions = SimpleNamespace,
+            InferenceSession = create_session,
+        ),
+    )
     tagging.load_ram.cache_clear()
     yield session
     tagging.load_ram.cache_clear()
@@ -72,10 +82,15 @@ def labels(response):
 
 def test_catalog_recommends_ram_and_declares_no_ratings(client, provision, monkeypatch, tmp_path):
     monkeypatch.setenv(tagging.TAGGERS[tagging.WD_V3].directory_env, str(tmp_path))
-    assert "default" not in tagging.TagRequest.model_json_schema()["properties"]["general_threshold"]
+    assert (
+        "default" not in tagging.TagRequest.model_json_schema()["properties"]["general_threshold"]
+    )
     general, anime = client.get(LIST).json()["data"]
     assert general == {
-        "model": MODEL, "available": True, "recommended": True, "categories": ["general"],
+        "model": MODEL,
+        "available": True,
+        "recommended": True,
+        "categories": ["general"],
         "capabilities": {"device": "cpu", "multi_label": True, "ratings": False},
     }
     assert anime["model"] == tagging.WD_V3
@@ -85,8 +100,14 @@ def test_catalog_recommends_ram_and_declares_no_ratings(client, provision, monke
 def test_per_label_thresholds_apply_unless_overridden(client, provision):
     result = tag(client).json()
     assert result["model"] == MODEL and result["ratings"] == []
-    assert result["vocabulary_version"] == "sha256:" + hashlib.sha256(ARTIFACTS[ram.LABELS_FILE]).hexdigest()
-    assert [(t["label"], t["category"]) for t in result["tags"]] == [("dog", "general"), ("tree", "general")]
+    assert (
+        result["vocabulary_version"]
+        == "sha256:" + hashlib.sha256(ARTIFACTS[ram.LABELS_FILE]).hexdigest()
+    )
+    assert [(t["label"], t["category"]) for t in result["tags"]] == [
+        ("dog", "general"),
+        ("tree", "general"),
+    ]
     assert result["tags"][0]["score"] == pytest.approx(0.7)
     # An explicit 0.35 is an override, although it equals the schema default.
     assert labels(tag(client, general_threshold = 0.35)) == ["sky", "living room", "dog", "tree"]
@@ -123,13 +144,19 @@ def test_missing_artifact_is_unavailable(client, provision, name):
 
 
 def test_unexpected_graphs_and_outputs(client, provision):
-    for logits in (logit(0.7, 0.8, 0.6), np.array([[0, np.nan, 0, 0]]), np.array([[0, np.inf, 0, 0]])):
+    for logits in (
+        logit(0.7, 0.8, 0.6),
+        np.array([[0, np.nan, 0, 0]]),
+        np.array([[0, np.inf, 0, 0]]),
+    ):
         provision.logits = logits
         assert tag(client).status_code == 503
     for port in ("get_inputs", "get_outputs"):
         tagging.load_ram.cache_clear()
         original = getattr(provision, port)
-        setattr(provision, port, lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 5], name = "x")])
+        setattr(
+            provision, port, lambda: [SimpleNamespace(type = "tensor(float)", shape = [1, 5], name = "x")]
+        )
         with pytest.raises(ValueError, match = "Unexpected"):
             tagging.load_ram(provision.directory)
         setattr(provision, port, original)
@@ -186,7 +213,9 @@ def test_provisioned_ram_plus_through_inference_key(client, monkeypatch):
         thresholds = dict(vocabulary)
         assert all(t["score"] > thresholds[t["label"]] for t in result["tags"])
         if expected:
-            assert {t["label"] for t in result["tags"]} == {name.strip() for name in expected.split("|")}
+            assert {t["label"] for t in result["tags"]} == {
+                name.strip() for name in expected.split("|")
+            }
         assert len(labels(client.post(POST, json = dict(body, general_threshold = 0, top_k = 10)))) == 10
         assert client.post(POST, json = body).json() == result
         assert tagging.load_ram.cache_info().misses == 1

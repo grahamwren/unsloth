@@ -157,7 +157,14 @@ def current_profile(account):
         return json.loads(row[0]) if row else None
 
 
-def redeem(mode, digest, profile, confirmation = None, *, user_agent = None):
+def redeem(
+    mode,
+    digest,
+    profile,
+    confirmation = None,
+    *,
+    user_agent = None,
+):
     """A preview has no side effects. A changed config, mode or key list requires a new start."""
     with policy.account_mutation(), closing(storage.get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")

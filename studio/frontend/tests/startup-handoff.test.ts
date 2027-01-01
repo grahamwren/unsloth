@@ -28,5 +28,5 @@ test("handoff keeps app geometry and identity", () => {
   assert.match(source, /fixed inset-0 z-40 bg-background/);
   const root = readSrc("app/routes/__root.tsx");
   assert.match(root, /<CredentialBootstrapGate active=\{!isAuthFlowRoute\}>/);
-  assert.match(root, /if \(active && !ready\) return <RouteFallback \/>;/);
+  assert.match(root, /active && !ready \? <RouteFallback \/> : children/);
 });

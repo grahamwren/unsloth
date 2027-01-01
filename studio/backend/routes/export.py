@@ -75,7 +75,6 @@ async def _run_export_operation(operation, **kwargs):
 
     if await asyncio.to_thread(get_device) == "cpu":
         from core.inference.schedule import running
-
         def run_cpu():
             with running("export", ("cpu",)):
                 return operation(**kwargs)

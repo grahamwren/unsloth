@@ -179,9 +179,7 @@ def summary(payload: Any) -> SchedulerSummary:
         waiting = states["waiting"],
         longest_wait_s = max((wait for wait in waits if wait is not None), default = None),
         kinds = [
-            JobKindCount(
-                kind = kind, running = kinds[kind, "running"], waiting = kinds[kind, "waiting"]
-            )
+            JobKindCount(kind = kind, running = kinds[kind, "running"], waiting = kinds[kind, "waiting"])
             for kind in sorted({row["kind"] for row in jobs})
         ],
     )

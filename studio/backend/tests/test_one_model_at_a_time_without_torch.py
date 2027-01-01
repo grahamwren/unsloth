@@ -104,6 +104,10 @@ class _Media:
         self._state = SimpleNamespace(repo_id = repo_id, family = None, **held)
         return self.status()
 
+    def request_unload(self, *, after_drain):
+        # Synchronous fake: never delegate teardown to the real diffusion engine.
+        return self.unload()
+
     def unload(self):
         self._state = None
         return self.status()

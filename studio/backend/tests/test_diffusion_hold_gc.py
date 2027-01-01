@@ -271,11 +271,15 @@ def test_every_image_and_video_engine_is_covered(name):
         if isinstance(cls, ast.ClassDef)
         for node in cls.body
         if isinstance(node, ast.FunctionDef)
-        and node.name in ("begin_load", "_run_load", "generate")
+        and node.name
+        in ("begin_load", "_run_load_inner" if name == "diffusion.py" else "_run_load", "generate")
         if node.decorator_list
     }
     assert "diffusion_gc_settle.quiet_load_request" in marks["begin_load"]
-    assert "diffusion_gc_settle.quiet_load" in marks["_run_load"]
+    assert (
+        "diffusion_gc_settle.quiet_load"
+        in marks["_run_load_inner" if name == "diffusion.py" else "_run_load"]
+    )
     assert "diffusion_gc_settle.quiet_first_render" in marks["generate"]
 
 

@@ -752,7 +752,7 @@ def stop(*a, **k):
 diffusion.detect_family_for_pick = video._detect_load_family = stop
 def load(ordinal, **pick):
     import threading
-    mine._loading = types.SimpleNamespace(error = None, repo_id = "new/model")
+    mine._loading = diffusion._LoadingState("new/model", "new/model") if mine is images else types.SimpleNamespace(error = None, repo_id = "new/model")
     thread = threading.Thread(target = mine._run_load, kwargs = dict(repo_id = "new/model", gpu_ordinal = ordinal, _load_token = mine._load_token, **pick))
     thread.start()
     thread.join()

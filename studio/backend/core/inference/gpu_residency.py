@@ -1705,7 +1705,12 @@ def _record_evicted(slots: list[dict], evicted: Optional[list], freed: list[str]
 
 
 def _evict_resident(
-    name: str, acting: Optional[str], evicted: Optional[list], freed: list[str], *, reserved = False
+    name: str,
+    acting: Optional[str],
+    evicted: Optional[list],
+    freed: list[str],
+    *,
+    reserved = False,
 ) -> None:
     """Caller holds the arbiter lock."""
     busy = foreign_on(name, acting)

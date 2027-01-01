@@ -37,13 +37,19 @@ async def _on_gpu(request, body, admission):
                 target = await asyncio.to_thread(sam3.gpu_target)
                 return await run(
                     lambda cancellation: sam3.predict(body, cancellation, target),
-                    devices = {tagging_gpu.gpu_index(target)}, beside_chat = True,
+                    devices = {tagging_gpu.gpu_index(target)},
+                    beside_chat = True,
                 )
             except tagging_gpu.GpuUnavailable as exc:
                 raise exc.as_http_exception("segmentation") from None
 
     return await image_tagging.run_vision(
-        request, grounded_sam.KIND, sam3.MODEL, None, admission, schedule = place,
+        request,
+        grounded_sam.KIND,
+        sam3.MODEL,
+        None,
+        admission,
+        schedule = place,
     )
 
 

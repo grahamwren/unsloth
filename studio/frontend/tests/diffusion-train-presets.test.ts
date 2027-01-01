@@ -98,6 +98,6 @@ test("every saved field is applied back to the form", () => {
   assert.ok(fields.length >= 25, `expected the full recipe, got ${fields.join(",")}`);
   const apply = panel.slice(panel.indexOf("const applyPresetParams = useCallback("));
   for (const field of fields) {
-    assert.match(apply, new RegExp(`\\(params\\.${field}\\)`), `${field} is saved but never applied`);
+    assert.match(apply, new RegExp(`\\(params\\.${field}(?: \\?\\? "off")?\\)`), `${field} is saved but never applied`);
   }
 });

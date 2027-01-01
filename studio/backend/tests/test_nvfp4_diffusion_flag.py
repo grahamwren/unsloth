@@ -239,6 +239,10 @@ def test_every_load_and_plan_route_400s_an_nvfp4_request(monkeypatch, field, con
     from fastapi import HTTPException
 
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
+    from core.inference import job_history
+
+    # Persisting a refusal independently checks which model names may be shown.
+    monkeypatch.setattr(job_history, "_write", lambda *args: None)
     from routes import inference as image_routes
     from routes import video as video_routes
 
@@ -660,6 +664,10 @@ def _checkpoint_route_calls(
     filename = None,
 ):
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
+    from core.inference import job_history
+
+    # Persisting a refusal independently checks which model names may be shown.
+    monkeypatch.setattr(job_history, "_write", lambda *args: None)
     from routes import inference as image_routes
     from routes import video as video_routes
 

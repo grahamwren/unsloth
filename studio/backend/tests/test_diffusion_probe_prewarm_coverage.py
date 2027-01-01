@@ -190,7 +190,7 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
     # The kick must precede downloads, or the load thread later waits on compiles.
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     run_load = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load_inner"
     )
     calls = [n for n in ast.walk(run_load) if isinstance(n, ast.Call)]
     kicks = [c.lineno for c in calls if ast.unparse(c.func) == "_kick_early_probe_prewarm"]
@@ -237,7 +237,7 @@ def test_unload_stops_and_joins_the_early_warm_up():
         n
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef)
-        and n.name == "unload"
+        and n.name == "_teardown_pipeline"
         and any(
             isinstance(c, ast.Call) and ast.unparse(c.func) == "self._unload_locked"
             for c in ast.walk(n)
@@ -348,7 +348,7 @@ def test_a_stored_tile_verdict_still_warms_a_missing_tma_probe(monkeypatch, tmp_
 def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     run_load = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load_inner"
     )
     kick_if = next(
         n
@@ -439,7 +439,7 @@ def test_the_kick_rechecks_the_load_under_the_cancel_lock():
     # unload() bumps the token under _load_cancel_lock, then joins.
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     run_load = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load_inner"
     )
     locked = [
         w

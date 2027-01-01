@@ -224,10 +224,10 @@ def test_image_schedule_follows_render_slot(client, monkeypatch):
 
     @wraps(generate)
     def render(*args, **kwargs):
-        waiting, = schedule._direct_jobs(None)
+        (waiting,) = schedule._direct_jobs(None)
         assert waiting["state"] == "waiting"
         with media_generation_slot("diffusion"):
-            active, = schedule._direct_jobs(None)
+            (active,) = schedule._direct_jobs(None)
             assert active["id"] == waiting["id"] and active["state"] == "running"
             return generate(*args, **kwargs)
 

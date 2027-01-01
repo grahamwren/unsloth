@@ -973,9 +973,8 @@ def test_the_h3_preflight_runs_before_the_start_route_evicts_anything():
     assert "h3_train_unsupported_reason(cfg)" in inspect.getsource(tr._diffusion_start_refusal)
     src = inspect.getsource(tr.start_diffusion_training)
     # The CALL, not the docstring's mention of it.
-    assert src.index("_diffusion_start_refusal") < src.index(
-        "asyncio.to_thread(_free_gpu_for_diffusion_training)"
-    )
+    assert src.index("_diffusion_start_refusal") < src.index("_launch_diffusion_training(")
+    assert "_free_gpu_for_diffusion_training()" in inspect.getsource(tr._launch_diffusion_training)
 
 
 def test_the_augmentation_knobs_record_what_h3_actually_does():

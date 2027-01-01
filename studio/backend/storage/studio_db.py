@@ -2360,7 +2360,12 @@ def mark_run_cancel_requested(id: str) -> bool:
         conn.close()
 
 
-def list_runs(limit: int = 50, offset: int = 0, *, failed_only: bool = False) -> dict:
+def list_runs(
+    limit: int = 50,
+    offset: int = 0,
+    *,
+    failed_only: bool = False,
+) -> dict:
     conn = get_connection()
     try:
         total = conn.execute(

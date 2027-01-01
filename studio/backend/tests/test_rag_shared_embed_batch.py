@@ -456,18 +456,23 @@ def test_cancelled_leader_releases_unstarted_upload_to_its_own_worker(monkeypatc
     monkeypatch.setattr(embeddings, "uses_gpu_for_request", lambda name: True)
     monkeypatch.setattr(embeddings, "embedding_identity", lambda name: "identity")
     calls = []
+
     def encode(texts, **kwargs):
         calls.append(texts)
         return [[1] for _ in texts]
 
     monkeypatch.setattr(embeddings, "encode", encode)
+
     def linger(key):
         leader_waiting.set()
         assert queue._cond.wait_for(lambda: queue._queued(key) == 2, timeout = 2)
+
     monkeypatch.setattr(queue, "_linger", linger)
+
     def cancel_folder():
         cancelled.set()
         raise ingestion._IngestionCancelled
+
     def ingest(text, check):
         with wait_for_embeddings(check):
             return queue.embed([text], "org/model")
@@ -487,7 +492,9 @@ def test_cancelled_leader_releases_unstarted_upload_to_its_own_worker(monkeypatc
 
 
 @requires_sqlite_vec
-def test_shutdown_marks_both_upload_and_document_failed(rag_home, stub_embeddings, tmp_path, monkeypatch):
+def test_shutdown_marks_both_upload_and_document_failed(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
     from utils import process_lifetime
 
     monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: True)

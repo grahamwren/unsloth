@@ -3181,8 +3181,10 @@ def test_linux_apu_notice_uses_free_vram_without_changing_paging(
     backend._get_gpu_memory = lambda *a, **kw: [(0, 51_783 - 1024, 0)]
     backend._get_gpu_free_memory = lambda *a, **kw: [(0, 51_783 - 1024)]
     backend._read_gguf_metadata = lambda _path: setattr(backend, "_n_layers", 48)
-    backend._gguf_tensor_scan = lambda _path: None if pinned_gb is None else (
-        "llama", {"token_embd.weight": pinned_gb * 1024**3, "output.weight": 1024**3}, 0
+    backend._gguf_tensor_scan = (
+        lambda _path: None
+        if pinned_gb is None
+        else ("llama", {"token_embd.weight": pinned_gb * 1024**3, "output.weight": 1024**3}, 0)
     )
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", *extra])["cmd"]
 
@@ -8900,7 +8902,8 @@ def test_the_checkpoint_discount_removes_only_the_checkpoints():
         (" KV cache was set to q8_0.", "KV cache was set to q8_0."),
         (
             " KV cache was set to q8_0." + llama_cpp_module._PAGEABLE_AUTO_OVERRIDE_NOTE,
-            "KV cache was set to q8_0. " + llama_cpp_module._PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE,
+            "KV cache was set to q8_0. "
+            + llama_cpp_module._PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE,
         ),
     ],
     ids = ["igpu-auto", "user-none", "kv-only", "kv-and-auto"],

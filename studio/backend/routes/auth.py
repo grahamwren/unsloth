@@ -413,7 +413,9 @@ def identity(nonce: str, request: Request) -> dict:
 
 
 @router.get("/account")
-def authenticated_account(response: Response, current_subject: str = Depends(get_current_subject)) -> dict:
+def authenticated_account(
+    response: Response, current_subject: str = Depends(get_current_subject)
+) -> dict:
     from utils.account_context import current_account
     from auth.tsidp_sessions import current_profile
 
@@ -463,7 +465,11 @@ def auth_status(request: Request = None, response: Response = None) -> AuthStatu
     from auth.policy import installation_has_managed_accounts, login_mode
 
     result = AuthStatusResponse(
-        **({"tsidp": "active" if state.mode == "fresh" else state.mode} if state.mode != "off" else {}),
+        **(
+            {"tsidp": "active" if state.mode == "fresh" else state.mode}
+            if state.mode != "off"
+            else {}
+        ),
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -767,7 +773,9 @@ def refresh(payload: RefreshTokenRequest) -> Token:
     )
 
 
-@router.post("/desktop-initial-password", response_model = Token, dependencies = [Depends(_require_local_login)])
+@router.post(
+    "/desktop-initial-password", response_model = Token, dependencies = [Depends(_require_local_login)]
+)
 async def set_desktop_initial_password(
     payload: DesktopInitialPasswordRequest,
     request: Request,
@@ -1044,7 +1052,9 @@ async def revoke_api_key(
     from utils.account_context import current_account
 
     if not storage.revoke_api_key(
-        current_subject, key_id, account_id = _key_account_scope(),
+        current_subject,
+        key_id,
+        account_id = _key_account_scope(),
         expect_gen = current_account().credential_gen,
     ):
         raise HTTPException(

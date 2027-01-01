@@ -374,6 +374,9 @@ def test_batch_start_sizes_chat_coexistence_for_every_member(monkeypatch):
     monkeypatch.setattr(tr, "_hub_unreachable", lambda: False)
     monkeypatch.setattr(tr, "_remote_untrainable_model_format", lambda *a, **k: None)
     monkeypatch.setattr("utils.hardware.ensure_hardware_detected", lambda: None)
+    # A CPU-only runner otherwise bypasses GPU admission entirely.
+    monkeypatch.setattr("utils.hardware.hardware.trains_on_cpu", lambda reason: False)
+    monkeypatch.setattr(vram, "summarize_resident_chat", lambda: {"any": False})
     monkeypatch.setattr(vram, "coordinate_models_for_training", lambda keep: [keep()])
     monkeypatch.setattr(
         vram, "can_keep_chat_during_training", lambda **kw: asked.append(kw) or True

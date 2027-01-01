@@ -135,6 +135,9 @@ class Worker:
                 self.sock.close()
                 raise XdnaError("launcher") from None
         adopt_pid(self.process.pid)
+        if is_process_shutting_down():
+            self.close()
+            raise XdnaError("shutdown")
         # Small enough for the socket buffer, so this cannot block on a slow launcher.
         self._send({"model": str(path), "cache": str(config.cache), "spec": asdict(model.spec)})
 

@@ -14,11 +14,24 @@ from utils.hardware import hardware
 
 @pytest.fixture
 def framework(monkeypatch):
-    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {
-        "backend": "rocm", "index_kind": "physical",
-        "devices": [dict(index = 3, visible_ordinal = 0, name = "AMD Radeon 8060S",
-                         memory_total_gb = 96, unified_memory = True, shared_memory_host_backed_gb = 64)],
-    })
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {
+            "backend": "rocm",
+            "index_kind": "physical",
+            "devices": [
+                dict(
+                    index = 3,
+                    visible_ordinal = 0,
+                    name = "AMD Radeon 8060S",
+                    memory_total_gb = 96,
+                    unified_memory = True,
+                    shared_memory_host_backed_gb = 64,
+                )
+            ],
+        },
+    )
     inventory = list(schedule._gpus())
     monkeypatch.setattr(schedule, "inventory", lambda *_: inventory)
     monkeypatch.setattr(llama_admission, "_QUEUES", {})
@@ -46,11 +59,13 @@ async def test_parallel_slots_and_waiting_for_the_same_weights(framework, monkey
         for account in ("alice", "bob", "alice"):
             reservation = queue.reserve(capacity = 2, config = llama_admission.LlamaAdmissionConfig())
             stack.callback(reservation.cancel)
-            chat = stack.enter_context(active_generations.ActiveGeneration(threading.Event(), account_id = account))
+            chat = stack.enter_context(
+                active_generations.ActiveGeneration(threading.Event(), account_id = account)
+            )
             chat.attach_reservation(reservation, llama)
         full = schedule.snapshot(None, [])
         first, second, waiting = full["jobs"]
-        gpu, = full["resources"]
+        (gpu,) = full["resources"]
         assert gpu["id"] == "gpu:3" and gpu["detail"] == "96 GiB shared"
         active, other = gpu["residents"]
         assert active["id"] == first["model_id"] == second["model_id"] == waiting["model_id"]
@@ -62,7 +77,9 @@ async def test_parallel_slots_and_waiting_for_the_same_weights(framework, monkey
         assert schedule.snapshot(None, [])["jobs"][0]["model_id"] == active["id"]
         private = schedule.snapshot("alice", [])
         assert "residents" not in framework[0]
-        assert "residents" not in private["resources"][0] and "_ordinal" not in private["resources"][0]
+        assert (
+            "residents" not in private["resources"][0] and "_ordinal" not in private["resources"][0]
+        )
         for secret in ("org/chat", second["id"], "model_id", "blocked_by", "12345"):
             assert secret not in repr(private)
 
@@ -89,8 +106,10 @@ async def test_kv_fifo_and_pending_grant_are_distinct():
 
 def test_device_conflict_fairness_and_handoff():
     queue = gpu_scheduler.Scheduler(clock = lambda: 10)
-    a, b, c = [gpu_scheduler._Job("video", name, frozenset({device}), False, 1)
-               for name, device in (("alice", 3), ("bob", 3), ("bob", 4))]
+    a, b, c = [
+        gpu_scheduler._Job("video", name, frozenset({device}), False, 1)
+        for name, device in (("alice", 3), ("bob", 3), ("bob", 4))
+    ]
     queue._jobs.extend([a, b, c])
     assert "priority" in queue.schedule(None)[1]["reason"]
     assert queue._claim(a) and queue._claim(c)
@@ -105,17 +124,22 @@ def test_device_conflict_fairness_and_handoff():
 
 def test_idle_diffusion_and_distinct_parallel_models(framework, monkeypatch):
     from core.inference import diffusion
+
     llama = server(12345)
     monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [llama])
     state = SimpleNamespace(repo_id = "/private/secret/image", device = "cuda", placed_ordinal = 0)
     monkeypatch.setattr(diffusion, "_diffusion_backend", SimpleNamespace(_state = state))
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"diffusion": None})
     monkeypatch.setattr(gpu_arbiter, "_media_needs", {"diffusion": {3: 4608}})
-    gpu, = schedule.snapshot(None, [])["resources"]
+    (gpu,) = schedule.snapshot(None, [])["resources"]
     chat, image = gpu["residents"]
     assert image["memory_gib"] == 4.5 and "secret" not in repr(gpu)
     assert image["memory_estimated"] is True
-    with active_generations.ActiveGeneration(threading.Event()) as active, schedule.image_request(), schedule.render_slot():
+    with (
+        active_generations.ActiveGeneration(threading.Event()) as active,
+        schedule.image_request(),
+        schedule.render_slot(),
+    ):
         active.attach_reservation(None, llama)
         first, second = schedule.snapshot(None, [])["jobs"]
         assert first["model_id"] == chat["id"] != image["id"] == second["model_id"]
@@ -133,9 +157,9 @@ async def test_parked_and_replaced_servers_do_not_claim_parallel_work(framework,
     try:
         with active_generations.ActiveGeneration(threading.Event()) as chat:
             chat.attach_reservation(reservation, llama)
-            before, = schedule.snapshot(None, [])["jobs"]
+            (before,) = schedule.snapshot(None, [])["jobs"]
             assert reservation.lease_nowait().park()
-            paused, = schedule.snapshot(None, [])["jobs"]
+            (paused,) = schedule.snapshot(None, [])["jobs"]
             assert "released" in paused["reason"] and "model_id" not in paused
             llama._process = SimpleNamespace(poll = lambda: None)
             llama._port += 1
@@ -153,9 +177,14 @@ def test_npu_chat_decision_and_lock_are_separate(monkeypatch):
     monkeypatch.setattr(schedule, "inventory", lambda owner, _: [{"id": "npu"}] if owner else [])
     model = SimpleNamespace(hf_repo = "C:\\private\\model", checkpoint = "secret")
     monkeypatch.setattr(npu_backend, "_backend", SimpleNamespace(loaded_model = model))
-    agent = SimpleNamespace(backend = laya_runtime.FASTFLOWLM, process = SimpleNamespace(poll = lambda: None))
+    agent = SimpleNamespace(
+        backend = laya_runtime.FASTFLOWLM, process = SimpleNamespace(poll = lambda: None)
+    )
     monkeypatch.setattr(laya_runtime, "_agent", agent)
-    with active_generations.ActiveGeneration(threading.Event(), resource_ids = ("npu",)), schedule.decision(True):
+    with (
+        active_generations.ActiveGeneration(threading.Event(), resource_ids = ("npu",)),
+        schedule.decision(True),
+    ):
         schedule.decision_wait("Waiting for the decision worker lock.")
         waiting = schedule.snapshot(None, [])
         chat, decision = waiting["jobs"]
@@ -208,14 +237,19 @@ def test_split_weights_are_priced_per_physical_card(monkeypatch):
 def test_gpu_wide_leases_and_waiting_video_are_selectable_by_resource(framework, monkeypatch):
     from routes import video
 
-    framework.extend([dict(id = "gpu:5", name = "Second", kind = "gpu"),
-                      dict(id = "npu", name = "NPU", kind = "npu")])
+    framework.extend(
+        [dict(id = "gpu:5", name = "Second", kind = "gpu"), dict(id = "npu", name = "NPU", kind = "npu")]
+    )
     queue = gpu_scheduler.Scheduler()
     monkeypatch.setattr(gpu_scheduler, "scheduler", queue)
-    queue._jobs.extend(gpu_scheduler._Job(kind, "alice", None, False, 1)
-                       for kind in ("training", "video", "export"))
+    queue._jobs.extend(
+        gpu_scheduler._Job(kind, "alice", None, False, 1)
+        for kind in ("training", "video", "export")
+    )
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"video": {5}})
-    monkeypatch.setattr(video, "video_schedule", lambda account: [schedule.job("clip", 1, "video", 2, 1)])
+    monkeypatch.setattr(
+        video, "video_schedule", lambda account: [schedule.job("clip", 1, "video", 2, 1)]
+    )
     for account in (None, "alice"):
         training, load, export, clip = schedule.snapshot(account, [])["jobs"]
         assert training["resource_ids"] == load["resource_ids"] == ["gpu:3", "gpu:5"]
@@ -226,7 +260,9 @@ def test_gpu_wide_leases_and_waiting_video_are_selectable_by_resource(framework,
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mlx", [True, False])
-async def test_standard_chat_tracks_worker_load_and_hides_private_metadata(framework, monkeypatch, mlx):
+async def test_standard_chat_tracks_worker_load_and_hides_private_metadata(
+    framework, monkeypatch, mlx
+):
     from core.inference import orchestrator
     from routes.inference import _TrackedCancel
 
@@ -234,8 +270,11 @@ async def test_standard_chat_tracks_worker_load_and_hides_private_metadata(frame
     process = SimpleNamespace(is_alive = lambda: True)
     name = "/private/secret/model"
     backend = SimpleNamespace(
-        _proc = process, load_generation = 1, active_model_name = name,
-        models = {name: {"is_mlx": mlx}}, _worker_load_settings = (process, {"hf_token": "secret"}),
+        _proc = process,
+        load_generation = 1,
+        active_model_name = name,
+        models = {name: {"is_mlx": mlx}},
+        _worker_load_settings = (process, {"hf_token": "secret"}),
     )
     monkeypatch.setattr(orchestrator, "_inference_backend", backend)
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {"chat": {3}})
@@ -244,9 +283,9 @@ async def test_standard_chat_tracks_worker_load_and_hides_private_metadata(frame
     await tracker.admit(standard = backend)
     try:
         full = schedule.snapshot(None, [])
-        row, = full["jobs"]
+        (row,) = full["jobs"]
         assert row["resource_ids"] == (["gpu:apple"] if mlx else ["gpu:3"])
-        resident, = full["resources"][int(mlx)]["residents"]
+        (resident,) = full["resources"][int(mlx)]["residents"]
         assert resident["id"] == row["model_id"]
         assert resident["name"] == ("MLX model" if mlx else "Transformers model")
         assert "secret" not in repr(full) and "alias" not in repr(full)
@@ -281,8 +320,11 @@ def test_kept_standard_workers_use_their_own_physical_devices(framework, monkeyp
     def worker(gpu):
         proc = SimpleNamespace(is_alive = lambda: True)
         return SimpleNamespace(
-            _proc = proc, load_generation = 1, active_model_name = "org/chat",
-            models = {"org/chat": {}}, _worker_load_settings = (proc, {"resolved_gpu_ids": [gpu]}),
+            _proc = proc,
+            load_generation = 1,
+            active_model_name = "org/chat",
+            models = {"org/chat": {}},
+            _worker_load_settings = (proc, {"resolved_gpu_ids": [gpu]}),
         )
 
     primary, extra = worker(7), worker(3)
@@ -311,12 +353,12 @@ def test_prompt_counting_is_waiting_before_stream_reservation(framework, monkeyp
     chat = active_generations.ActiveGeneration(threading.Event())
     chat.counting_prompt(llama)
     with chat:
-        pending, = schedule.snapshot(None, [])["jobs"]
+        (pending,) = schedule.snapshot(None, [])["jobs"]
         assert pending["state"] == "waiting" and pending["running_s"] is None
         assert pending["resource_ids"] == ["gpu:3"]
         assert "prompt" in pending["reason"]
         chat.attach_reservation(SimpleNamespace(admitted_at = 1), llama)
-        running, = schedule.snapshot(None, [])["jobs"]
+        (running,) = schedule.snapshot(None, [])["jobs"]
         assert running["id"] == pending["id"] and running["state"] == "running"
 
 
@@ -335,10 +377,19 @@ def test_fastflow_and_onnx_share_one_npu_with_distinct_residents(monkeypatch):
     monkeypatch.setitem(sys.modules, "test.encoder", adapter)
     queue = gpu_scheduler.Scheduler()
     monkeypatch.setattr(gpu_scheduler, "scheduler", queue)
-    queue._jobs.append(gpu_scheduler._Job(
-        "embedding", "alice", None, False, 1, running = True, claimed_at = 2,
-        npu = True, model = "org/encoder",
-    ))
+    queue._jobs.append(
+        gpu_scheduler._Job(
+            "embedding",
+            "alice",
+            None,
+            False,
+            1,
+            running = True,
+            claimed_at = 2,
+            npu = True,
+            model = "org/encoder",
+        )
+    )
     with active_generations.ActiveGeneration(threading.Event(), resource_ids = ("npu",)):
         snapshot = schedule.snapshot(None, [])
         [device] = snapshot["resources"]

@@ -1297,7 +1297,9 @@ def test_windows_rocm_shared_pool_requires_a_complete_record_matching(monkeypatc
 def combined_hip_heap(monkeypatch, tmp_path):
     """The 100 GiB HIP heap includes 8 GiB VRAM and 92 GiB GTT."""
     (tmp_path / "mem_info_gtt_total").write_text(str(_APU_GTT_TOTAL - _APU_CARVE_OUT))
-    monkeypatch.setattr(hw, "_rocm_linux_amdgpu_cards", lambda: [("0000:03:00.0", 0, str(tmp_path))])
+    monkeypatch.setattr(
+        hw, "_rocm_linux_amdgpu_cards", lambda: [("0000:03:00.0", 0, str(tmp_path))]
+    )
 
 
 @pytest.mark.parametrize(

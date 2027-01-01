@@ -373,7 +373,9 @@ class TestTheApuBudgetIsCappedByHostRam:
         return LlamaCppBackend._get_gpu_memory()
 
     @pytest.mark.parametrize("available, hip_free", [(15.25, 108.66), (9.01, 103.57)])
-    def test_the_8060s_gtt_pool_obeys_the_pods_remaining_ram(self, monkeypatch, available, hip_free):
+    def test_the_8060s_gtt_pool_obeys_the_pods_remaining_ram(
+        self, monkeypatch, available, hip_free
+    ):
         gib = 1024**3
         torch = _fake_torch("7.2", ["gfx1151"])
         torch.cuda.mem_get_info = lambda i: (int(hip_free * gib), 112 * gib)
@@ -505,7 +507,9 @@ class TestTheLinuxCarveOutReader:
             "_linux_apu_carve_out_free_mib",
             staticmethod(lambda **kw: _REAL_LINUX_CARVE_OUT_READER(str(tmp_path), **kw)),
         )
-        rows = TestTheApuBudgetIsCappedByHostRam._probe(monkeypatch, "gfx1151", 24 * 1024, 10 * 1024)
+        rows = TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", 24 * 1024, 10 * 1024
+        )
         assert rows == [(0, expected_gib * 1024, 0)]
 
     @pytest.mark.parametrize(
@@ -569,9 +573,12 @@ class TestTheLinuxCarveOutReader:
     )
     def test_off_bare_metal_linux_is_none(self, monkeypatch, tmp_path, platform, wsl):
         self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
-        assert self._read(
-            monkeypatch, tmp_path, platform = platform, wsl = wsl, hip_total_bytes = 96 * self._GIB
-        ) is None
+        assert (
+            self._read(
+                monkeypatch, tmp_path, platform = platform, wsl = wsl, hip_total_bytes = 96 * self._GIB
+            )
+            is None
+        )
 
     @pytest.mark.parametrize(
         "env",

@@ -1087,6 +1087,7 @@ class TestExplicitPickWithoutTorchKernels(unittest.TestCase):
 
 
 class TestPreSpawnGpuResolution(_GpuCacheResetMixin, unittest.TestCase):
+    @patch.object(_hw_module, "DEVICE", DeviceType.CUDA)
     def test_training_backend_resolves_explicit_gpu_ids_before_spawn(self):
         backend = TrainingBackend()
 
@@ -1128,6 +1129,7 @@ class TestPreSpawnGpuResolution(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(config["resolved_gpu_ids"], [1, 2])
         self.assertEqual(config["gpu_selection"]["selection_mode"], "explicit")
 
+    @patch.object(_hw_module, "DEVICE", DeviceType.CUDA)
     def test_training_backend_auto_selects_gpu_ids_when_omitted(self):
         backend = TrainingBackend()
 
@@ -1169,6 +1171,7 @@ class TestPreSpawnGpuResolution(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(config["resolved_gpu_ids"], [0, 1])
         self.assertEqual(config["gpu_selection"]["selection_mode"], "auto")
 
+    @patch.object(_hw_module, "DEVICE", DeviceType.XPU)
     def test_training_backend_swaps_bitsandbytes_optimizers_on_xpu(self):
         class DummyProcess:
             pid = 12345
@@ -1221,6 +1224,7 @@ class TestPreSpawnGpuResolution(_GpuCacheResetMixin, unittest.TestCase):
                     XPU_SAFE_OPTIMIZER,
                 )
 
+    @patch.object(_hw_module, "DEVICE", DeviceType.CUDA)
     def test_training_backend_preserves_uuid_parent_visibility_in_auto_mode(self):
         backend = TrainingBackend()
 
@@ -1768,7 +1772,9 @@ class TestRouteErrors(unittest.TestCase):
             ),
             patch(
                 "core.export.get_export_backend",
-                return_value = SimpleNamespace(current_checkpoint = None),
+                return_value = SimpleNamespace(
+                    current_checkpoint = None, is_export_active = lambda: False
+                ),
             ),
         ):
             with self.assertRaises(HTTPException) as exc_info:
@@ -1901,7 +1907,9 @@ class TestRouteErrors(unittest.TestCase):
             ),
             patch(
                 "core.export.get_export_backend",
-                return_value = SimpleNamespace(current_checkpoint = None),
+                return_value = SimpleNamespace(
+                    current_checkpoint = None, is_export_active = lambda: False
+                ),
             ),
         ):
             with self.assertRaises(HTTPException) as exc_info:
@@ -1960,7 +1968,9 @@ class TestRouteErrors(unittest.TestCase):
             patch.object(inference_route, "_hf_offline_if_unreachable", nullcontext),
             patch(
                 "core.export.get_export_backend",
-                return_value = SimpleNamespace(current_checkpoint = None),
+                return_value = SimpleNamespace(
+                    current_checkpoint = None, is_export_active = lambda: False
+                ),
             ),
         ):
             with self.assertRaises(HTTPException) as exc_info:
@@ -2021,7 +2031,9 @@ class TestRouteErrors(unittest.TestCase):
             patch.object(inference_route, "_hf_offline_if_unreachable", nullcontext),
             patch(
                 "core.export.get_export_backend",
-                return_value = SimpleNamespace(current_checkpoint = None),
+                return_value = SimpleNamespace(
+                    current_checkpoint = None, is_export_active = lambda: False
+                ),
             ),
         ):
             with self.assertRaises(HTTPException) as exc_info:

@@ -800,7 +800,9 @@ async def load_video_model_gated(
                 swap.close()
                 raise
             status_dict = await schedule_load(
-                VIDEO, _acquire_and_begin, fit_kwargs,
+                VIDEO,
+                _acquire_and_begin,
+                fit_kwargs,
                 check = lambda: raise_if_load_cancelled(_VIDEO_LOAD_CANCELLED),
                 cleanup = swap.close,
             )
@@ -3662,10 +3664,9 @@ def video_schedule(account):
     clips = video_module.scheduled_clips() if video_module is not None else []
     now = _time.time()
     rows = {
-        (entry.account.account_id, entry.id): job(
-            "video", entry.id, "video", now, entry.created_at
-        )
-        for entry in queued if account is None or entry.account.account_id == account
+        (entry.account.account_id, entry.id): job("video", entry.id, "video", now, entry.created_at)
+        for entry in queued
+        if account is None or entry.account.account_id == account
     }
     for owner, key, submitted, start, encoding in clips:
         if account is None or owner == account:

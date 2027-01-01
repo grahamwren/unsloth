@@ -706,7 +706,7 @@ def test_backend_entry_points_run_under_their_budget_scope():
         (
             DiffusionBackend,
             "image",
-            ("begin_load", "_run_load", "download_plan", "load_pipeline"),
+            ("begin_load", "_run_load_inner", "download_plan", "load_pipeline"),
             ("generate",),
         ),
         (

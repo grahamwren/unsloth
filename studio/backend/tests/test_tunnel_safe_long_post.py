@@ -366,7 +366,9 @@ def _stub_unsloth_load_over_a_resident_gguf(route, monkeypatch, *, teardown):
     )
     monkeypatch.setattr(route, "_resolve_loaded_trust_remote_code", lambda *a, **k: False)
     monkeypatch.setattr(
-        core.export, "get_export_backend", lambda: SimpleNamespace(current_checkpoint = None)
+        core.export,
+        "get_export_backend",
+        lambda: SimpleNamespace(current_checkpoint = None, is_export_active = lambda: False),
     )
     monkeypatch.setattr(kw, "note_model_loaded", lambda *a, **k: None)
     monkeypatch.setattr(

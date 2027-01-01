@@ -270,7 +270,12 @@ def test_every_in_process_load_hands_over_first(module, cls):
         (Path(__file__).parent.parent / "core/inference" / f"{module}.py").read_text("utf-8")
     )
     backend = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
-    load = next(n for n in backend.body if isinstance(n, ast.FunctionDef) and n.name == "_run_load")
+    load = next(
+        n
+        for n in backend.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name == ("_run_load_inner" if module == "diffusion" else "_run_load")
+    )
     calls = [
         (n.lineno, getattr(n.func, "id", ""))
         for n in ast.walk(load)

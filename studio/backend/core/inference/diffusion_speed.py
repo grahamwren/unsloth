@@ -1664,8 +1664,9 @@ def _compile_repeated_blocks(
         )
         try:
             offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
-            with load_stage("compilation"), _once_per_prompt_blocks_eager(
-                transformer, logger, offloaded = bool(offloaded)
+            with (
+                load_stage("compilation"),
+                _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)),
             ):
                 transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled

@@ -890,8 +890,11 @@ class ReplicaPool:
             if self.closed:
                 return ()
             return tuple(
-                lane.backend._state for lane in self.lanes
-                if lane.status == "ready" and lane.server is not None and lane.server.is_alive()
+                lane.backend._state
+                for lane in self.lanes
+                if lane.status == "ready"
+                and lane.server is not None
+                and lane.server.is_alive()
                 and getattr(lane.backend, "_state", None) is not None
             )
 

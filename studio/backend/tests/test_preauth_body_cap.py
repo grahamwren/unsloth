@@ -111,7 +111,11 @@ def _drive(
     return status, seen
 
 
-def _session_token(secret = _SECRET, subject = "alice", **claims):
+def _session_token(
+    secret = _SECRET,
+    subject = "alice",
+    **claims,
+):
     exp = datetime.now(timezone.utc) + timedelta(minutes = 5)
     return jwt.encode({"sub": subject, "exp": exp, **claims}, secret, algorithm = "HS256")
 

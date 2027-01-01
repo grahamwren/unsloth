@@ -5217,6 +5217,7 @@ class TestGgufVisionToolRouting:
         self, monkeypatch
     ):
         import routes.inference as inf_mod
+
         async def _run():
             class Request(self._Request):
                 app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
@@ -5283,6 +5284,7 @@ class TestGgufVisionToolRouting:
     @pytest.mark.parametrize("disconnect", ["before_body", "waiting", "close"])
     def test_standard_gguf_stream_disconnect_cleans_tracker(self, monkeypatch, disconnect):
         import routes.inference as inf_mod
+
         async def _run():
             cancel_id = "standard-stream-close-cleanup"
 
@@ -6176,6 +6178,7 @@ class TestGgufVisionToolRouting:
 
     def test_standard_gguf_non_streaming_admission_timeout_before_generation(self, monkeypatch):
         import routes.inference as inf_mod
+
         async def _run():
             class Request(self._Request):
                 app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
@@ -6230,6 +6233,7 @@ class TestGgufVisionToolRouting:
         self, monkeypatch
     ):
         import routes.inference as inf_mod
+
         async def _run():
             class Request(self._Request):
                 app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))

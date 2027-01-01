@@ -293,7 +293,11 @@ def _start_next_run(monkeypatch, b):
         ),
         patch(
             "core.export.get_export_backend",
-            return_value = type("ExportBackend", (), {"current_checkpoint": None})(),
+            return_value = type(
+                "ExportBackend",
+                (),
+                {"current_checkpoint": None, "is_export_active": lambda self: False},
+            )(),
         ),
     ):
         response = asyncio.run(rt.start_training(request, current_subject = "t"))

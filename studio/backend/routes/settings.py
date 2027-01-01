@@ -2044,7 +2044,6 @@ def _systemone_response(request: Request) -> SystemOneSettingsResponse:
 def _can_share_decision_models(request: Request) -> bool:
     from auth.authentication import request_admitted_without_credential
     from core.inference.load_policy import LoadPolicy, current_load_policy
-
     return (
         is_owner_context()
         and current_load_policy() is LoadPolicy.ANY
@@ -2156,7 +2155,6 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
         )
         if payload.model and payload.backend:
             from core.systemone import catalog, laya_runtime
-
             entry = catalog.CHECKPOINTS.get(payload.model)
             if entry and (reason := laya_runtime.variant_error(entry, payload.backend)):
                 raise ValueError(reason)
@@ -2177,14 +2175,18 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
 def _check_systemone_expectations(payload: SystemOneSettingsPayload) -> None:
     from core.systemone import catalog, selection
     changed = (
-        payload.expected_enabled_models is not None
-        and selection.enabled_models() != payload.expected_enabled_models
-    ) or (
-        payload.expected_enabled is not None
-        and systemone_settings.get_enabled() != payload.expected_enabled
-    ) or (
-        payload.expected_model is not None
-        and catalog.default_checkpoint().name != payload.expected_model
+        (
+            payload.expected_enabled_models is not None
+            and selection.enabled_models() != payload.expected_enabled_models
+        )
+        or (
+            payload.expected_enabled is not None
+            and systemone_settings.get_enabled() != payload.expected_enabled
+        )
+        or (
+            payload.expected_model is not None
+            and catalog.default_checkpoint().name != payload.expected_model
+        )
     )
     if changed:
         raise HTTPException(status_code = 409, detail = "Decision API settings changed. Try again.")
@@ -2201,6 +2203,7 @@ def get_systemone_settings(
 async def _prepare_systemone_settings(payload: SystemOneSettingsPayload, request: Request) -> None:
     from core.systemone import catalog
     from routes.systemone import refresh_listed_decision_models
+
     if payload.enabled_models is not None or payload.expected_enabled_models is not None:
         if not await asyncio.to_thread(_can_share_decision_models, request):
             raise HTTPException(status_code = 403, detail = "Only the owner can share Decision models.")
@@ -2276,7 +2279,6 @@ async def list_systemone_connections(
 @_owner_settings_router.get("/systemone/catalog")
 def decision_catalog(current_subject: str = Depends(get_current_subject)) -> list[DecisionVariant]:
     from core.systemone.laya_runtime import hub_variants
-
     return [
         DecisionVariant(
             name = model.name,

@@ -538,7 +538,7 @@ _ORDERED = [
             "_repo_is_in_the_hub_cache(ref) is not True",
             "validate_load_request",
             "_note_load_fetched_with_a_request_token(_ref",
-            "status_dict = await asyncio.to_thread(",
+            "status_dict = await schedule_load(",
         ],
     ),
     (

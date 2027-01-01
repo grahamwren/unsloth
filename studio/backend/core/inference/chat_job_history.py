@@ -61,8 +61,14 @@ class _Outcome:
             self.finish()
             return
         # Normal token chunks need no JSON decoding. Never persist the payload.
-        if '"error"' not in data and '"response.' not in data and (
-            '"finish_reason"' not in data or '"finish_reason":null' in data or '"finish_reason": null' in data
+        if (
+            '"error"' not in data
+            and '"response.' not in data
+            and (
+                '"finish_reason"' not in data
+                or '"finish_reason":null' in data
+                or '"finish_reason": null' in data
+            )
         ):
             return
         try:
@@ -164,6 +170,7 @@ def track(run):
             response.body_iterator = _ChatStream(response.body_iterator, outcome)
             cleanup = getattr(response, "_unstarted_cleanup", None)
             if cleanup is not None:
+
                 async def unstarted():
                     outcome.finish(asyncio.CancelledError())
                     await cleanup()

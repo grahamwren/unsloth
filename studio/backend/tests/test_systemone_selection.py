@@ -42,7 +42,9 @@ def store(monkeypatch):
     monkeypatch.setattr(laya_runtime, "is_cached", lambda c: True)
     monkeypatch.setattr(laya_runtime, "effective_backend", lambda c: (c.backend, None))
     monkeypatch.setattr(
-        laya_runtime, "input_modalities", lambda c: ["text", "image"] if c.name == OMNI else ["text"]
+        laya_runtime,
+        "input_modalities",
+        lambda c: ["text", "image"] if c.name == OMNI else ["text"],
     )
     monkeypatch.setattr(laya_runtime, "unload", lambda: pytest.fail("sharing must not evict"))
     monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda r: False)
@@ -60,7 +62,12 @@ def client(store):
         yield client
 
 
-def post(client, model, account = MANAGED, **extra):
+def post(
+    client,
+    model,
+    account = MANAGED,
+    **extra,
+):
     body = {"model": model, "state": "x", "questions": {"ok": {"type": "noul"}}, **extra}
     return run_as(account, client.post, "/v1/systemone", json = body)
 
@@ -207,10 +214,17 @@ def test_disabled_api_has_no_models_or_inference(client, calls, store):
     assert calls == []
 
 
-@pytest.mark.parametrize("media", [
-    {"audio": ["data:audio/wav;base64,YQ=="]},
-    {"images": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]},
-])
+@pytest.mark.parametrize(
+    "media",
+    [
+        {"audio": ["data:audio/wav;base64,YQ=="]},
+        {
+            "images": [
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            ]
+        },
+    ],
+)
 def test_unsupported_media_is_rejected_before_a_transition(client, calls, media):
     assert post(client, TEXT, **media).status_code == 400
     assert calls == []
@@ -253,7 +267,9 @@ def test_private_or_removed_entries_never_reach_discovery(client, store, calls):
     assert calls == []
 
 
-def test_unsupported_runtime_disappears_without_dropping_owner_preference(client, monkeypatch, calls):
+def test_unsupported_runtime_disappears_without_dropping_owner_preference(
+    client, monkeypatch, calls
+):
     patch = {"enabled_models": [OMNI]}
     assert client.put(SETTINGS, json = patch).is_success
     monkeypatch.setattr(laya_runtime, "effective_backend", lambda c: (None, "no NPU"))

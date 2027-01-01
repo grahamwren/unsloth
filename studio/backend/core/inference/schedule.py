@@ -24,12 +24,18 @@ _ID_KEY = os.urandom(32)
 
 
 def _opaque(source, identity):
-    return hashlib.blake2s(
-        f"{source}:{identity}".encode(), key = _ID_KEY, digest_size = 16
-    ).hexdigest()
+    return hashlib.blake2s(f"{source}:{identity}".encode(), key = _ID_KEY, digest_size = 16).hexdigest()
 
 
-def job(source, identity, kind, now, submitted, started = None, resources = ()):
+def job(
+    source,
+    identity,
+    kind,
+    now,
+    submitted,
+    started = None,
+    resources = (),
+):
     return {
         "id": _opaque(source, identity),
         "kind": kind,
@@ -111,10 +117,11 @@ def inventory(include_npu, minute):
     if include_npu:
         try:
             from utils.hardware.npu import detect_amd_npu
-
             hardware = detect_amd_npu()
             if hardware.get("present"):
-                resources.append({"id": "npu", "kind": "npu", "name": hardware.get("name") or "AMD NPU"})
+                resources.append(
+                    {"id": "npu", "kind": "npu", "name": hardware.get("name") or "AMD NPU"}
+                )
         except Exception as exc:
             logger.debug("Schedule NPU inventory unavailable: %s", exc)
     return resources
@@ -127,7 +134,12 @@ _lock = threading.Lock()
 
 
 @contextmanager
-def running(kind, resources = (), *, waiting = False):
+def running(
+    kind,
+    resources = (),
+    *,
+    waiting = False,
+):
     """Work without a scheduler lease, held until the actual worker exits."""
     key = os.urandom(16).hex()
     with _lock:
@@ -172,7 +184,13 @@ def decision_executing(active):
         _set_executing((key,), active)
 
 
-def _set_executing(keys, active, *, part = None, backend = None):
+def _set_executing(
+    keys,
+    active,
+    *,
+    part = None,
+    backend = None,
+):
     if not keys:
         return
     with _lock:
@@ -252,7 +270,9 @@ def _direct_jobs(account, renders = None):
             elif waits.get(key):
                 row["reason"] = waits[key]
         elif kind == "diffusion":
-            row["reason"] = "Waiting for a render slot." if start is None else "Render slot acquired."
+            row["reason"] = (
+                "Waiting for a render slot." if start is None else "Render slot acquired."
+            )
         result.append(row)
     return result
 
@@ -292,7 +312,13 @@ def _resident(kind, instance, repo, fallback):
     return {"id": _load_id(kind, instance), "name": name}
 
 
-def _publish(resources, resident, footprint, *, estimated = False):
+def _publish(
+    resources,
+    resident,
+    footprint,
+    *,
+    estimated = False,
+):
     for key, memory in footprint.items():
         if key in resources:
             entry = resident.copy()
@@ -316,8 +342,7 @@ def _standard_residents(resources, devices, servers, owner):
     loaded = [backend for backend in backends if getattr(backend, "active_model_name", None)]
     # CHAT is a union across slots. It cannot place one worker among several.
     if len(loaded) != 1 or any(
-        getattr(server, "_gpu_offload_active", None) is not False
-        for server in servers
+        getattr(server, "_gpu_offload_active", None) is not False for server in servers
     ):
         devices = None
     result = {}
@@ -427,7 +452,8 @@ def _media_devices(state, devices, resources, ordinals):
     if ids:
         return list(dict.fromkeys(ids))
     if "gpu:apple" in resources and (
-        devices == {0} or getattr(state, "device", None) in ("mps", "mlx")
+        devices == {0}
+        or getattr(state, "device", None) in ("mps", "mlx")
         or type(state).__module__ == "core.inference.mlx_diffusion_backend"
     ):
         return ["gpu:apple"]
@@ -464,16 +490,29 @@ def _npu_residents(resources, chats, direct, leases):
         _publish(resources, resident, {"npu": None})
         for row in chats:
             if row["resource_ids"] == ["npu"]:
-                row.update(model_id = resident["id"], model_label = resident["name"], reason = "Using the NPU model.")
+                row.update(
+                    model_id = resident["id"],
+                    model_label = resident["name"],
+                    reason = "Using the NPU model.",
+                )
 
     runtime = sys.modules.get("core.systemone.laya_runtime")
     agent = getattr(runtime, "_agent", None)
-    if agent is not None and runtime._is_flm(agent) and agent.process is not None and agent.process.poll() is None:
+    if (
+        agent is not None
+        and runtime._is_flm(agent)
+        and agent.process is not None
+        and agent.process.poll() is None
+    ):
         resident = _resident("decision", agent, None, "NPU decision model")
         resident["runtime"] = "FastFlowLM"
         _publish(resources, resident, {"npu": None})
         for row in direct:
-            if row["kind"] == "decision" and row["resource_ids"] == ["npu"] and row["state"] == "running":
+            if (
+                row["kind"] == "decision"
+                and row["resource_ids"] == ["npu"]
+                and row["state"] == "running"
+            ):
                 row.update(model_id = resident["id"], model_label = resident["name"])
 
     from core.inference import npu_adapters
@@ -484,8 +523,10 @@ def _npu_residents(resources, chats, direct, leases):
         _publish(resources, resident, {"npu": None})
         for row in leases:
             if (
-                row["resource_ids"] == ["npu"] and row["state"] == "running"
-                and row["kind"] == kind and row.get("model_label") == resident["name"]
+                row["resource_ids"] == ["npu"]
+                and row["state"] == "running"
+                and row["kind"] == kind
+                and row.get("model_label") == resident["name"]
             ):
                 row["model_id"] = resident["id"]
 
@@ -498,7 +539,9 @@ def _parallel_reasons(jobs):
         shared = any(j["model_id"] == row["model_id"] for j in peers)
         different = any(j["model_id"] != row["model_id"] for j in peers)
         if shared and different:
-            row["reason"] = "Running with shared weights alongside a different model on this device."
+            row["reason"] = (
+                "Running with shared weights alongside a different model on this device."
+            )
         elif shared:
             row["reason"] = "Running in parallel with shared model weights."
         elif different:
@@ -544,9 +587,9 @@ def _place_media(kind, active, renders, preparing, devices, resources, ordinals,
 
     for row in active:
         lanes = assignments[row["id"]]
-        row["resource_ids"] = list(dict.fromkeys(
-            key for lane in lanes for key in locations.get(lane, ())
-        ))
+        row["resource_ids"] = list(
+            dict.fromkeys(key for lane in lanes for key in locations.get(lane, ()))
+        )
         if row["id"] in preparing:
             continue
         if len(lanes) > 1:
@@ -557,7 +600,6 @@ def _place_media(kind, active, renders, preparing, devices, resources, ordinals,
             row.update(model_id = resident["id"], model_label = resident["name"])
             if len(busy.intersection(published)) > 1:
                 row["reason"] = "Rendering in parallel on separate model replicas."
-
 
     return list(dict.fromkeys(key for lane in published for key in locations.get(lane, ())))
 
@@ -571,7 +613,9 @@ def _image_load_job(account):
         or (account is not None and load.account_id != account)
     ):
         return None
-    row = job("image-load", load.started, "image-load", time.monotonic(), load.started, load.started)
+    row = job(
+        "image-load", load.started, "image-load", time.monotonic(), load.started, load.started
+    )
     if load.cancel_started is not None:
         row["reason"] = (
             "Cancelling image load. Worker or cleanup is still busy. Restart Studio if it remains stuck."
@@ -616,7 +660,8 @@ def snapshot(account, image_queue):
             for row in jobs:
                 # One tagger can be loaded on both devices after an auto fallback.
                 if (
-                    row.get("model_label") == resident["name"] and row["state"] == "running"
+                    row.get("model_label") == resident["name"]
+                    and row["state"] == "running"
                     and row["resource_ids"] == list(footprint)
                 ):
                     row["model_id"] = resident["id"]
@@ -648,10 +693,13 @@ def snapshot(account, image_queue):
     preparing = {row["id"] for row in image_queue if row["id"] not in renders}
     for kind in ("video", "diffusion"):
         active = [
-            row for row in media
+            row
+            for row in media
             if row["kind"] == kind and row["state"] == "running" and not row["resource_ids"]
         ]
-        targets = _place_media(kind, active, renders, preparing, placement.get(kind), by_id, ordinals, owner)
+        targets = _place_media(
+            kind, active, renders, preparing, placement.get(kind), by_id, ordinals, owner
+        )
         # A waiter can use any ready lane. It does not hold that lane's weights yet.
         for row in media:
             if row["kind"] == kind and row["state"] == "waiting" and not row["resource_ids"]:
@@ -665,4 +713,8 @@ def snapshot(account, image_queue):
         row["resource_ids"] = [key for key in row["resource_ids"] if key in by_id]
     if owner:
         _parallel_reasons(jobs)
-    return {"jobs": jobs, "resources": resources, "scope": "instance" if account is None else "account"}
+    return {
+        "jobs": jobs,
+        "resources": resources,
+        "scope": "instance" if account is None else "account",
+    }

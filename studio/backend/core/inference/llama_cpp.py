@@ -1641,7 +1641,9 @@ _MODEL_BUFFER_RE = re.compile(
     r"\b([A-Za-z][^\s=]*)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
 # A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. A dry run can repeat it.
-_LAZY_TENSOR_RE = re.compile(r"\btensor (?P<name>\S+) \(size = (?P<mib>\d+) MiB\) lazy read enabled")
+_LAZY_TENSOR_RE = re.compile(
+    r"\btensor (?P<name>\S+) \(size = (?P<mib>\d+) MiB\) lazy read enabled"
+)
 # --fit's verdict per device, e.g. "- CUDA0 (NVIDIA GeForce RTX 3090): 31 layers ( 8 overflowing), 22815 MiB used".
 # An overflowing layer keeps its MoE experts (or part of a layer) out of that device's memory.
 _FIT_DEVICE_RE = re.compile(
@@ -32022,7 +32024,14 @@ class LlamaCppBackend:
             return False
 
     def _linux_apu_advisory_credit(
-        self, model_size, model_path, rows, cmd, env, *, cpu_child = False
+        self,
+        model_size,
+        model_path,
+        rows,
+        cmd,
+        env,
+        *,
+        cpu_child = False,
     ) -> int:
         """Weight bytes a native Linux APU can place outside MemAvailable. For notices only:
         Auto may still spill layers, so keep the original host-only paging and lock guards."""
@@ -37763,7 +37772,12 @@ class LlamaCppBackend:
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
 
-    def _record_load_warning(self, message: Optional[str], *, defer_log: bool = False) -> None:
+    def _record_load_warning(
+        self,
+        message: Optional[str],
+        *,
+        defer_log: bool = False,
+    ) -> None:
         """Logs and keeps the notice for the route; never raises, as these replace refusals; first notice wins, since it priced the whole pool."""
         if not message:
             return
@@ -63568,7 +63582,9 @@ class LlamaCppBackend:
                     _apu_ram_msg = _ram_msg
                     # Linux needs the final placement and managed-allocation environment.
                     _linux_apu_notice = (
-                        bool(_ram_msg) and _apu_ram_part == "APU" and sys.platform.startswith("linux")
+                        bool(_ram_msg)
+                        and _apu_ram_part == "APU"
+                        and sys.platform.startswith("linux")
                     )
                     if not _linux_apu_notice:
                         self._record_load_warning(_ram_msg, defer_log = True)
@@ -67633,7 +67649,12 @@ class LlamaCppBackend:
                     _paged_headroom.extend(flags)
                     return _paged_headroom
 
-                def _finish_ram_notices(rows, avail, *, cpu_child = False):
+                def _finish_ram_notices(
+                    rows,
+                    avail,
+                    *,
+                    cpu_child = False,
+                ):
                     # An iGPU turns both auto modes off. Paging can explicitly turn lazy
                     # reads back on after the guard has priced the eager launch.
                     nonlocal _apu_ram_msg, _apu_resident_model_size, _host_ram_msg
@@ -67687,6 +67708,7 @@ class LlamaCppBackend:
                     return _paged_lazy
 
                 _paged_lazy = []
+
                 def _unmapped_cannot_finish(argv: list, rows, auto_unmapped: bool) -> bool:
                     # Windows does not overcommit: past the commit limit the load fails, whatever RAM is free.
                     return _commit_bound_spill or bool(
@@ -67753,9 +67775,10 @@ class LlamaCppBackend:
                                 },
                                 self._llama_server_growth_bytes(prompt, 0),
                             )
-                            fits = peak is not None and peak <= (
-                                available - _HOST_RAM_HEADROOM_MIB
-                            ) * 1024**2
+                            fits = (
+                                peak is not None
+                                and peak <= (available - _HOST_RAM_HEADROOM_MIB) * 1024**2
+                            )
                     if not fits:
                         reason = _neighbor_shortfall
                         if _paged_lazy:
@@ -72041,9 +72064,7 @@ class LlamaCppBackend:
                     and (self._last_load_warning or "").startswith(_apu_ram_msg)
                     and self.disk_table_mib
                 ):
-                    weights_mib = (
-                        self.gpu_weights_mib + self.host_weights_mib - self.disk_table_mib
-                    )
+                    weights_mib = self.gpu_weights_mib + self.host_weights_mib - self.disk_table_mib
                     resident = _apu_resident_model_size
                     summary = f"Loaded {weights_mib / 1024:.1f} GiB of model weights."
                     if resident == model_size:

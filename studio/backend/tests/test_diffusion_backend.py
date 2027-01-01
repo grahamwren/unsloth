@@ -2994,7 +2994,9 @@ def test_rejected_unload_preserves_pending_work(fake_runtime, monkeypatch, reaso
     from hub.services.models import account_access
 
     backend = DiffusionBackend()
-    pending = object()
+    from core.inference.diffusion import _LoadingState
+
+    pending = _LoadingState("pending", "pending")
     backend._loading = pending
     active = threading.Event()
     backend._active_generate_cancel = active
@@ -16361,7 +16363,9 @@ def test_image_load_stages_are_exclusive_bounded_and_isolated(monkeypatch):
                 assert backend.load_progress()["stage_elapsed_s"] == 2
         old.stages.transition("/untrusted/path")
         assert backend.load_progress()["stage_timings_s"] == {
-            "preparing": 0, "reading_weights": 100, "loading_pipeline": 50,
+            "preparing": 0,
+            "reading_weights": 100,
+            "loading_pipeline": 50,
         }
         backend._loading = _LoadingState("s", "s", expected_bytes = 4, finalized_scan = (4, 4))
         with stages.load_stage("compilation"):
@@ -16377,7 +16381,9 @@ def test_image_ready_keeps_frozen_timings(monkeypatch):
     def publish(backend):
         backend._publish_state_locked(_LoadState(object(), None, "r", "b", "cpu", "float32", False))
 
-    backend = _run_te_load(monkeypatch, publish, repo_id = "Qwen/Qwen-Image-2.1", model_kind = "pipeline")
+    backend = _run_te_load(
+        monkeypatch, publish, repo_id = "Qwen/Qwen-Image-2.1", model_kind = "pipeline"
+    )
     ready = backend.load_progress()
     assert ready["phase"] == ready["load_stage"] == "ready"
     assert "loading_pipeline" in ready["stage_timings_s"]
@@ -16398,7 +16404,7 @@ def test_image_worker_watchdog_observes_real_stages_and_closes(monkeypatch):
         backend._publish_state_locked(_LoadState(object(), None, "r", "b", "cpu", "float32", False))
 
     _run_te_load(monkeypatch, publish, repo_id = repo, model_kind = "pipeline")
-    (watch, phase, worker), = observed
+    ((watch, phase, worker),) = observed
     assert phase == "reading_weights" and worker is threading.current_thread()
     watch._monitor.join(2)
     assert not watch._monitor.is_alive()

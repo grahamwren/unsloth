@@ -47,15 +47,18 @@ async def _require_installation_owner(current_subject: str = Depends(get_current
 
 
 def _require_download_owner(
-    request: Request, model_id: str, _owner = Depends(_require_installation_owner)
+    request: Request,
+    model_id: str,
+    _owner = Depends(_require_installation_owner),
 ) -> None:
     from auth.authentication import request_admitted_without_credential
     from core.inference.load_policy import LoadPolicy, current_load_policy
-
     if model_id in FLM_MINIMUM and (
         current_load_policy() is not LoadPolicy.ANY or request_admitted_without_credential(request)
     ):
-        raise HTTPException(status_code = 403, detail = "Sign in as owner to manage decision downloads.")
+        raise HTTPException(
+            status_code = 403, detail = "Sign in as owner to manage decision downloads."
+        )
 
 
 class _Download:
@@ -250,9 +253,7 @@ async def follow_npu_download(model_id: str):
     return _event_stream(job)
 
 
-@router.post(
-    "/models/{model_id}/download/cancel", dependencies = [Depends(_require_download_owner)]
-)
+@router.post("/models/{model_id}/download/cancel", dependencies = [Depends(_require_download_owner)])
 async def cancel_npu_download(model_id: str):
     """Stop the running pull at its next chunk; its partial files stay, so Download resumes."""
     with _downloads_lock:

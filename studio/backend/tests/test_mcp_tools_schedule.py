@@ -24,7 +24,13 @@ TAGGERS = ("GET", schedule.IMAGE_MODEL_ROUTES["tagging"])
 SEGMENTERS = ("GET", schedule.IMAGE_MODEL_ROUTES["segmentation"])
 
 
-def _job(id, kind, state, resources = ("gpu:0",), **fields):
+def _job(
+    id,
+    kind,
+    state,
+    resources = ("gpu:0",),
+    **fields,
+):
     running = 5.0 if state == "running" else None
     row = {"id": id, "kind": kind, "state": state, "age_s": 9.0, "running_s": running}
     return {**row, "resource_ids": list(resources), **fields}
@@ -66,7 +72,12 @@ PAYLOADS = {
 }
 
 
-def _call(monkeypatch, name, args = None, overrides = None):
+def _call(
+    monkeypatch,
+    name,
+    args = None,
+    overrides = None,
+):
     result, studio = run_tool(monkeypatch, {**PAYLOADS, **(overrides or {})}, name, args)
     assert result["isError"] is False, result
     return result["structuredContent"], studio
@@ -196,7 +207,9 @@ def test_readings_join_only_on_physical_indexes():
     assert schedule.memory_of({"id": "gpu:0"}) == (None, None)
 
 
-@pytest.mark.parametrize("payload", [{}, {"jobs": None, "resources": "x"}, {"jobs": [1, {"id": 2}]}])
+@pytest.mark.parametrize(
+    "payload", [{}, {"jobs": None, "resources": "x"}, {"jobs": [1, {"id": 2}]}]
+)
 def test_malformed_schedules_read_as_empty(monkeypatch, payload):
     overrides = {SCHEDULE: payload, CHAT: {}}
     assert _call(monkeypatch, "list_jobs", overrides = overrides)[0]["jobs"] == []

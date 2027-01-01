@@ -54,7 +54,7 @@ class ProbeTests(unittest.TestCase):
             )
 
     def test_native_sampling_optional(self):
-        with patch.object(probe, "native_stacks", side_effect=PermissionError):
+        with patch.object(probe, "native_stacks", side_effect = PermissionError):
             self.assertEqual(probe.safe_native_stacks(1), {"capture": "unavailable", "stacks": []})
 
     def test_unreaped_worker_preserves_output_and_stops_matrix(self):
@@ -62,12 +62,15 @@ class ProbeTests(unittest.TestCase):
         import io
 
         def simulate_timeout(proc):
-            proc.wait(timeout=5)
+            proc.wait(timeout = 5)
             raise subprocess.TimeoutExpired("worker", 2)
 
         output = io.StringIO()
-        with patch.object(probe, "kill_group", simulate_timeout), patch.object(probe.sys, "argv", ["probe"]), patch("sys.stdout", output), patch.object(
-            probe, "HERE", probe.Path(os.devnull)
+        with (
+            patch.object(probe, "kill_group", simulate_timeout),
+            patch.object(probe.sys, "argv", ["probe"]),
+            patch("sys.stdout", output),
+            patch.object(probe, "HERE", probe.Path(os.devnull)),
         ):
             self.assertEqual(probe.main(), 1)
         row = json.loads(output.getvalue())
@@ -79,8 +82,8 @@ class ProbeTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_controls(self):
         for history, profile in probe.cases():
-            with self.subTest(history=history, profile=profile):
-                row = probe.run(history, profile, delay=0, timeout=30)
+            with self.subTest(history = history, profile = profile):
+                row = probe.run(history, profile, delay = 0, timeout = 30)
                 self.assertEqual(row["status"], "ok", row)
                 names = [event["event"] for event in row["events"]]
                 self.assertEqual(names.count("ready"), 1 + (history == "evicted"))
@@ -88,7 +91,7 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn("_publish_state_locked_exit", names)
 
     def test_stall_survives_cancel_but_not_watchdog(self):
-        row = probe.run("evicted", "auto", "stuck", timeout=5, delay=10)
+        row = probe.run("evicted", "auto", "stuck", timeout = 5, delay = 10)
         self.assertEqual(row["status"], "timeout")
         self.assertEqual(row["exit_code"], -signal.SIGKILL)
         names = [event["event"] for event in row["events"]]

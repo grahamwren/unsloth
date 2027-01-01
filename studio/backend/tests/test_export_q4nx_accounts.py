@@ -171,7 +171,11 @@ def test_a_gguf_export_with_q4nx_deeper_than_the_npu_scan_registers_its_save_fol
         return True, "ok", str(save)
 
     monkeypatch.setattr(export_routes, "_ensure_export_supported", supported)
-    backend = type("Backend", (), {"export_gguf": None, "decision": None})()
+    backend = type(
+        "Backend",
+        (),
+        {"export_gguf": lambda self, **kwargs: (True, "ok", str(save)), "decision": None},
+    )()
     monkeypatch.setattr(export_routes, "get_export_backend", lambda: backend)
     monkeypatch.setattr(export_routes, "_with_drafter", lambda details, path: details)
     monkeypatch.setattr(export_routes.asyncio, "to_thread", to_thread)

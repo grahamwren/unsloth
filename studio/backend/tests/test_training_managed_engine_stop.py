@@ -74,9 +74,15 @@ def test_image_cleanup_blocks_both_training_starts(monkeypatch, failed):
 
     engine = SimpleNamespace(is_loaded = False, request_unload = request_unload)
     monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
-    monkeypatch.setattr(gpu_arbiter, "release", lambda owner: pytest.fail("released before cleanup"))
-    monkeypatch.setattr(training_route, "_free_restyle_for_training", lambda: pytest.fail("continued"))
+    monkeypatch.setattr(
+        gpu_arbiter, "release", lambda owner: pytest.fail("released before cleanup")
+    )
+    monkeypatch.setattr(
+        training_route, "_free_restyle_for_training", lambda: pytest.fail("continued")
+    )
     with pytest.raises(ManagedEngineStillRunning):
         training_route._free_gpu_for_diffusion_training()
     with pytest.raises(ManagedEngineStillRunning):
-        _start(TrainingBackend(), lambda: training_route._free_images_for_training("training start"))
+        _start(
+            TrainingBackend(), lambda: training_route._free_images_for_training("training start")
+        )

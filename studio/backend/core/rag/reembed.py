@@ -135,7 +135,6 @@ def _media_vectors(rows, stored, model: str, on_progress):
 
 def _check_running(job):
     from utils.process_lifetime import is_process_shutting_down
-
     if job.stop.is_set() or account_is_retired() or is_process_shutting_down():
         raise _Stopped
 
