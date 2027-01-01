@@ -24,6 +24,15 @@ const [ggufFit, variantSort, modelIdentity, ggufFilename, format, deleteBlocker]
     import("../src/features/hub/lib/delete-blocker.ts"),
   ]);
 
+const { leadingMediaGguf } = await import(
+  "../src/features/model-picker/components/model-selector/leading-gguf.ts"
+);
+const LISTED_PICKER = {
+  formatFootprintBytes: () => "",
+  pinCoversId: () => false,
+  pinKey: () => "",
+  usePinnedModelsStore: () => undefined,
+};
 const GiB = 1024 ** 3;
 const VARIANTS = [
   { quant: "Q4_K_M", filename: "Qwen3-8B-Q4_K_M.gguf", size_bytes: 4.68 * GiB },
@@ -38,6 +47,7 @@ type Card = {
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
   variants: GgufVariantDetail[] = VARIANTS,
+  cardGb = 0,
   fraction: number | null = null,
 ): Card {
   const noop = () => undefined;
@@ -131,7 +141,16 @@ function loadCard(
       "@/i18n/en/surfaces": {},
       "@/i18n": { useT: () => (key: string, values?: object) => values ? key + JSON.stringify(values) : key },
       "@/features/chat": anyExport,
-      "@/features/model-picker": anyExport,
+      "@/features/model-picker": { ...LISTED_PICKER, leadingMediaGguf },
+      "@/features/media-catalog": {
+        useMediaGgufHost: () => () => ({
+          gpuGb: cardGb,
+          systemRamGb: 24,
+          hostPooledMemory: false,
+          budgetKnown: true,
+          isMac: false,
+        }),
+      },
       "@/lib/chevron-icons": anyExport,
       "@/lib/copy-to-clipboard": anyExport,
       "@/lib/toast": anyExport,
@@ -223,6 +242,35 @@ test("a background Speak download cannot override Clone, but an explicit file ca
     const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
     assert.equal(trigger?.props.quant, adopted ? "Q8_0" : "Q4_K_M");
   }
+});
+
+test("the Hub card of a picture model starts on the file the Images page offers", () => {
+  const files = (partial?: string) =>
+    [
+      { quant: "Q2_K", filename: "q-Q2_K.gguf", size_bytes: 7.2 * GiB },
+      { quant: "Q4_K_M", filename: "q-Q4_K_M.gguf", size_bytes: 12.4 * GiB },
+      { quant: "Q8_0", filename: "q-Q8_0.gguf", size_bytes: 20.8 * GiB },
+    ].map((file) => ({ ...file, partial: file.quant === partial }));
+  const pick = (gpuGb: number, mediaPage?: string, partial?: string) =>
+    elements(
+      loadCard(undefined, files(partial), gpuGb).GgufDownloadCard({
+        repoId: "unsloth/Qwen-Image-2512-GGUF",
+        gpuGb,
+        gpuCount: 1,
+        systemRamGb: 24,
+        mediaPage,
+      }),
+    ).find((node) => "lookupTableBytes" in node.props)?.props.quant;
+  for (const gpuGb of [8, 11, 12, 24]) assert.equal(pick(gpuGb, "images"), "Q4_K_M", `${gpuGb} GB`);
+  assert.equal(pick(12), "Q2_K", "a chat model keeps the largest file that fits on the card");
+  assert.equal(pick(12, "images", "Q8_0"), "Q8_0", "a stopped download goes on");
+  const h3 = ["fl2va_pruned-UD-Q3_K_XL", "ref2va_pruned-Q3_K"].map((name, i) => ({
+    quant: `minimax_h3_${name}`, filename: `minimax_h3_${name}.gguf`, size_bytes: 8 * GiB, downloaded: i === 1,
+  }));
+  const card = loadCard(undefined, h3, 12).GgufDownloadCard({
+    repoId: "unsloth/MiniMax-H3-GGUF", gpuGb: 12, gpuCount: 1, systemRamGb: 24, mediaPage: "video",
+  });
+  assert.equal(elements(card).find((node) => "lookupTableBytes" in node.props)?.props.quant, h3[1].quant, "the file on the disk");
 });
 
 test("the Hub GGUF card recommends a quant inside the Mac's Metal load budget", () => {
@@ -335,7 +383,7 @@ test("an oversized shared GGUF reports the runtime estimate and Studio budget wi
 
 test("the shared warning compares against the binding fraction, and shared audio never promises offload", () => {
   for (const audio of [false, true]) {
-    const tree = loadCard(undefined, [{ ...VARIANTS[1], size_bytes: (audio ? 20 : 9 / 1.15) * GiB }], 0.5).GgufDownloadCard({
+    const tree = loadCard(undefined, [{ ...VARIANTS[1], size_bytes: (audio ? 20 : 9 / 1.15) * GiB }], 0, 0.5).GgufDownloadCard({
       repoId: "example/sample-GGUF", gpuGb: 16, sharedMemory: true,
       unifiedLoadBudgetGb: audio ? null : 12, showMemoryBar: !audio,
     });

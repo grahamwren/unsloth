@@ -96,7 +96,7 @@ class _Member:
     # Until True, the member counts as holding the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
     schedule_keys: tuple[str, ...] = field(default_factory = image_keys.get)
-    # A queued job's Stop is not shared with its account's other requests.
+    # The Stop of a queued job, or of a run its page named, is not shared with its account's other requests.
     own_stop: bool = False
 
 

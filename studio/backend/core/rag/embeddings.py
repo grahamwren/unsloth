@@ -682,9 +682,13 @@ def _load(name: str, device: str = "cpu"):
             from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
             _keep_torch_bmm_working()
-            from utils.transformers_backports import restore_torch_jit_script
+            from utils.transformers_backports import (
+                restore_adapter_loading,
+                restore_torch_jit_script,
+            )
 
             restore_torch_jit_script()
+            restore_adapter_loading()
 
             _gate_st_custom_modules()
             from utils.security import st_config_args
@@ -1585,12 +1589,20 @@ def encode_with_identity(
     _served_by.backend = None
     _served_by.llama_identity = None
     name = model_name or config.effective_embedding_model()
-    local = len(texts) and usage_cap.enabled() and not config.is_connection_model(name)
-    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts}) if local else nullcontext()
+    local = bool(texts) and not config.is_connection_model(name)
+    meter = (
+        usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts})
+        if local and usage_cap.enabled()
+        else nullcontext()
+    )
     with indexing_batch(model_name), meter as call:
         vectors = encode(texts, model_name = model_name, normalize = normalize)
         if call and prompt_tokens:
             call.read({"usage": {"prompt_tokens": prompt_tokens}})
+    if local:
+        from storage.api_usage_db import note_app_usage
+        tokens = prompt_tokens or usage_cap._estimate_input({"prompt": texts})[0]
+        note_app_usage("/v1/embeddings", name, {"prompt_tokens": tokens})
     served = getattr(_served_by, "backend", None)
     served_identity = getattr(_served_by, "llama_identity", None)
     if served is None:
@@ -1630,6 +1642,10 @@ def _encode_media_with_identity(images, *, model_name):
                 raise
             backend = replacement
             vectors = backend.encode_media(images, model_name = model_name)
+        if images:
+            from storage.api_usage_db import note_app_usage
+            tokens = usage_cap._estimate_input({"prompt": images})[0]
+            note_app_usage("/v1/embeddings", name, {"prompt_tokens": tokens})
         return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 

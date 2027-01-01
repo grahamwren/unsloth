@@ -38,6 +38,7 @@ import {
 } from "../stores/user-profile-store";
 import { AvatarShapeToggle } from "./avatar-shape-toggle";
 import { UserAvatar } from "./user-avatar";
+import { isImeKey } from "@/lib/ime-key";
 
 const PROFILE_STORAGE_KEY = "unsloth_user_profile";
 const SLOTH_NAME = /^large\s+/i;
@@ -436,7 +437,7 @@ export function ProfilePersonalizationPanel() {
               onChange={(e) => setDraftName(e.target.value)}
               onBlur={saveName}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
                   e.preventDefault();
                   e.currentTarget.blur();
                 }
@@ -465,7 +466,7 @@ export function ProfilePersonalizationPanel() {
               onChange={(e) => setDraftNickname(e.target.value)}
               onBlur={saveNickname}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
                   e.preventDefault();
                   e.currentTarget.blur();
                 }

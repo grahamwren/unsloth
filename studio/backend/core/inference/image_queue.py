@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import time
 import uuid
@@ -30,6 +31,14 @@ FINISHED = (DONE, FAILED, CANCELLED)
 # Requests can carry base64 source images, so neither list grows without bound.
 MAX_QUEUED_PER_ACCOUNT = 100
 MAX_FINISHED_PER_ACCOUNT = 20
+_UPLOADED = (
+    "init_image",
+    "mask_image",
+    "source_image",
+    "reference_images",
+    "localized_edit",
+    "controlnet",
+)
 
 TURNS_ENV = "UNSLOTH_IMAGE_QUEUE_TURNS"
 
@@ -40,6 +49,16 @@ def _turns_on() -> bool:
 
 def _account_of(job: "ImageJob") -> str:
     return job.account_id
+
+
+def _without_uploads(request: Any) -> Any:
+    """A copy, as the render's thread may still read the request; the list of jobs shows none of these."""
+    held = [name for name in _UPLOADED if getattr(request, name, None) is not None]
+    if held:
+        request = copy.copy(request)
+        for name in held:
+            setattr(request, name, None)
+    return request
 
 
 class JobCancelled(Exception):
@@ -208,6 +227,7 @@ class ImageGenerationQueue:
         job.status = status
         job.error = error
         job.finished_at = time.time()
+        job.request = _without_uploads(job.request)
         job_history.image_finished(job)
         # Finished jobs move behind everything still pending, newest last, and the oldest fall off.
         self._jobs.remove(job)

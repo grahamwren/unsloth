@@ -31,6 +31,7 @@ from models.auth import (
     CreateApiKeyResponse,
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
+    DesktopPathKeyResponse,
     ProxyLoginRequest,
     RefreshTokenRequest,
     SessionListResponse,
@@ -661,16 +662,10 @@ def sign_out_other_devices(
     )
 
 
-# Sync def: PBKDF2 + SQLite would block the event loop.
-@router.post("/desktop-login", response_model = Token, dependencies = [Depends(_require_local_login)])
-def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Response:
-    """Exchange a local desktop secret for desktop-marked owner tokens.
-
-    Multi-user installations return ``login_required`` instead of tokens.
-    Failed attempts are rate-limited per IP independently of /login.
-    """
+def _verify_desktop_secret(secret: str, request: Request) -> tuple[str, str]:
+    """Owner username and JWT secret, or 401/429. Failures are rate-limited apart from /login."""
     # Shell ownership probes need 401 for malformed secrets even when throttled.
-    if not storage.desktop_secret_is_well_formed(payload.secret):
+    if not storage.desktop_secret_is_well_formed(secret):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Desktop authentication failed",
@@ -685,15 +680,25 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
             headers = {"Retry-After": str(blocked_for)},
         )
 
-    verified = storage.validate_desktop_secret_with_credential(payload.secret)
+    verified = storage.validate_desktop_secret_with_credential(secret)
     if verified is None:
         _record_login_failure(key)
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Desktop authentication failed",
         )
-    username, jwt_secret = verified
     _clear_login_bucket(key)
+    return verified
+
+
+@router.post("/desktop-login", response_model = Token, dependencies = [Depends(_require_local_login)])
+def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Response:
+    """Exchange a local desktop secret for desktop-marked owner tokens.
+
+    Multi-user installations return ``login_required`` instead of tokens.
+    Failed attempts are rate-limited per IP independently of /login.
+    """
+    username, jwt_secret = _verify_desktop_secret(payload.secret, request)
     if getattr(request.app.state, "desktop_owned", False):
         request.app.state.bootstrap_password = None
 
@@ -713,6 +718,29 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
         must_change_password = False,
         account_id = _account_id_of(username),
     )
+
+
+@router.post("/desktop-path-key", response_model = DesktopPathKeyResponse, dependencies = [Depends(_require_local_login)])
+def desktop_path_key(
+    payload: DesktopLoginRequest, request: Request, response: Response
+) -> DesktopPathKeyResponse:
+    """Give a Desktop app on this computer the key its file and folder grants are checked with.
+
+    For a server the app did not start. Requires the desktop secret and a direct
+    loopback connection.
+    """
+    from utils.client_ip import is_direct_local_request
+    from utils.lan_access_settings import request_is_loopback
+    from utils.native_path_leases import native_path_lease_key
+
+    if not (is_direct_local_request(request) and request_is_loopback(request)):
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "The desktop app must run on the same computer as this server.",
+        )
+    _verify_desktop_secret(payload.secret, request)
+    response.headers["Cache-Control"] = "no-store"
+    return DesktopPathKeyResponse(key = native_path_lease_key())
 
 
 @router.post("/proxy-login", response_model = Token, dependencies = [Depends(_require_local_login)])
