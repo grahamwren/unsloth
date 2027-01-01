@@ -90,7 +90,11 @@ class TelemetryMiddleware:
         scope.setdefault("fastapi", {})
         span = context = None
         if not _polled(method, scope["path"]):
-            parent = _incoming(active, scope)
+            # MCP forwards re-enter ASGI inside the tool's span. Keep that local
+            # parent without requiring trust in headers from remote callers.
+            parent = runtime.capture()
+            if parent is None:
+                parent = _incoming(active, scope)
             span = active.span(
                 method, {"http.request.method": method}, parent, kind = SpanKind.SERVER
             )

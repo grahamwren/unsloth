@@ -516,6 +516,11 @@ send an Unsloth API key as `Authorization: Bearer sk-unsloth-...`.
 
 ## Unsloth Studio's own MCP server
 
+With [Studio telemetry](backend/studio_telemetry/README.md) enabled, a tool call,
+its in-process Studio requests and its image downloads or signed uploads share a
+trace. Check individual transfer outcomes even when the tool succeeds. Studio
+does not add trace headers to media URLs or include signed links in spans.
+
 Unsloth Studio has its own MCP server at `/mcp/`. Coding agents such as Claude Code and
 Codex can use it to load models, chat, generate images, audio and video,
 transcribe, train and export. Every tool goes through Unsloth Studio's own routes as

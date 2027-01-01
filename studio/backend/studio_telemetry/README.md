@@ -75,6 +75,10 @@ during a traced request have `trace_id` and `span_id`. Uvicorn's own lines do no
 | `studio.media.transfer.bytes` | histogram, By | `direction`, `kind`, `outcome` |
 | `studio.telemetry.export.failures` | counter | `signal` |
 
+An upload handed off via HTTP 307 has one transfer span with `studio.reason=handoff`.
+The byte count includes body bytes sent on both hops, including partial sends. It
+does not confirm that storage accepted the file. Check the per-file upload result.
+
 Studio's own dimensions carry a `studio.` prefix on the wire, such as `studio.queue`. `outcome` is
 `ok`, `error`, `cancelled`, `timeout` or `rejected`.
 

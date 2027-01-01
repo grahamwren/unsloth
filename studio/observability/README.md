@@ -13,10 +13,9 @@ The signals themselves are described in [`studio_telemetry/README.md`](../backen
 (dashboard `v6`, alert rules `v2alpha1`, which needs v0.150.0 or newer). The thresholds are starting
 points, not measured limits.
 
-**Most panels stay empty for now.** In the release these files were written for, only the HTTP
-metrics and spans are connected. The queue, model, inference, MCP and transfer signals are defined
-in `signals.py`, but no Studio code sends them yet. Their panels are empty and their alerts cannot fire
-until it does.
+**Check coverage before enabling alerts.** Exercise each workflow on the deployed release and
+confirm its signals appear in SigNoz. A signal listed in `signals.py` can be absent if a code path
+is uninstrumented or has not run. An empty panel alone cannot establish that a service is healthy.
 
 ## Before you import
 

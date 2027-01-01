@@ -58,7 +58,9 @@ def _call(
     **client,
 ):
     app = served(mcp_server.create_studio_mcp(), fake_studio(routes), monkeypatch = monkeypatch)
-    with TestClient(TelemetryMiddleware(app), **client) as http:
+    # Internal ASGI forwards re-enter the same middleware as the client request.
+    app.add_middleware(TelemetryMiddleware)
+    with TestClient(app, **client) as http:
         return call_tool(http, name, args)
 
 
@@ -102,6 +104,7 @@ def test_an_image_link_is_a_child_of_its_tool_call(monkeypatch, media):
         request = next(s for s in seen.spans if s.name == "POST /mcp")
         tool, moved = seen.one(TOOL), seen.one(TRANSFER)
         assert _inside(tool, request) and _inside(moved, tool)
+        assert _inside(seen.one(f"POST {TAGS}"), tool)
         assert dict(tool.attributes) == {"studio.tool": "tag_image", "studio.outcome": "ok"}
         assert dict(moved.attributes) == {
             "studio.direction": "download",
