@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+import studio_telemetry as telemetry
 from utils.account_context import current_account, current_account_id
 from storage.api_usage_db import (
     MAX_ENDPOINT_CHARS,
@@ -573,6 +574,7 @@ class ApiMonitor:
         account_id: Optional[str] = None,
     ) -> str:
         """Pass subject whenever via_api_key is set, or attribution reaches nobody."""
+        telemetry.count("studio.model.lifecycle", event = event, reason = reason)
         if not self._enabled:
             return ""
         now = time.time()

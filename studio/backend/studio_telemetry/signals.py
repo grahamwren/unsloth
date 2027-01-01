@@ -71,6 +71,8 @@ VALUES: dict[str, set[str]] = {
         "idle",
         "manual",
         "replaced",
+        "swap",
+        "api",
     },
     "event": {"load", "unload", "download"},
     "direction": {"upload", "download", "input", "output"},

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+import studio_telemetry as telemetry
 from utils.account_context import AccountContext, current_account, run_as
 
 _KEEP = 250  # Per account, separately for failures and other outcomes.
@@ -46,6 +47,7 @@ _KINDS = {
     "video-load",
     "stt-load",
 }
+_LOADS = {"model-load", "image-load", "video-load", "stt-load"}
 _MEMORY = "Insufficient memory. Free memory or try a smaller model."
 _REASONS = {
     400: "Check the model and request settings.",
@@ -218,6 +220,9 @@ class _Attempt:
         self.deferred = False
         self._lock = threading.Lock()
         self.finished = False
+        self.trace = (
+            telemetry.start("studio.model.load", kind = kind) if kind in _LOADS else telemetry.OFF
+        )
         self.candidate = (
             model
             if isinstance(model, str)
@@ -232,6 +237,7 @@ class _Attempt:
             self.finished = True
         try:
             state, reason = _outcome(error)
+            self._finish_trace(error, state, reason)
             # Training owns its run history. Routine embedding leases would flood the feed.
             if state == "completed" and self.kind in ("training", "image-training", "embedding"):
                 return
@@ -256,6 +262,14 @@ class _Attempt:
         except Exception:
             _logger.debug("Could not enqueue schedule history")
 
+    def _finish_trace(self, error, state, reason):
+        # Engines report some failures as text, which only _outcome can read.
+        self.trace.finish(
+            error,
+            outcome = "cancelled" if state == "cancelled" else None,
+            error_type = "out_of_memory" if reason == _MEMORY else None,
+        )
+
 
 class ChatAttempt(_Attempt):
     def __init__(self, account = None):
@@ -271,8 +285,20 @@ class ChatAttempt(_Attempt):
 class VideoAttempt(_Attempt):
     """One clip, shared by queue admission, rendering and the optional encoding tail."""
 
-    def __init__(self, account):
+    def __init__(
+        self,
+        account,
+        *,
+        queued = False,
+    ):
         super().__init__("video", None, account = account)
+        if not queued:
+            self.enqueued()
+            self.trace.granted()
+
+    def enqueued(self):
+        """Only once the queue took the clip, since a refused one never finishes."""
+        self.trace = telemetry.queued("video", kind = "video")
 
     def rendered(self, error):
         from core.inference.video_families import VIDEO_CANCELLED_MSG
@@ -317,7 +343,8 @@ def track(
     attempt = _Attempt(kind, model, account = owner)
     token = _active.set(attempt)
     try:
-        yield attempt
+        with attempt.trace.attached():
+            yield attempt
     except BaseException as exc:
         attempt.finish(exc)
         raise
@@ -373,7 +400,8 @@ def media_worker(
     @wraps(run)
     def worker(*args, **kwargs):
         try:
-            result = run(*args, **kwargs)
+            with attempt.trace.attached():
+                result = run(*args, **kwargs)
         except BaseException as exc:
             if load is None or load.cancel_started is None:
                 attempt.finish(exc)

@@ -7,9 +7,11 @@ Importing this package never imports OpenTelemetry, and while telemetry is off e
 """
 
 from .runtime import (
+    OFF,
     attached,
     capture,
     count,
+    detached,
     enabled,
     inject,
     log_fields,
@@ -22,9 +24,11 @@ from .sdk import shutdown, startup
 from .signals import register_values
 
 __all__ = [
+    "OFF",
     "attached",
     "capture",
     "count",
+    "detached",
     "enabled",
     "inject",
     "log_fields",

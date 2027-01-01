@@ -36,6 +36,7 @@ from dataclasses import field as _dc_field
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
+import studio_telemetry as telemetry
 from core.inference import job_history
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -3565,7 +3566,7 @@ class _QueuedVideo:
     history: job_history.VideoAttempt = _dc_field(init = False, compare = False, repr = False)
 
     def __post_init__(self):
-        self.history = job_history.VideoAttempt(self.account)
+        self.history = job_history.VideoAttempt(self.account, queued = True)
 
     @property
     def shown_prompt(self) -> Optional[str]:
@@ -3814,6 +3815,8 @@ def _enqueue_video(entry: _QueuedVideo) -> None:
             f"The waiting videos already hold {VIDEO_QUEUE_MAX_BYTES // (1024 * 1024)} MB of "
             "prompts and reference media in Unsloth Studio; create this one once some have started."
         )
+    entry.history.enqueued()
+    entry.history.trace.blocked("queued_ahead" if _VIDEO_QUEUE else "running")
     video_queue.order.joined(account_id, _VIDEO_QUEUE, _entry_account_id)
     later = next(
         (i for i, queued in enumerate(_VIDEO_QUEUE) if queued.arrival > entry.arrival), None
@@ -4426,6 +4429,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
             return _QUEUE_MOVED
         if not active:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
+            entry.history.trace.finish(outcome = "rejected", error_type = "denied")
             _drop_queued_video(entry)
             return _QUEUE_MOVED
         entry.starting = True
@@ -4464,13 +4468,18 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                     queued_account = entry.account,
                     **({"batch": batch} if batch else {}),
                 )
-            await arun_as(entry.account, start)
+            # Before the start, as a short clip can end before this task runs again.
+            entry.history.trace.granted(final = False)
+            with entry.history.trace.attached():
+                await arun_as(entry.account, start)
             started = True
+            entry.history.trace.granted()
         except _ReferenceStartCancelled:
             # Cancel / DELETE already dropped the entry and recorded its outcome.
             return _QUEUE_MOVED
         except _QueuedAccountDisabled:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
+            entry.history.trace.finish(outcome = "rejected", error_type = "denied")
             _drop_queued_video(entry)
             entry.starting = False
             return _QUEUE_MOVED
@@ -4499,6 +4508,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
             if not started:
                 # Also on a cancelled task, which no except above sees.
                 entry.starting = False
+                entry.history.trace.returned("running")
         _drop_queued_video(entry)
         video_queue.order.started(entry.account.account_id)
         entry.starting = False
@@ -4671,7 +4681,9 @@ async def _drain_video_queue() -> None:
 def _ensure_video_drainer() -> None:
     global _video_drainer
     if _video_drainer is None or _video_drainer.done():
-        _video_drainer = asyncio.get_running_loop().create_task(_drain_video_queue())
+        # One drainer serves every later request too.
+        with telemetry.detached():
+            _video_drainer = asyncio.get_running_loop().create_task(_drain_video_queue())
 
 
 @openai_router.get("/videos", response_model = VideoJobListResponse)

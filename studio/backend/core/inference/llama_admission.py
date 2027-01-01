@@ -10,8 +10,10 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
-from typing import Deque, Optional
+from dataclasses import dataclass, field
+from typing import Any, Deque, Optional
+
+import studio_telemetry as telemetry
 
 
 _SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
@@ -210,6 +212,7 @@ class _Waiter:
     granted_lease: Optional["LlamaAdmissionLease"] = None
     tokens: int = 0
     bypasses_left: int = 0
+    trace: Any = field(default = telemetry.OFF, compare = False, repr = False)
 
 
 class LlamaAdmissionLease:
@@ -223,6 +226,7 @@ class LlamaAdmissionLease:
         "_tokens",
         "_parked_tokens",
         "_park_id",
+        "_trace",
     )
 
     def __init__(
@@ -230,7 +234,9 @@ class LlamaAdmissionLease:
         queue: Optional["LlamaAdmissionQueue"],
         slot: Optional[int] = None,
         tokens: int = 0,
+        trace: Any = telemetry.OFF,
     ):
+        self._trace = trace
         self._queue = queue
         self._slot = slot
         self._released = False
@@ -428,6 +434,7 @@ class LlamaAdmissionLease:
             if parked:
                 queue.unpark(park_id)
             queue.release(self._slot, self._tokens)
+        self._trace.finish()
 
     async def __aenter__(self) -> "LlamaAdmissionLease":
         return self
@@ -664,6 +671,9 @@ class LlamaAdmissionQueue:
         if not config.kv_budget:
             tokens = budget = None
         cost = max(0, int(tokens or 0))
+        trace = telemetry.queued(
+            "llama", kind = "chat", tier = "background" if background else "default"
+        )
 
         loop = asyncio.get_running_loop()
         with self._lock:
@@ -677,12 +687,14 @@ class LlamaAdmissionQueue:
                     len(self._unpark_tickets), cost, self._reserved_tokens_locked()
                 )
                 if slot is not None:
+                    trace.granted()
                     return LlamaAdmissionReservation(
                         queue = self,
-                        lease = LlamaAdmissionLease(self, slot, cost),
+                        lease = LlamaAdmissionLease(self, slot, cost, trace),
                     )
             limit = config.queue_limit(self._capacity)
             if limit is not None and self._live_waiters_locked() >= limit:
+                trace.finish(outcome = "rejected", error_type = "queue_full")
                 raise LlamaAdmissionQueueFull(
                     "llama-server generation queue is full",
                     snapshot = self._snapshot_locked(),
@@ -692,7 +704,9 @@ class LlamaAdmissionQueue:
                 future = loop.create_future(),
                 tokens = cost,
                 bypasses_left = 3 if background else 0,
+                trace = trace,
             )
+            trace.blocked("slots_busy")
             position = len(self._waiters)
             if not background:
                 for older in reversed(self._waiters):
@@ -904,6 +918,7 @@ class LlamaAdmissionQueue:
 
     def cancel(self, waiter: _Waiter) -> None:
         lease_to_release = None
+        waiter.trace.finish(outcome = "cancelled")
         with self._lock:
             waiter.cancelled = True
             try:
@@ -962,23 +977,26 @@ class LlamaAdmissionQueue:
         ):
             waiter = self._waiters.popleft()
             if waiter.cancelled or waiter.future.done():
+                waiter.trace.finish(outcome = "cancelled")
                 continue
             slot = self._take_slot_locked(
                 len(self._unpark_tickets), waiter.tokens, self._reserved_tokens_locked()
             )
-            lease = LlamaAdmissionLease(self, slot, waiter.tokens)
+            lease = LlamaAdmissionLease(self, slot, waiter.tokens, waiter.trace)
             waiter.granted_lease = lease
             try:
                 waiter.loop.call_soon_threadsafe(self._deliver_lease, waiter, lease)
             except RuntimeError:
                 # _free is rebuilt from the bitmask, so a set bit would strand the slot.
                 waiter.granted_lease = None
+                waiter.trace.finish(outcome = "cancelled")
                 self._release_slot_locked(slot)
                 self._committed = max(0, self._committed - max(0, waiter.tokens))
 
     def _deliver_lease(self, waiter: _Waiter, lease: LlamaAdmissionLease) -> None:
         # Runs on the waiter's own loop thread, the only one that cancels it.
         if waiter.cancelled or waiter.future.done():
+            waiter.trace.finish(outcome = "cancelled")
             waiter.granted_lease = None
             if not waiter.future.done():
                 waiter.future.cancel()
@@ -986,6 +1004,7 @@ class LlamaAdmissionQueue:
             return
         try:
             waiter.future.set_result(lease)
+            waiter.trace.granted()
             waiter.granted_lease = None
         except asyncio.InvalidStateError:
             waiter.granted_lease = None

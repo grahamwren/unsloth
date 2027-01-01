@@ -82,6 +82,19 @@ does not confirm that storage accepted the file. Check the per-file upload resul
 Studio's own dimensions carry a `studio.` prefix on the wire, such as `studio.queue`. `outcome` is
 `ok`, `error`, `cancelled`, `timeout` or `rejected`.
 
+### Reading the queue signals
+
+- `queue` is the turn that was waited for: `gpu`, `cpu` and `npu` (the scheduler), `llama` (slots of a
+  loaded GGUF model), `embedding` (service tiers), `image` and `video` (the request queues). A video
+  waits in `video` and then in `gpu`, as two jobs of one trace.
+- `device=gpu` means the GPU queue. On a host without a GPU, that work still runs on the CPU. Jobs of
+  the other request queues have no device.
+- `contention` counts a wait once per reason, not once per poll.
+- A cancelled job stays in `active` until its thread ends, because it still holds the device.
+- A training job covers the launch, not the run. Image and video jobs include encoding.
+- A load request for a model that is already loaded counts as a short, successful load.
+- Embedding leases have metrics and no spans, as indexing takes one for every batch.
+
 ## Instrument new code
 
 ```python
@@ -108,6 +121,8 @@ with telemetry.attached(kept):
 - `asyncio.to_thread` and `copy_context` carry the parent along. A plain `Thread`, or a task that
   outlives the request, needs `capture` and `attached`.
 - Inside an async generator use `start` and `finish`, and enter `attached` only between two `yield`s.
+- A worker task that serves many requests must start inside `telemetry.detached()`, or everything it
+  does joins the trace of the request that started it.
 - `telemetry.inject(headers)` is for servers that Studio started itself. Never use it for a URL that a
   user gave.
 - Test with `tests/telemetry_harness.py`, including one failure and one privacy assertion.

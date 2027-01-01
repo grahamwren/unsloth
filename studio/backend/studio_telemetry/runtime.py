@@ -112,8 +112,14 @@ def enabled() -> bool:
     return _active is not None
 
 
-def _result(error, outcome):
+def _result(
+    error,
+    outcome,
+    error_type = None,
+):
     found, kind = signals.classify(error)
+    if error_type is not None:
+        return signals.clean({"outcome": outcome or found, "error.type": error_type})
     if outcome is not None and outcome != found:
         found = outcome
         kind = "timeout" if outcome == "timeout" else kind if outcome != "ok" else None
@@ -128,6 +134,12 @@ def attached(context):
     if context is None:
         yield
         return
+    with _attach(context):
+        yield
+
+
+@contextmanager
+def _attach(context):
     token = _context.set(context)
     try:
         yield
@@ -136,6 +148,11 @@ def attached(context):
             _context.reset(token)
         except ValueError:  # An async generator can be closed from another context.
             pass
+
+
+def detached():
+    """For a worker that one request starts and many share. It must not keep the first one's trace."""
+    return _attach(None)
 
 
 def capture():
@@ -177,12 +194,13 @@ class Operation:
         self,
         error = None,
         outcome = None,
+        error_type = None,
     ):
         with self._lock:
             if self._finished:
                 return
             self._finished = True
-        self._dims.update(_result(error, outcome))
+        self._dims.update(_result(error, outcome, error_type))
         self._runtime.emit(
             signals.OPERATIONS[self._name],
             time.monotonic() - self._started,
@@ -246,8 +264,11 @@ class Job:
         )
 
     def granted(self, *, final = True):
-        """``final = False`` when the job may still find its resource busy and call ``returned``."""
+        """``final = False`` when the job may still find its resource busy and call ``returned``.
+        A later plain call then ends the wait, at the time of the first."""
         with self._lock:
+            if self._state == "active" and final:
+                self._end_wait(*self._granted, "ok")
             if self._state != "waiting":
                 return
             self._state = "active"
@@ -277,12 +298,13 @@ class Job:
         self,
         error = None,
         outcome = None,
+        error_type = None,
     ):
         with self._lock:
             if self._state == "finished":
                 return
             was, self._state = self._state, "finished"
-            result = _result(error, outcome or self._expected)
+            result = _result(error, outcome or self._expected, error_type)
             now, now_ns = time.monotonic(), time.time_ns()
             if was == "active":
                 self._gauge("studio.queue.active", -1)

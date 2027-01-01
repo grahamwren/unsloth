@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+import studio_telemetry as telemetry
 from core.inference.orchestrator import routed_slot
 from hub.services.models import account_access
 from loggers import get_logger
@@ -200,9 +201,18 @@ def evict(
 def evict_these(victims, save_kv = None) -> list[ExtraSlot]:
     dropped = []
     for victim in victims:
-        if claim_victim(victim) and not drop(victim, save_kv):
+        if claim_victim(victim) and not evict_claimed(victim, save_kv):
             dropped.append(victim)
     return dropped
+
+
+def evict_claimed(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> bool:
+    """``drop`` for a model that another one displaces."""
+    with telemetry.operation("studio.model.evict", kind = "chat") as eviction:
+        kept = drop(slot, save_kv)
+        if kept:
+            eviction.finish(outcome = "cancelled")
+    return kept
 
 
 def all_generations() -> set:
@@ -336,7 +346,7 @@ def unload_extra_models(
 def unload_idle(save_kv = None) -> int:
     filling = loading[0] if loading else None
     idle = [s for s in list(slots) if s is not filling and not s.generations and not s.refs]
-    return len(evict_these(idle, save_kv))
+    return sum(claim_victim(slot) and not drop(slot, save_kv) for slot in idle)
 
 
 def audio_cpp_model_names(orchestrator) -> list[str]:

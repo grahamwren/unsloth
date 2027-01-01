@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 
+import studio_telemetry as telemetry
 from core.inference import job_history, service_tier
 from utils.account_context import current_account_id
 
@@ -28,6 +29,19 @@ class EmbeddingBusy(HTTPException):
 
     def __init__(self, status = 503):
         super().__init__(status, "Embedding GPU busy. Retry later.", headers = {"Retry-After": "1"})
+
+
+# Telemetry's short names for what _conflict answers.
+_REASONS = {
+    "Waiting for the chat model handoff.": "handoff",
+    "Waiting for chat activity to finish before retrying.": "chat_active",
+    "Waiting to retry a busy resource.": "retry",
+    "All embedding slots are busy.": "slots_busy",
+    "The NPU inference worker is busy.": "running",
+    "The CPU worker is busy.": "running",
+    "Another job holds a conflicting resource lease.": "running",
+    "Another queued job has priority.": "queued_ahead",
+}
 
 
 def _writer_window(age):
@@ -78,6 +92,7 @@ class _Job:
 
     admission: service_tier.Admission = service_tier.AUTO
     bypassed: int = 0
+    trace: object = telemetry.OFF
 
     @property
     def tier(self):
@@ -153,6 +168,26 @@ class Scheduler:
         """
         job = _Job("embedding", current_account_id(), None, False, self._clock(), running = True)
         job.claimed_at = job.submitted
+        # Metrics only: indexing takes this lease for every batch.
+        trace = telemetry.queued("gpu", kind = job.kind, device = "gpu", trace = False)
+        try:
+            self._enter_embedding(job)
+        except EmbeddingBusy as exc:
+            trace.finish(exc)
+            raise
+        trace.granted()
+        try:
+            with job_history.track(job.kind):
+                yield
+        except BaseException as exc:
+            trace.finish(exc)
+            raise
+        finally:
+            with self._lock:
+                self._jobs.remove(job)
+            trace.finish()
+
+    def _enter_embedding(self, job):
         with self._lock:
             writers = [j for j in self._jobs if j.kind != "embedding" and job.overlaps(j)]
             if self._swap or any(j.running for j in writers):
@@ -168,12 +203,6 @@ class Scheduler:
             if not self._has_capacity(job.account):
                 raise EmbeddingBusy(429)
             self._jobs.append(job)
-        try:
-            with job_history.track(job.kind):
-                yield
-        finally:
-            with self._lock:
-                self._jobs.remove(job)
 
     def retain_embedding_until_done(self, future):
         """Fence already admitted GPU work before its timed-out caller exits."""
@@ -196,17 +225,27 @@ class Scheduler:
         """A live chat's tool continuation owns the handoff through restore.
         Never wait here under the chat lifecycle gates."""
         claim = object()
+        trace = telemetry.queued("gpu", kind = "handoff", device = "gpu")
         with self._lock:
-            if self._swap or any(j.running and not j.independent_of_chat for j in self._jobs):
-                raise Busy("GPU handoff in progress.")
-            self._swap = claim
+            busy = self._swap or any(j.running and not j.independent_of_chat for j in self._jobs)
+            if not busy:
+                self._swap = claim
+        if busy:
+            trace.blocked("running")
+            trace.finish(outcome = "rejected", error_type = "conflict")
+            raise Busy("GPU handoff in progress.")
+        trace.granted()
         token = _swap.set(claim)
         try:
             yield
+        except BaseException as exc:
+            trace.finish(exc)
+            raise
         finally:
             _swap.reset(token)
             with self._lock:
                 self._swap = None
+            trace.finish()
 
     def chat_should_yield(self):
         """Give a conflicting writer a gap after a short batching grace period."""
@@ -324,11 +363,20 @@ class Scheduler:
         job,
         embedding_limit = None,
     ):
+        reason = self._try_claim(job, embedding_limit)
+        if reason:
+            job.trace.blocked(_REASONS.get(reason, "other"))
+            return False
+        # The work may still find its resource busy. Only the last turn ends the wait.
+        job.trace.granted(final = False)
+        return True
+
+    def _try_claim(self, job, embedding_limit):
         with self._lock:
             now = self._clock()
             reason, _ = self._conflict(job, embedding_limit, now)
             if reason:
-                return False
+                return reason
             if job.claimed_at is None:  # A retry after Busy is not another turn.
                 service_tier.record_grant(
                     job, [j for j in self._jobs if j is job or (not j.running and job.overlaps(j))]
@@ -336,7 +384,7 @@ class Scheduler:
             job.claimed_at = now
             job.running = True
             job.started = False
-            return True
+            return None
 
     @job_history.scheduled
     async def run(
@@ -378,6 +426,13 @@ class Scheduler:
             beside_chat = beside_chat,
         )
 
+        job.trace = telemetry.queued(
+            "npu" if npu else "cpu" if cpu else "gpu",
+            kind = kind,
+            # An export has a worker of its own and may not use a GPU at all.
+            device = "npu" if npu else "cpu" if cpu else None if kind == "export" else "gpu",
+            tier = "background" if background else admission.tier,
+        )
         job.embedding_limit = embedding_limit
         job.swap = None if cpu or npu or kind == "embedding" else _swap.get()
         from core.inference.llama_keepwarm import current_load_gate
@@ -386,6 +441,7 @@ class Scheduler:
         resource = "NPU" if npu else "CPU" if job.cpu else "GPU"
 
         def expired():
+            job.trace.expect("timeout")
             return HTTPException(
                 503, f"{resource} busy. Retry later.", headers = {"Retry-After": "5"}
             )
@@ -407,7 +463,8 @@ class Scheduler:
                         if not gate.start_attempt():
                             raise Busy("Inference activity in progress.", chat = job.waiting_for_chat)
                 try:
-                    return work()
+                    with job.trace.attached():
+                        return work()
                 finally:
                     if gate is not None:
                         gate.finish_attempt()
@@ -417,11 +474,15 @@ class Scheduler:
                     abandoned = job.abandoned
                     if abandoned:
                         self._jobs.remove(job)
-                if abandoned and cleanup:
-                    cleanup()
+                if abandoned:
+                    # The caller left earlier. The resource was in use until now.
+                    job.trace.finish(outcome = "cancelled")
+                    if cleanup:
+                        cleanup()
 
         loop = asyncio.get_running_loop()
         admitted = False
+        error = None
         try:
             with self._lock:
                 admitted = self._has_capacity(
@@ -463,8 +524,12 @@ class Scheduler:
                             with self._lock:
                                 if not job.started:
                                     raise expired()
-                        return await asyncio.shield(future)
+                        result = await asyncio.shield(future)
+                        if result is False and kind == "training":
+                            job.trace.expect("error")  # A refused launch answers False.
+                        return result
                     except Busy as exc:
+                        job.trace.returned("chat_active" if exc.chat else "running")
                         with self._lock:
                             job.waiting_for_chat = exc.chat
                             job.retry_at = self._clock() + 0.05
@@ -477,12 +542,18 @@ class Scheduler:
                         )
                     gate.release()
                 await asyncio.sleep(min(0.05, remaining))
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
             with self._lock:
                 job.abandoned = True
                 deferred = job.running and job.started
                 if admitted and not deferred:
                     self._jobs.remove(job)
+            if not deferred:
+                job.trace.finish(error)
+            error = None  # Its traceback holds this frame, and with it the work's tensors.
             if not deferred and cleanup:
                 await asyncio.shield(loop.run_in_executor(None, copy_context().run, cleanup))
 

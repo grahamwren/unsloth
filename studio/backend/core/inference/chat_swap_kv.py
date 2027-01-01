@@ -434,7 +434,7 @@ def saving_claimed_kept(free: Callable, *args, **kwargs):
         gpu_residency.kept_to_save.reset(token)
         saver = kept_kv_saver(_account_id())
         for slot in claimed:
-            model_slots.drop(slot, saver)
+            model_slots.evict_claimed(slot, saver)
 
 
 def kept_kv_saver(

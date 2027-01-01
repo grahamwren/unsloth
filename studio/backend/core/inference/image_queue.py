@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+import studio_telemetry as telemetry
 from core.inference import job_history
 from core.inference.generation_ticket import GenerationTicket
 from core.inference.video_queue import FairOrder
@@ -68,6 +69,7 @@ class ImageJob:
     # Stops this job's render only, never whichever render holds the engine.
     ticket: GenerationTicket = field(default_factory = GenerationTicket)
     pair: Any = None
+    trace: Any = field(default = telemetry.OFF, compare = False, repr = False)
 
 
 class ImageGenerationQueue:
@@ -134,6 +136,11 @@ class ImageGenerationQueue:
             request = request,
             load = load,
         )
+        job.trace = telemetry.queued("image", kind = "image")
+        if self.holds(RUNNING):
+            job.trace.blocked("running")
+        elif self.holds(QUEUED):
+            job.trace.blocked("queued_ahead")
         self._turns.joined(account_id, [j for j in self._jobs if j.status == QUEUED], _account_of)
         self._jobs.append(job)
         self._ensure_worker()
@@ -179,6 +186,7 @@ class ImageGenerationQueue:
                 job.status = CANCELLED
                 job.finished_at = time.time()
                 job_history.image_finished(job)
+                job.trace.finish(outcome = "cancelled")
             self._jobs.remove(job)
             removed += 1
         return removed
@@ -194,7 +202,9 @@ class ImageGenerationQueue:
         job: ImageJob,
         status: str,
         error: Optional[str] = None,
+        cause: Optional[BaseException] = None,
     ) -> None:
+        job.trace.finish(cause, outcome = "cancelled" if status == CANCELLED else None)
         job.status = status
         job.error = error
         job.finished_at = time.time()
@@ -246,7 +256,9 @@ class ImageGenerationQueue:
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
             self.loop = asyncio.get_running_loop()
-            self._worker = self.loop.create_task(self._drain())
+            # One worker serves every later request too.
+            with telemetry.detached():
+                self._worker = self.loop.create_task(self._drain())
 
     async def _drain(self) -> None:
         # On an idle engine the first job renders alone, as a pair would delay its picture.
@@ -281,12 +293,13 @@ class ImageGenerationQueue:
     def _start(self, job: ImageJob) -> None:
         job.status = RUNNING
         job.started_at = time.time()
+        job.trace.granted()
         self._turns.started(job.account_id)
 
     async def _run(self, job: ImageJob) -> None:
         from core.inference.schedule import gallery_request
         try:
-            with gallery_request(job.id):
+            with job.trace.attached(), gallery_request(job.id):
                 job.image_ids = list(await self._runner(job))
         except JobCancelled:
             self._finish(job, CANCELLED)
@@ -299,6 +312,7 @@ class ImageGenerationQueue:
                 job,
                 CANCELLED if job.cancel_requested else FAILED,
                 str(exc) or type(exc).__name__,
+                exc,
             )
         else:
             self._finish(job, DONE)

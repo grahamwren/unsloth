@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, Optional
 
 from fastapi import HTTPException
+import studio_telemetry as telemetry
 from utils.lazy_model import BaseModel
 from pydantic import ConfigDict, Field, ValidationError
 
@@ -197,6 +198,7 @@ class _Waiter:
     bypassed: int = 0
     claimed_at: Optional[float] = None
     schedule_id: str = field(default_factory = lambda: uuid.uuid4().hex)
+    trace: object = telemetry.OFF
 
     @property
     def tier(self):
@@ -232,6 +234,7 @@ class TierGate:
             self._waiting.remove(item)
             self._active.append(item)
             item.claimed_at = self._clock()
+            item.trace.granted()
             item.granted.set_result(None)
 
     async def acquire(
@@ -245,12 +248,14 @@ class TierGate:
     ):
         """Return a lease for ``release``. ``timeout`` ends only the wait, never granted work."""
         account = current_account_id()
+        trace = telemetry.queued("embedding", kind = "embedding", tier = admission.tier)
         if admission.managed:
             queued = [item for item in self._waiting if item.admission.managed]
             if (
                 len(queued) >= self._limit
                 or sum(item.account == account for item in queued) >= self._per_account
             ):
+                trace.finish(outcome = "rejected", error_type = "queue_full")
                 raise HTTPException(429, "Queue full. Retry later.", headers = {"Retry-After": "5"})
         item = _Waiter(
             admission,
@@ -259,13 +264,17 @@ class TierGate:
             bounded,
             self._clock(),
             asyncio.get_running_loop().create_future(),
+            trace = trace,
         )
         self._waiting.append(item)
         self._dispatch()
+        if not item.granted.done():
+            trace.blocked("slots_busy")
         try:
             while not item.granted.done():
                 left = None if timeout is None else item.submitted + timeout - self._clock()
                 if left is not None and left <= 0:
+                    trace.expect("timeout")
                     raise HTTPException(
                         503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"}
                     )
@@ -277,11 +286,13 @@ class TierGate:
             # A slot can become available after the deadline but before the
             # event loop wakes the timeout callback. Do not start stale work.
             if timeout is not None and item.claimed_at >= item.submitted + timeout:
+                trace.expect("timeout")
                 raise HTTPException(
                     503, "Queue wait expired. Retry later.", headers = {"Retry-After": "5"}
                 )
             return item
-        except BaseException:
+        except BaseException as exc:
+            trace.finish(exc)
             if item in self._waiting:
                 self._waiting.remove(item)
                 self._dispatch()
@@ -291,6 +302,7 @@ class TierGate:
 
     def release(self, item):
         self._active.remove(item)
+        item.trace.finish()
         self._dispatch()
 
 

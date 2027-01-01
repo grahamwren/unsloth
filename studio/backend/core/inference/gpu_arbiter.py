@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+import studio_telemetry as telemetry
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -693,6 +694,13 @@ def generation(owner: str, *, continuation = False):
             or (owner == CHAT and not continuation and scheduler.chat_should_yield())
         ):
             from fastapi import HTTPException
+            telemetry.count(
+                "studio.queue.contention",
+                queue = "gpu",
+                kind = CHAT if owner == CHAT else KIND_LABELS.get(owner, "image"),
+                device = "gpu",
+                reason = "handoff",
+            )
             raise HTTPException(409, "GPU handoff in progress.", headers = {"Retry-After": "1"})
         if tracked:
             _running[owner] = _running.get(owner, 0) + 1
@@ -788,7 +796,8 @@ def evict_idle(owner, *, reserved = False):
     from core.inference.gpu_scheduler import Busy
     with nullcontext() if reserved else reserve_victims([owner]):
         try:
-            _EVICTORS[owner]()
+            with telemetry.operation("studio.model.evict", kind = owner):
+                _EVICTORS[owner]()
         except GpuOwnerBusyError as exc:
             # Only the Decision evictor has a non-blocking load/decide interlock.
             if owner == DECISIONS and _scheduled.get():
