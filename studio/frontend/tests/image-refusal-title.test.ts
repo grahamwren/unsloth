@@ -8,6 +8,7 @@ import test from "node:test";
 import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const loadStage = await import("../src/features/images/lib/load-stage.ts");
 const planRefusals = await import("../src/lib/plan-refusal.ts");
 const { LoadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 const { saysPyTorchIsMissing } = await import("../src/lib/full-install-prompt.ts");
@@ -74,6 +75,8 @@ async function pick(answer: object | Error, filename?: string) {
           return answer;
         },
       },
+      "../images/lib/load-stage": loadStage,
+      "@/features/hub/lib/format": { formatBytes: String },
       "../images/lib/engine-choice": { ...named("engineModelKey", "engineRequestField"), readEngineChoices: () => ({}) },
       "@/features/media-catalog": { offersInstead, refusalOf, useDownloadOffers: () => async () => null },
       "@/lib/diffusion-pipeline-load-target": { canChooseImageEncoder, diffusionStagingEntries, needsOnlyAssets },

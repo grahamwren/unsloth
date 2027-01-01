@@ -276,7 +276,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     modules.set(file, module);
     new Function("require", "module", "exports", "setTimeout", "setInterval", "window", "document", compiled(file))(
       (name: string) => need(name, file), module, module.exports, quick, () => 0,
-      { setTimeout: quick, setInterval: () => 0, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {} },
+      { confirm: () => true, setTimeout: quick, setInterval: () => 0, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {} },
       { getElementById: () => null, addEventListener: () => {}, removeEventListener: () => {}, hidden: false },
     );
     return module.exports;

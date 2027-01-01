@@ -349,10 +349,10 @@ test("the optional chat memory bar can use a verified 96 GiB VRAM heap, never a 
       },
       "./use-gpu-info": hooks,
       "@/features/chat/api/chat-api": {},
+      "@/features/chat/lib/gpu-placement": { plannedGpuMemoryMode: () => "auto" },
       "@/features/chat/stores/chat-runtime-keys": {},
       "@/features/chat/stores/chat-runtime-store": {
         useChatRuntimeStore: Object.assign(() => true, { getState: () => ({}) }),
-        readPersistedGpuMemoryMode: () => "auto",
         readPersistedSpeculativeType: () => undefined,
       },
       "@/features/hub/lib/model-identity": {
