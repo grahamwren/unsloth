@@ -35,6 +35,7 @@ from studio_mcp.media_pins import (
     parse_https_origin,
     split_entries,
 )
+from studio_mcp.telemetry import CountedBody, Transfer, because, remote_status, transfer
 from utils.account_context import OWNER_ACCOUNT_ID
 
 logger = get_logger(__name__)
@@ -125,11 +126,11 @@ def parse_url(url: str) -> ImageUrl:
     # A fragment is never sent.
     match = _URL.fullmatch(url.partition("#")[0]) if len(url) <= MAX_URL_CHARS else None
     if match is None:
-        raise ToolError(BAD_URL)
+        raise because(ToolError(BAD_URL), 400)
     try:
         origin = parse_https_origin(match.group(1))
     except MediaPinError:
-        raise ToolError(BAD_URL) from None
+        raise because(ToolError(BAD_URL), 400) from None
     target = match.group(2) or "/"
     return ImageUrl(origin, target if target.startswith("/") else f"/{target}")
 
@@ -140,17 +141,17 @@ def _access(caller: Caller, url: ImageUrl) -> Access:
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
     if not caller.profile.image_urls:
-        raise ToolError(NOT_IN_CHAT)
+        raise because(ToolError(NOT_IN_CHAT), 403)
     try:
         origins, pins = allowed_origins(), media_pins()
     except MediaPinError as exc:
         logger.warning("MCP image links are off: %s", exc)
-        raise ToolError(MISCONFIGURED) from None
+        raise because(ToolError(MISCONFIGURED), 503) from None
     if not origins:
-        raise ToolError(OFF)
+        raise because(ToolError(OFF), 403)
     exact = url.origin in origins
     if not (exact or ANY_PUBLIC in origins) or network_firewall.blocks(url.origin.host):
-        raise ToolError(NOT_ALLOWED)
+        raise because(ToolError(NOT_ALLOWED), 403)
     if not exact:
         # Nobody vouched for this name, so neither a pin nor DNS may lead it somewhere private.
         return Access(None, ADDRESS_REFUSED)
@@ -158,7 +159,7 @@ def _access(caller: Caller, url: ImageUrl) -> Access:
     if caller.account_id == OWNER_ACCOUNT_ID or get_managed_private_provider_urls_allowed():
         return Access(pin, None)
     if pin is not None:
-        raise ToolError(OWNER_ONLY)
+        raise because(ToolError(OWNER_ONLY), 403)
     return Access(None, OWNER_ONLY)
 
 
@@ -177,39 +178,48 @@ def _checked_addresses(
         origin.host, origin.port, deadline, stop, resolve = _lookup
     )
     if not ok:
-        raise ToolError(UNRESOLVED if reason.startswith(_RESOLVE_FAILED) else TIMED_OUT)
+        if reason.startswith(_RESOLVE_FAILED):
+            raise because(ToolError(UNRESOLVED), ConnectionError)
+        raise because(ToolError(TIMED_OUT), TimeoutError)
     if not addresses:
-        raise ToolError(UNRESOLVED)
+        raise because(ToolError(UNRESOLVED), ConnectionError)
     found = set(map(reach, addresses))
     if None in found:
-        raise ToolError(ADDRESS_REFUSED)
+        raise because(ToolError(ADDRESS_REFUSED), 403)
     if Reach.PRIVATE in found and private_refusal is not None:
-        raise ToolError(private_refusal)
+        raise because(ToolError(private_refusal), 403)
     return addresses
 
 
-def _read_image(response: http.client.HTTPResponse, max_bytes: int, deadline: float, stop) -> bytes:
+def _read_image(
+    response: http.client.HTTPResponse, max_bytes: int, deadline: float, stop, moved: Transfer
+) -> bytes:
     from core.inference.tools import _read_capped_body
 
     if 300 <= response.status < 400:
-        raise ToolError(REDIRECTED)
+        raise because(ToolError(REDIRECTED), 403)
     if response.status != 200:
         expired = " A signed link may have expired." if response.status in (400, 401, 403) else ""
-        raise ToolError(f"The image server answered HTTP {response.status}.{expired}")
+        raise because(
+            ToolError(f"The image server answered HTTP {response.status}.{expired}"),
+            remote_status(response.status),
+        )
     if (response.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
-        raise ToolError(ENCODED)
+        raise because(ToolError(ENCODED), 415)
     too_large = f"The image link's image is larger than {max_bytes // (1024 * 1024)} MiB"
     # None when chunked, which http.client checks for truncation itself.
     declared = response.length
     if declared is not None and declared > max_bytes:
-        raise ToolError(too_large)
-    error, data = _read_capped_body(response, max_bytes + 1, FETCH_TIMEOUT_S, deadline, stop)
+        raise because(ToolError(too_large), 413)
+    error, data = _read_capped_body(
+        CountedBody(response, moved), max_bytes + 1, FETCH_TIMEOUT_S, deadline, stop
+    )
     if error is not None:
-        raise ToolError(TIMED_OUT)
+        raise because(ToolError(TIMED_OUT), TimeoutError)
     if len(data) > max_bytes:
-        raise ToolError(too_large)
+        raise because(ToolError(too_large), 413)
     if declared is not None and len(data) != declared:
-        raise ToolError(TRUNCATED)
+        raise because(ToolError(TRUNCATED), ConnectionError)
     return data
 
 
@@ -221,7 +231,9 @@ def _hang_up(sock: socket.socket) -> None:
         pass
 
 
-def _get(url: ImageUrl, access: Access, max_bytes: int, stop: threading.Event) -> bytes:
+def _get(
+    url: ImageUrl, access: Access, max_bytes: int, stop: threading.Event, moved: Transfer
+) -> bytes:
     from core.inference.tools import _PinnedHTTPSConnection, _tls_ctx
 
     deadline = time.monotonic() + FETCH_TIMEOUT_S
@@ -242,9 +254,7 @@ def _get(url: ImageUrl, access: Access, max_bytes: int, stop: threading.Event) -
     try:
         connection.connect()
         # Socket timeouts restart with every byte, so slow headers need a clock of their own.
-        watchdog = threading.Timer(
-            max(deadline - time.monotonic(), 0), _hang_up, [connection.sock]
-        )
+        watchdog = threading.Timer(max(deadline - time.monotonic(), 0), _hang_up, [connection.sock])
         watchdog.daemon = True
         watchdog.start()
         headers = {
@@ -256,13 +266,14 @@ def _get(url: ImageUrl, access: Access, max_bytes: int, stop: threading.Event) -
         }
         connection.request("GET", url.target, headers = headers)
         with connection.getresponse() as response:
-            return _read_image(response, max_bytes, deadline, stop)
+            return _read_image(response, max_bytes, deadline, stop, moved)
     except (OSError, http.client.HTTPException) as exc:
         if isinstance(exc, ssl.SSLCertVerificationError):
-            raise ToolError(BAD_TLS) from None
+            raise because(ToolError(BAD_TLS), ConnectionError) from None
         if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
-            raise ToolError(TIMED_OUT) from None
-        raise ToolError(TRUNCATED if isinstance(exc, http.client.IncompleteRead) else FAILED) from None
+            raise because(ToolError(TIMED_OUT), TimeoutError) from None
+        message = TRUNCATED if isinstance(exc, http.client.IncompleteRead) else FAILED
+        raise because(ToolError(message), ConnectionError) from None
     finally:
         if watchdog is not None:
             watchdog.cancel()
@@ -274,9 +285,10 @@ async def fetch_image(caller: Caller, url: str, max_bytes: int) -> bytes:
     access = await asyncio.to_thread(_access, caller, parsed)
     stop = threading.Event()
     try:
-        return await asyncio.get_running_loop().run_in_executor(
-            _workers, _get, parsed, access, max_bytes, stop
-        )
+        with transfer("download", "image") as moved:
+            return await asyncio.get_running_loop().run_in_executor(
+                _workers, _get, parsed, access, max_bytes, stop, moved
+            )
     finally:
         # A cancelled call must not keep downloading.
         stop.set()
@@ -285,18 +297,20 @@ async def fetch_image(caller: Caller, url: str, max_bytes: int) -> bytes:
 def check_pixels(data: bytes, max_pixels: int, max_side: Optional[int]) -> None:
     """From the header, before anything allocates the pixels."""
     from PIL import Image
-
     try:
         with Image.open(io.BytesIO(data), formats = ["PNG", "JPEG", "WEBP"]) as image:
             width, height = image.size
             if width * height > max_pixels or (max_side and max(width, height) > max_side):
                 side = f" and {max_side} px per side" if max_side else ""
-                raise ToolError(
-                    f"The image link's image is {width}x{height}; the limit is {max_pixels:,} pixels{side}."
+                raise because(
+                    ToolError(
+                        f"The image link's image is {width}x{height}; the limit is {max_pixels:,} pixels{side}."
+                    ),
+                    422,
                 )
             image.verify()
     except ToolError:
         raise
     # PIL raises many types on a broken file.
     except Exception:
-        raise ToolError(UNREADABLE) from None
+        raise because(ToolError(UNREADABLE), 422) from None

@@ -16,6 +16,7 @@ from studio_mcp import checkpoints
 from studio_mcp.caller import Caller
 from studio_mcp.errors import tool_error
 from studio_mcp.outputs import LoadResult
+from studio_mcp.telemetry import because
 from studio_mcp.tools import as_dict, leaf_name, opt_text, route_json
 
 NOT_LLM_KINDS = ("image", "video", "stt")
@@ -198,6 +199,9 @@ async def resolve_by(
     try:
         return await asyncio.wait_for(resolve(caller, **kwargs), timeout)
     except asyncio.TimeoutError:
-        raise tool_error(
-            "Unsloth Studio did not list its training runs and exports in time; call load_model again."
+        raise because(
+            tool_error(
+                "Unsloth Studio did not list its training runs and exports in time; call load_model again."
+            ),
+            TimeoutError,
         ) from None

@@ -17,10 +17,12 @@ from urllib.parse import quote
 import httpx
 from fastmcp.exceptions import ToolError
 
+import studio_telemetry
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route, tool_error
 from studio_mcp.forward import forward, parse_json
 from studio_mcp.outputs import JobStatus, VideoJobRef
+from studio_mcp.telemetry import because
 from studio_mcp.tools import as_dict, number, opt_text, try_json
 
 # Copy of VIDEO_GENERATION_BUSY_MSG in core/inference/video_families.py.
@@ -50,6 +52,8 @@ class QueuedVideo:
     error: Optional[str] = None
     posting: bool = False
     enqueued_at: float = field(default_factory = time.monotonic)
+    # The call that queued it. The pump belongs to the account's first call.
+    trace: Any = field(default_factory = studio_telemetry.capture, repr = False)
 
 
 _items: "OrderedDict[str, QueuedVideo]" = OrderedDict()
@@ -106,13 +110,19 @@ def _evict() -> None:
 def _enqueue(caller: Caller, body: dict, hints: Optional[dict]) -> QueuedVideo:
     waiting = _waiting.setdefault(caller.account_id, deque())
     if len(waiting) >= MAX_WAITING:
-        raise ToolError(
-            f"{MAX_WAITING} videos are already queued for this account in Unsloth Studio; "
-            "wait for one to start or cancel one."
+        raise because(
+            ToolError(
+                f"{MAX_WAITING} videos are already queued for this account in Unsloth Studio; "
+                "wait for one to start or cancel one."
+            ),
+            429,
         )
     if sum(len(queue) for queue in _waiting.values()) >= CAPACITY:
-        raise ToolError(
-            f"{CAPACITY} videos are already queued in Unsloth Studio; try again once some have started."
+        raise because(
+            ToolError(
+                f"{CAPACITY} videos are already queued in Unsloth Studio; try again once some have started."
+            ),
+            429,
         )
     item = QueuedVideo(PREFIX + secrets.token_urlsafe(12), caller.account_id, caller, body, hints)
     waiting.append(item)
@@ -219,10 +229,11 @@ async def _pump(account_id: str) -> None:
             head = waiting[0]
             caller = head.caller
             try:
-                await _wait_for_running(head.caller)
-                if head.status != "queued" or not waiting or waiting[0] is not head:
-                    continue
-                delay = await _submit(head)
+                with studio_telemetry.attached(head.trace):
+                    await _wait_for_running(head.caller)
+                    if head.status != "queued" or not waiting or waiting[0] is not head:
+                        continue
+                    delay = await _submit(head)
                 if delay is not None:
                     await asyncio.sleep(delay)
             except asyncio.CancelledError:

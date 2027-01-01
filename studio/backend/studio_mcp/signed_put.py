@@ -22,6 +22,7 @@ from urllib.parse import unquote_to_bytes
 import h11
 
 from studio_mcp.addresses import Reach, reach
+from studio_mcp.telemetry import Transfer, because, remote_status, transfer
 
 MAX_URL_CHARS = 8192
 DNS_S = 5.0
@@ -43,6 +44,18 @@ _URL = re.compile(rf"https://({_HOST})(?::([0-9]{{1,5}}))?(/[!-\"$-\[\]-~]+)", r
 
 Origin = tuple[str, int]
 
+# What each code counts as in telemetry. ``rejected`` counts as the storage's own status.
+_CAUSES = {
+    "unreachable": ConnectionError,
+    "tls_failed": ConnectionError,
+    "connection_lost": ConnectionError,
+    "unconfirmed": ConnectionError,
+    "timeout": TimeoutError,
+    "address_refused": 403,
+    "private_refused": 403,
+    "redirect_refused": 403,
+}
+
 
 class PutError(Exception):
     """``code`` says what failed; ``http_status`` is the storage's answer, when it gave one."""
@@ -55,6 +68,10 @@ class PutError(Exception):
         super().__init__(code)
         self.code = code
         self.http_status = http_status
+        if code in _CAUSES:
+            because(self, _CAUSES[code])
+        elif http_status is not None:
+            because(self, remote_status(http_status))
 
 
 @dataclass(frozen = True)
@@ -201,17 +218,25 @@ def _handed_off(destination: Destination, answer: _Answer) -> Optional[Destinati
 async def put(destination: Destination, data: bytes, mime: str, *, timeout: float) -> int:
     """PUT the bytes within ``timeout`` seconds, an allowed handoff included, and return the 2xx
     status, or raise PutError. Never retries: a second PUT could replace what the first one stored."""
+    with transfer("upload", mime.partition("/")[0]) as moved:
+        return await _put(destination, data, mime, timeout, moved)
+
+
+async def _put(
+    destination: Destination, data: bytes, mime: str, timeout: float, moved: Transfer
+) -> int:
     clock = asyncio.get_running_loop().time
     expires = clock() + timeout
 
     def left(limit: float = timeout) -> float:
         return max(0.0, min(limit, expires - clock()))
 
-    answer, sent = await _exchange(destination, data, mime, left)
+    answer, sent = await _exchange(destination, data, mime, left, moved)
     handed_off = _handed_off(destination, answer)
     if handed_off is not None:
         # It has no handoff of its own, so a second redirect is refused below.
-        answer, sent = await _exchange(handed_off, data, mime, left)
+        moved.handed_off()
+        answer, sent = await _exchange(handed_off, data, mime, left, moved)
     status = answer.status
     if 300 <= status < 400:
         raise PutError("redirect_refused", status)
@@ -223,7 +248,7 @@ async def put(destination: Destination, data: bytes, mime: str, *, timeout: floa
 
 
 async def _exchange(
-    destination: Destination, data: bytes, mime: str, left: Callable[..., float]
+    destination: Destination, data: bytes, mime: str, left: Callable[..., float], moved: Transfer
 ) -> tuple[_Answer, bool]:
     """One PUT on its own connection: the answer, and whether the whole body went out first."""
     host, port = destination.origin
@@ -256,9 +281,11 @@ async def _exchange(
                 # An early answer refuses or hands off; the rest of the body would go nowhere.
                 if answer.done():
                     break
-                writer.write(http.send(h11.Data(data = data[start : start + CHUNK])))
+                chunk = data[start : start + CHUNK]
+                writer.write(http.send(h11.Data(data = chunk)))
                 if not await _drained(writer, answer, left(STALL_S)):
                     break
+                moved.bytes += len(chunk)
             else:
                 http.send(h11.EndOfMessage())
                 sent = True

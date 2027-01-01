@@ -15,6 +15,7 @@ from fastmcp.exceptions import ToolError
 from hub.utils.host_paths import redact_paths_in_text
 from studio_mcp import problems
 from studio_mcp.forward import parse_json
+from studio_mcp.telemetry import because, cause_of
 
 _ROUTE_CLAUSE = re.compile(
     r"\s*\b(?:Call|Use|See) (?:GET|POST|PUT|PATCH|DELETE) /[\w/{}.:-]*(?: first)?\.(?=\s|$)"
@@ -39,6 +40,14 @@ MULTI_MODEL_REFUSAL = "multi-model-always"
 
 _TAG_CODE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _TAG_VALUE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+# What a refusal raised here, not by a route, counts as in telemetry.
+_TAG_STATUS = {
+    "tool_disabled": 403,
+    "uploads_off": 403,
+    "upload_origin_refused": 403,
+    "gpu_busy": 503,
+}
 
 MEMORY_HINT = "Pass allow_oversized=true to try anyway."
 
@@ -94,7 +103,8 @@ def tool_error(
     code = tag.split(" ", 1)[0] if tag else ""
     if code and _TAG_CODE.match(code) and not text.startswith(f"[{code}"):
         text = f"[{tag}] {text}"
-    return ToolError(text)
+    error = ToolError(text)
+    return because(error, _TAG_STATUS[code]) if code in _TAG_STATUS else error
 
 
 def _text(value: Any) -> str:
@@ -237,7 +247,7 @@ def raise_for_payload(payload: Any) -> Any:
             sent = sent if isinstance(sent, dict) else {}
             headers = {str(key).lower(): str(value) for key, value in sent.items()}
             tag, message, hint = _describe(status, {"detail": deferred.get("detail")}, headers)
-            raise tool_error(message, hint, tag = tag)
+            raise because(tool_error(message, hint, tag = tag), status)
         if payload.get("type") == "error":
             nested = payload.get("error")
             message = payload.get("message") or (
@@ -266,7 +276,7 @@ def raise_for_route(
     if resp.status_code >= 400:
         tag, message, own = _describe(resp.status_code, _body(resp), resp.headers)
         hint = own if own is not None else (hints or {}).get(resp.status_code)
-        raise tool_error(message, hint or None, tag = tag)
+        raise because(tool_error(message, hint or None, tag = tag), resp.status_code)
     if payload is None:
         try:
             payload = parse_json(resp.content) if resp.content.strip() else None
@@ -313,4 +323,5 @@ def raise_for_audio(resp: httpx.Response, *, hints: Optional[Mapping[int, str]] 
         return raise_for_route(resp, hints = {**(hints or {}), resp.status_code: audio_hint(body)})
     except ToolError as exc:
         text = str(exc).replace(f" ({code})", "", 1)
-        raise ToolError(text if text.startswith("[") else f"[{code}] {text}") from None
+        error = ToolError(text if text.startswith("[") else f"[{code}] {text}")
+        raise because(error, cause_of(exc) or resp.status_code) from None

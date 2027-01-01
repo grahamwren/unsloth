@@ -12,6 +12,7 @@ from studio_mcp import image_urls, prompts
 from studio_mcp.inputs import takes_image_urls, without_image_urls
 from studio_mcp.profile import AGENT, CHAT, CallerProfile
 from studio_mcp.surface import compact_schema, render, render_schema
+from studio_mcp.telemetry import ToolTelemetry
 from studio_mcp.tool_access import StudioToolAccess
 from studio_mcp.tools import (
     apps,
@@ -32,6 +33,7 @@ from studio_mcp.tools import (
     video,
     vision,
 )
+from studio_telemetry import register_values
 
 INSTRUCTIONS = " ".join(
     (
@@ -86,6 +88,9 @@ def tool_names() -> tuple[str, ...]:
     return tuple(entry["name"] for entry in tool_catalog())
 
 
+register_values("tool", tool_names())
+
+
 def tool_facts() -> dict[str, frozenset[str]]:
     return {
         name: frozenset(facts)
@@ -104,6 +109,7 @@ def surface(profile: CallerProfile) -> frozenset[str]:
 
 def create_studio_mcp(profile: CallerProfile = AGENT, exclude: frozenset = frozenset()) -> FastMCP:
     mcp = FastMCP("Unsloth Studio", instructions = INSTRUCTIONS)
+    mcp.add_middleware(ToolTelemetry())
     mcp.add_middleware(StudioToolAccess())
     tools = surface(profile) - exclude
 

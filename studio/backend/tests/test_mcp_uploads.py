@@ -526,7 +526,7 @@ def test_segment_from_signed_get_to_signed_put_uses_same_pin(monkeypatch, bucket
     monkeypatch.setenv(uploads.PINS_ENV, f"{ORIGIN}=100.64.0.10")
     fetched = []
 
-    def get_image(parsed, access, max_bytes, stop):
+    def get_image(parsed, access, max_bytes, stop, moved):
         fetched.append(access.pin)
         return _png()
 

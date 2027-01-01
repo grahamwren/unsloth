@@ -26,6 +26,7 @@ from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route, tool_error
 from studio_mcp.forward import forward
 from studio_mcp.outputs import EvictedSlot, LoadResult, SlotModel, UnloadAllResult, UnloadResult
+from studio_mcp.telemetry import because
 from studio_mcp.tools import as_dict, number, opt_text, route_json, strings, try_json
 
 POLL_INTERVAL_S = 2.0
@@ -922,9 +923,12 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
     try:
         before = as_dict(status_read.result())
     except asyncio.TimeoutError:
-        raise ToolError(
-            f"Unsloth Studio did not answer the {kind} status read within {READ_S:.0f} s. Loads this "
-            f"call stopped were ended, but a resident {kind} model may still be loaded; try unload_model again."
+        raise because(
+            ToolError(
+                f"Unsloth Studio did not answer the {kind} status read within {READ_S:.0f} s. Loads this "
+                f"call stopped were ended, but a resident {kind} model may still be loaded; try unload_model again."
+            ),
+            TimeoutError,
         ) from None
     model = (
         opt_text(before.get("display_repo_id"))

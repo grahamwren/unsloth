@@ -18,6 +18,7 @@ from studio_mcp import loading
 from studio_mcp.caller import Caller
 from studio_mcp.media import ReturnMedia, media_result
 from studio_mcp.outputs import CancelResult, JobStatus
+from studio_mcp.telemetry import because
 from studio_mcp.tools import as_dict
 
 
@@ -103,8 +104,11 @@ async def follow(
     try:
         result = await asyncio.wait_for(read(rows), timeout = first)
     except asyncio.TimeoutError:
-        raise ToolError(
-            f"Unsloth Studio did not report on the {name} job within {first:g} s; call get_job again"
+        raise because(
+            ToolError(
+                f"Unsloth Studio did not report on the {name} job within {first:g} s; call get_job again"
+            ),
+            TimeoutError,
         ) from None
     start = _moment(result.structured_content)
     waits = job_id is not None or kind.follows_current
