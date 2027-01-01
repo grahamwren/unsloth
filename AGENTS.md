@@ -25,13 +25,19 @@ answer the operational questions. Document any gaps or inapplicable signals.
   decisions, latency, failures and recovery. Include health and readiness checks
   for services. Identify the service and release consistently, correlate logs
   with traces and propagate context across trusted HTTP calls and queued work.
-- Use configurable OpenTelemetry and OTLP. Export is off by default. Bound
-  overhead and metric cardinality. A collector outage must never block inference.
+- Keep external observability off unless the operator explicitly supplies a
+  valid HTTP(S) collector base URL in `OTEL_EXPORTER_OTLP_ENDPOINT`. Missing,
+  blank or invalid values and `OTEL_SDK_DISABLED=true` must leave export off.
+  Never infer a collector from localhost, service discovery or other SDK settings.
+- Keep local logging available independently. Send only metrics and traces over
+  OTLP when enabled. Leave log shipping to the operator. Bound overhead and
+  metric cardinality. A collector outage must never block inference.
 - Allowlist safe fields. Never export prompts, model outputs, media, file paths,
   credentials, signed URLs or raw request and response bodies. Never forward
   trace context to arbitrary user-provided URLs.
-- Add CI tests for emitted signals, redaction and behavior with export disabled
-  or unavailable. Review relevant dashboards and actionable alerts.
+- Add CI tests for emitted signals, redaction and collector outages. Verify
+  disabled mode creates no exporters or outbound telemetry requests and local
+  logs still work. Review relevant dashboards and actionable alerts.
 - During rollout, exercise the changed behavior and verify the service's own
   logs, metrics and traces in SigNoz. Record the release, checks, coverage gaps
   and rollback steps. Local tests alone do not establish live coverage.
