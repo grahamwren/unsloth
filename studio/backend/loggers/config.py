@@ -13,6 +13,7 @@ from typing import Optional
 import structlog
 
 from loggers.handlers import filter_sensitive_data
+from studio_telemetry import log_fields
 
 
 class _DropTorchDtypeDeprecation(logging.Filter):
@@ -68,6 +69,11 @@ def truncate_exception(event_dict: dict) -> dict:
             for a in args
         ]
     return event_dict
+
+
+def _add_trace_fields(logger, method_name, event_dict):
+    """Lets a log query find a request's trace. Adds nothing while telemetry is off."""
+    return {**event_dict, **log_fields()}
 
 
 def _truncate_exception_processor(logger, method_name, event_dict):
@@ -413,6 +419,7 @@ class LogConfig:
                 structlog.processors.TimeStamper(fmt = "iso"),
                 structlog.processors.add_log_level,
                 structlog.contextvars.merge_contextvars,
+                _add_trace_fields,
                 structlog.processors.format_exc_info,
                 filter_sensitive_data,
                 # Truncate after redaction: a half path could evade the redactor.

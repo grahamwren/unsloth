@@ -1020,6 +1020,10 @@ async def lifespan(app: FastAPI):
 
     _lifespan_log = _structlog.get_logger(__name__)
     from core.inference.key_exchange import start_key_pair
+    import studio_telemetry
+
+    # Here and not at import: workers import this tree too, and only the server may export.
+    studio_telemetry.startup(UNSLOTH_VERSION)
 
     _install_key_pair = start_key_pair()
     clear_compiled_cache_unless_shared(app)
@@ -1404,6 +1408,7 @@ async def lifespan(app: FastAPI):
         storage.close_wal_keeper()
     except Exception as exc:
         _lifespan_log.warning("auth.db WAL keeper failed to close: %s", exc)
+    await asyncio.to_thread(studio_telemetry.shutdown)
 
 
 app = FastAPI(
@@ -2407,6 +2412,11 @@ app.add_middleware(DirectLocalToolsMiddleware)
 from utils.remote_access_settings import RemoteAccessStopResponseMiddleware  # noqa: E402
 
 app.add_middleware(RemoteAccessStopResponseMiddleware)
+
+from studio_telemetry.http import TelemetryMiddleware  # noqa: E402
+
+# Outside every middleware that can answer or log, so refusals count and access logs carry the trace.
+app.add_middleware(TelemetryMiddleware)
 
 from auth.x_api_key import XApiKeyMiddleware  # noqa: E402
 

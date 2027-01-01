@@ -10555,7 +10555,16 @@ _BYPASS_ENV_SECRET_NAMES = frozenset(
         "DOCKER_HOST",
     }
 )
-_BYPASS_ENV_SECRET_PREFIXES = ("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "DYLD_")
+# OTEL_EXPORTER_: its headers can hold a collector key, and a tool's program must not export as Studio.
+_BYPASS_ENV_SECRET_PREFIXES = (
+    "AWS_",
+    "AZURE_",
+    "GOOGLE_",
+    "GCP_",
+    "GCLOUD_",
+    "DYLD_",
+    "OTEL_EXPORTER_",
+)
 _BYPASS_ENV_SECRET_MARKERS = (
     "TOKEN",
     "API_KEY",

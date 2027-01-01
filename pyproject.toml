@@ -173,6 +173,8 @@ studio = [
     "urllib3>=2.3.0 ; python_version < '3.10'",
     "jinja2>=3.1.6",
     "structlog>=24.1.0",
+    "opentelemetry-sdk>=1.46.2,<2 ; python_version >= '3.10'",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2,<2 ; python_version >= '3.10'",
     "diceware==1.0.1",
     "json5>=0.9.25",
     "jeepney>=0.8 ; sys_platform == 'linux'",
