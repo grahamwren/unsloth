@@ -213,7 +213,8 @@ from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
-from core.inference import inference_telemetry, model_slots
+from core.inference import inference_telemetry
+from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,

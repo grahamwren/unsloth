@@ -154,6 +154,7 @@ ELSEWHERE = {
     "schema.json",
     "reap_staging.json",
     "minimax_h3_image_training_adapter_v1.safetensors",
+    "zimage_turbo_training_adapter_v2.safetensors",  # Downloaded into the Hub cache.
     "weights.pt",
     "studio_early_stopping.safetensors",
 }

@@ -158,6 +158,9 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
     # The layers name the model; the installed diffusers is checked elsewhere.
     monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
+    monkeypatch.setattr(
+        vid, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
+    )
     path = _h3_file(tmp_path / "h3" / "Some_h3_8step_q4.safetensors", fmt)
     assert not h3c.is_h3_comfy_name(path) and h3c.is_h3_comfy_file(path)
     folder = tmp_path / "h3"
@@ -201,6 +204,10 @@ def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
     monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
+    monkeypatch.setattr(
+        vid, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
+    )
     backend = vid.get_video_backend()
     monkeypatch.setattr(
         backend, "download_plan", lambda *a, **k: {"entries": [], "total_bytes": 0}, raising = False

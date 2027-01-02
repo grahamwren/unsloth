@@ -16,12 +16,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CpuIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { engineDisplayName } from "@/lib/managed-engine";
 import { isEngineReady } from "../api/engines";
 import { useManagedEngineOfferStore } from "../hooks/managed-engine-offer";
 import { useEngines } from "../hooks/use-engines";
-import { EngineInstall } from "./inference-engines";
+
+const EngineInstall = lazy(() =>
+  import("./inference-engines").then((module) => ({ default: module.EngineInstall })),
+);
 
 const QUANTIZATION_NAMES: Record<string, string> = {
   "compressed-tensors": "compressed-tensors",
@@ -114,11 +117,13 @@ export function ManagedEngineOfferDialog() {
                     {nameOf(engine.engine)}
                   </p>
                 )}
-                <EngineInstall
-                  engine={engine}
-                  centered={true}
-                  onUse={() => resolve(engine.engine)}
-                />
+                <Suspense fallback={<Spinner />}>
+                  <EngineInstall
+                    engine={engine}
+                    centered={true}
+                    onUse={() => resolve(engine.engine)}
+                  />
+                </Suspense>
               </section>
             ))}
           </div>
